@@ -3,3 +3,4 @@ install.sh
 README*.md
 docker-compose.yml
 .env
+__pycache__/

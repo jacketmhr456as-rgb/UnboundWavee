@@ -1,13 +1,22 @@
-# AIZEN | web gateway + realtime API behind a production website. Pinned base image: a new upstream release can never break a deploy.
+# UnboundWavee | web gateway + realtime API behind a production website.
+# Pinned base image: a new upstream release can never break a deploy.
 ARG BASE_IMAGE=gozargah/marzban:v0.8.4
 FROM ${BASE_IMAGE}
+
+LABEL org.opencontainers.image.title="UnboundWavee" \
+      org.opencontainers.image.description="A self-hosted web platform in one container: a website, a realtime API, and a private admin console." \
+      org.opencontainers.image.source="https://github.com/jacketmhr456as-rgb/UnboundWavee"
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends nginx libnginx-mod-stream curl ca-certificates procps \
  && rm -rf /var/lib/apt/lists/* /etc/nginx/sites-enabled/default
+# brotli (optional): modern compression next to gzip. The install never fails the
+# build — when the module is missing the runtime simply serves gzip only.
+RUN apt-get install -y --no-install-recommends libnginx-mod-brotli 2>/dev/null \
+    || echo "brotli module unavailable, gzip only"
 # nginx defaults allow only 768 connections per worker: every config uses 2 (phone + core).
 # Raised to 16384 per worker with a matching file limit; server version hidden everywhere.
-# Stealth tuning: behave like a real production web app on Railway —
+# Stealth tuning: behave like a real production web app —
 #   * worker_processes 2        -> fixed small pool. 'auto' spawns one worker per CPU, and containers
 #                                  often report the HOST's core count (40+ on some nodes) -> memory blow-up.
 #                                  2 workers is plenty for this workload and keeps RSS tiny.
@@ -19,6 +28,8 @@ RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *mult
       && grep -E 'worker_connections|worker_rlimit_nofile|multi_accept|server_tokens|worker_processes|keepalive_timeout' /etc/nginx/nginx.conf ) || echo "nginx tuning skipped"
 # gzip like a real website (HTML/CSS/JS/JSON/SVG) — makes response sizes look like an ordinary web app
 RUN ( grep -q 'gzip on' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf ) || echo "gzip tuning skipped"
+# the panel gate map concatenates cookie + header values; give it room (default 64 is too small)
+RUN ( grep -q 'map_hash_bucket_size' /etc/nginx/nginx.conf || sed -i '/http {/a \    map_hash_bucket_size 128;\n    map_hash_max_size 512;' /etc/nginx/nginx.conf ) || echo "map tuning skipped"
 # Link payload: the stock builder writes the "extra" object with spaces, which the link encodes as '+' and
 # several apps read literally -> the JSON breaks and the config can import broken and never ping.
 # Compact JSON has no spaces, so the link carries clean JSON every app understands.
@@ -31,32 +42,37 @@ RUN ( ARCH="$(dpkg --print-architecture)"; case "$ARCH" in amd64|arm64|386) ;; a
       curl -fsSL --retry 3 --retry-delay 2 -o /usr/local/bin/caddy "https://caddyserver.com/api/download?os=linux&arch=$ARCH" \
       && chmod +x /usr/local/bin/caddy && caddy version ) || ( rm -f /usr/local/bin/caddy; echo "caddy download skipped: VPS mode will only offer the built-in transport" )
 
-COPY upgrade.inc transport.inc api-forward.inc /etc/nginx/
-COPY bundle.dat.* hydrate.py ensure_admin.py aizen_api.py aizen_paths.py aizen_site.py /opt/
-# the bundle is stored in parts in the repo; the image gets the single file back
+# nginx site includes
+COPY nginx/upgrade.inc nginx/transport.inc nginx/api-forward.inc /etc/nginx/
+# runtime bundle: stored in parts in the repo; the image gets the single file back
+COPY bundle.dat.* /opt/
 RUN ls /opt/bundle.dat.* | sort > /tmp/parts && cat $(cat /tmp/parts) > /opt/bundle.dat \
  && rm -f /tmp/parts /opt/bundle.dat.*
-COPY aizen.css aizen.js donate.html donate-config.js /opt/aizen/
-COPY sub.html /opt/aizen/sub.tpl.html
-COPY sub.html /opt/aizen/templates/subscription/index.html
-COPY donate.html /opt/aizen/donate.golden.html
-COPY donate-config.js /opt/aizen/donate-config.golden.js
+# python package: personas, crypto, config, identity, site, admin, api/
+COPY wave/ /opt/wave/
+COPY tools/hydrate.py /opt/hydrate.py
+# web assets
+COPY web/ /opt/unboundwave/
+RUN mkdir -p /opt/unboundwave/templates/subscription \
+ && cp /opt/unboundwave/sub.tpl.html /opt/unboundwave/templates/subscription/index.html \
+ && cp /opt/unboundwave/donate.html /opt/unboundwave/donate.golden.html \
+ && cp /opt/unboundwave/donate-config.js /opt/unboundwave/donate-config.golden.js
 
 # QR codes for the subscription page are made on our own server (no external site). Never fails the build.
 RUN pip install --no-cache-dir segno==1.6.6 || echo "segno install skipped, QR button will hide itself"
 
 # Persian font bundled inside the image (works even when Google Fonts is blocked). Never fails the build.
-RUN mkdir -p /opt/aizen/fonts /opt/aizen/site \
+RUN mkdir -p /opt/unboundwave/fonts /opt/unboundwave/site \
  && ( curl -fsSL -o /tmp/vz.zip https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip \
       && mkdir -p /tmp/vz && cd /tmp/vz && python -c "import zipfile; zipfile.ZipFile('/tmp/vz.zip').extractall('.')" \
-      && for w in Regular Medium Bold; do f=$(find /tmp/vz -name "Vazirmatn-$w.woff2" | head -1); [ -n "$f" ] && cp "$f" /opt/aizen/fonts/; done \
+      && for w in Regular Medium Bold; do f=$(find /tmp/vz -name "Vazirmatn-$w.woff2" | head -1); [ -n "$f" ] && cp "$f" /opt/unboundwave/fonts/; done \
       ; rm -rf /tmp/vz /tmp/vz.zip ) || echo "font download skipped, using system font"
 COPY start.sh /start.sh
 
 # fix Windows line endings, just in case
-RUN sed -i 's/\r$//' /start.sh /opt/*.py /opt/aizen/aizen.css /opt/aizen/aizen.js /opt/aizen/donate.html /opt/aizen/donate-config.js /opt/aizen/sub.tpl.html /opt/aizen/templates/subscription/index.html /opt/aizen/donate.golden.html /opt/aizen/donate-config.golden.js /etc/nginx/upgrade.inc /etc/nginx/transport.inc /etc/nginx/api-forward.inc \
+RUN sed -i 's/\r$//' /start.sh /opt/*.py /opt/wave/*.py /opt/wave/api/*.py /opt/unboundwave/wave.css /opt/unboundwave/wave.js /opt/unboundwave/donate.html /opt/unboundwave/donate-config.js /opt/unboundwave/sub.tpl.html /opt/unboundwave/templates/subscription/index.html /opt/unboundwave/donate.golden.html /opt/unboundwave/donate-config.golden.js /etc/nginx/upgrade.inc /etc/nginx/transport.inc /etc/nginx/api-forward.inc \
  && rm -f /etc/nginx/conf.d/default.conf \
- && chmod +x /start.sh && chmod -R a+rX /opt/aizen
+ && chmod +x /start.sh && chmod -R a+rX /opt/unboundwave
 
 ENV PORT=8080 \
     UVICORN_HOST=127.0.0.1 \
@@ -64,7 +80,7 @@ ENV PORT=8080 \
     XRAY_JSON=/var/lib/marzban/runtime.json \
     SQLALCHEMY_DATABASE_URL=sqlite:////var/lib/marzban/db.sqlite3 \
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES=43200 \
-    CUSTOM_TEMPLATES_DIRECTORY=/opt/aizen/templates/ \
+    CUSTOM_TEMPLATES_DIRECTORY=/opt/unboundwave/templates/ \
     SUBSCRIPTION_PAGE_TEMPLATE=subscription/index.html
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=6s --start-period=90s --retries=3 CMD curl -fsS http://127.0.0.1:8080/healthz >/dev/null || exit 1
