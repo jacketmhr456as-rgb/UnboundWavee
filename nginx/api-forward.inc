@@ -15,6 +15,6 @@ proxy_read_timeout 70s;
 proxy_hide_header X-Powered-By;
 proxy_hide_header X-Backend-Server;
 # real visitor ip for the login lock (these always overwrite whatever the browser sent)
-proxy_set_header X-Aizen-Remote $remote_addr;
-proxy_set_header X-Aizen-Real $http_x_real_ip;
-proxy_set_header X-Aizen-XFF $http_x_forwarded_for;
+proxy_set_header X-Wave-Remote $remote_addr;
+proxy_set_header X-Wave-Real $http_x_real_ip;
+proxy_set_header X-Wave-XFF $http_x_forwarded_for;

@@ -1,0 +1,256 @@
+# WAVE | nginx in front of Marzban + Xray (rendered by start.sh on every start, placeholders = double-underscore NAMES)
+# What anyone on the internet sees: an ordinary website (the decoy). Everything else is invisible:
+#   - config paths look like the API / static endpoints of a web app and answer only to real WebSocket / XHTTP clients
+#   - the panel lives on a secret path; visiting it sets a cookie, and without that cookie the panel's API,
+#     assets and helper services answer with the website's own 404 page (a scanner learns nothing)
+map $http_upgrade $conn_up { default upgrade; '' close; }
+# panel gate: accepts the current cookie/header AND the legacy ones from before the rename,
+# so an upgraded install never logs its visitors out
+map "$cookie_wave_k:$cookie_aizen_k:$http_x_wave_key" $wave_auth { default 0; "~^__KEY__:" 1; ":__KEY__:" 1; "~:__KEY__$" 1; }
+# the subscription page's helpers (ping, QR, fonts) answer only to that page itself or to the panel; to anyone else they do not exist
+map "$wave_auth:$http_referer" $wave_helper { default 0; "~^1:" 1; "~^0:https?://[^/]+/__SUB__/" 1; }
+# brute-force brake on the login call (works even when the account service is restarting)
+limit_req_zone $binary_remote_addr zone=wave_login:10m rate=12r/m;
+limit_req_status 429;
+# per-persona ceiling on simultaneous connections from one IP (generous but finite:
+# a website can have many connections, one visitor does not open 200 of them)
+limit_conn_zone $binary_remote_addr zone=wave_perip:10m;
+# relay: optional ceiling on simultaneous forwarded streams (idea from avaco-railway MAX_INFLIGHT); zone always declared
+limit_conn_zone $server_name zone=wave_relay_conn:1m;
+# ⚡ encrypted realtime transport: keep warm connections to the core instead of opening a new one each request
+upstream realtime_v { server 127.0.0.1:2008 max_fails=0; keepalive 128; keepalive_requests 200000; keepalive_timeout 600s; }
+upstream realtime_v_su { server 127.0.0.1:2009 max_fails=0; keepalive 64; keepalive_requests 200000; keepalive_timeout 600s; }
+server {
+  # plain HTTP/1.1 + h2c: no backlog, no reuseport (both break accept inside container
+  # network namespaces / nginx 1.22). http2 stays: XHTTP inbound needs it, WebSocket does not.
+  listen 8080 http2 default_server;
+  include /etc/nginx/listen-extra.inc;
+  include /etc/nginx/client-ip.inc;
+  server_name _;
+  server_tokens off;
+  tcp_nodelay on;
+  keepalive_requests 100000;
+  keepalive_timeout __KEEPALIVE__s;      # from the install's persona (wave/personas.py)
+  limit_conn wave_perip __MAXCONN__;     # generous, persona-shaped per-IP connection ceiling
+  limit_conn_status 503;                 # over the ceiling -> the website's own 50x page, never nginx's default
+  __BROTLI__
+  absolute_redirect off;            # redirects stay relative: never leak the internal port or http://
+  proxy_buffering off;
+  proxy_request_buffering off;
+  # every 404 (unknown path, closed panel part, wrong method on a config path) is the website's own 404 page
+  error_page 404 /__wave_404.html;
+  # an invalid request on an XHTTP path: Xray answers 400, the visitor sees the website's own 404
+  error_page 400 =404 /__wave_404.html;
+  location = /__wave_404.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-cache";  }
+  # a backend that is restarting shows the website's own "be right back" page, never nginx's default error page
+  error_page 500 502 503 504 /__wave_50x.html;
+  location = /__wave_50x.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-store" always;  }
+
+  # deploy healthcheck: 200 when the real panel answers, body says nothing about what runs here
+  location = /healthz { access_log off; proxy_pass http://127.0.0.1:8090/wave-api/healthz; }
+
+  # small public API surface a website of this kind would plausibly have
+  location = /api/v1/status  { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"status":"ok","version":"1.4.2"}'; }
+  location = /api/v1/version { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"version":"1.4.2"}'; }
+
+  # ---------------------------------------------------------------- the website everyone sees
+  include /etc/nginx/site.inc;
+
+  # ---------------------------------------------------------------- subscription (token protected by Marzban itself)
+  location ^~ /__SUB__/ {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_hide_header Server;
+    proxy_intercept_errors on;      # a wrong or revoked token gets the website's 404, not the panel's JSON error
+    add_header Cache-Control "no-store" always;
+    add_header Referrer-Policy same-origin always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+  }
+  # the subscription page's own helpers (ping + QR), on neutral asset names
+  location = /assets/ping { if ($wave_helper = 0) { return 404; } access_log off; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
+  location = /assets/qr   { if ($wave_helper = 0) { return 404; } proxy_pass http://127.0.0.1:8090/wave-api/qr$is_args$args; }
+  location ^~ /assets/fonts/ { if ($wave_helper = 0) { return 404; } alias /opt/unboundwave/fonts/; types { font/woff2 woff2; } add_header Cache-Control "public, max-age=31536000, immutable"; }
+
+  # ---------------------------------------------------------------- config paths
+  # WebSocket / HTTPUpgrade: only a real upgrade request reaches Xray; a browser or a scanner gets the website's 404
+  location = __P_CORE__ { if ($http_upgrade !~* "^websocket$") { return 404; } proxy_pass http://127.0.0.1:2004; include /etc/nginx/upgrade.inc; }
+  location = __P_V__    { if ($http_upgrade !~* "^websocket$") { return 404; } proxy_pass http://127.0.0.1:2001; include /etc/nginx/upgrade.inc; }
+  location = __P_M__    { if ($http_upgrade !~* "^websocket$") { return 404; } proxy_pass http://127.0.0.1:2002; include /etc/nginx/upgrade.inc; }
+  location = __P_T__    { if ($http_upgrade !~* "^websocket$") { return 404; } proxy_pass http://127.0.0.1:2003; include /etc/nginx/upgrade.inc; }
+  location = __P_U__    { if ($http_upgrade !~* "^websocket$") { return 404; } proxy_pass http://127.0.0.1:2005; include /etc/nginx/upgrade.inc; }
+  # encrypted realtime transport only: ordinary HTTP/1.1 + HTTP/2 GET / POST requests with random padding;
+  # the bodies are authenticated ciphertext, so the edge only sees random bytes (no plaintext variant is served)
+  location ^~ __P_X__ {
+    if ($request_method !~ ^(GET|POST)$) { return 404; }
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    proxy_pass http://realtime_v;
+    proxy_set_header Host $host;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_socket_keepalive on;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 1d;
+    proxy_send_timeout 1d;
+    proxy_hide_header Server;
+    proxy_hide_header Via;
+    proxy_intercept_errors on;
+    client_max_body_size 0;
+    access_log off;
+  }
+  location ^~ __P_S__ {
+    if ($request_method !~ ^(GET|POST)$) { return 404; }
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    proxy_pass http://realtime_v_su;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_socket_keepalive on;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 1d;
+    proxy_send_timeout 1d;
+    proxy_hide_header Server;
+    proxy_hide_header Via;
+    proxy_intercept_errors on;
+    client_max_body_size 0;
+    access_log off;
+  }
+  # old paths of WAVE v12 and before (only when WAVE_OLD_PATHS=1)
+  include /etc/nginx/legacy-routes.inc;
+  # relay to another core server (only when WAVE_RELAY_TARGET is set)
+  include /etc/nginx/forward.inc;
+
+  # ---------------------------------------------------------------- panel (secret path + cookie)
+  location = __PANEL__ { return 302 __PANEL__/; }
+  location ^~ __PANEL__/ {
+    add_header Set-Cookie "wave_k=__KEY__; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax" always;
+    add_header Cache-Control "no-store" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    add_header Referrer-Policy no-referrer always;
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Accept-Encoding "";
+    proxy_hide_header Server;
+    sub_filter_once on;
+    sub_filter '<title>Marzban</title>' '<title>__BRAND__</title>';
+    sub_filter '</head>' '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#7c5cff"><meta name="robots" content="noindex,nofollow"><script>window.WAVE_PANEL="__PANEL__/";window.WAVE_REPO="__REPO__";</script><link rel="stylesheet" href="/wave.css?v=8"><script src="/wave.js?v=8"></script></head>';
+  }
+  # 🚪 reseller entrance: remembers "reseller" on this device, then opens the normal login
+  location = __PANEL__/agent/ {
+    add_header Set-Cookie "wave_k=__KEY__; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax" always;
+    add_header Cache-Control "no-store" always;
+    default_type text/html; charset utf-8;
+    return 200 '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>__BRAND__</title><body style="background:#1a202c"><script>try{localStorage.setItem("wave-agent","1")}catch(e){}location.replace("__PANEL__/")</script><noscript><a href="__PANEL__/">Login</a></noscript></body>';
+  }
+  # 💎 donation page of the original WAVE author (credit to upstream), only inside the panel
+  location = __PANEL__/donate { return 301 __PANEL__/donate/; }
+  location = __PANEL__/donate/ {
+    if ($wave_auth = 0) { return 404; }
+    root /opt/unboundwave; try_files /donate.html =404; default_type text/html; charset utf-8;
+    sub_filter_once off; sub_filter '"/dashboard/"' '"__PANEL__/"'; sub_filter 'href="/dashboard/"' 'href="__PANEL__/"';
+    add_header Cache-Control "no-cache"; add_header X-Content-Type-Options nosniff; add_header Referrer-Policy no-referrer;
+  }
+  location = __PANEL__/donate/config.js { if ($wave_auth = 0) { return 404; } root /opt/unboundwave; try_files /donate-config.js =404; default_type application/javascript; charset utf-8; add_header Cache-Control "no-cache";  }
+
+  # everything below exists only for a browser that opened the panel (cookie) or a tool with the X-Wave-Key header
+  location = /wave.css { if ($wave_auth = 0) { return 404; } alias /opt/unboundwave/wave.css; default_type text/css; add_header Cache-Control "no-cache";  }
+  location = /wave.js  { if ($wave_auth = 0) { return 404; } alias /opt/unboundwave/wave.js;  default_type application/javascript; add_header Cache-Control "no-cache";  }
+  location = /wave-status { if ($wave_auth = 0) { return 404; } access_log off; alias /run/wave/status.json; default_type application/json; charset utf-8; add_header Cache-Control "no-store";  }
+  # the panel's own scripts and icons (Marzban serves them on /statics/)
+  location ^~ /statics/ {
+    if ($wave_auth = 0) { return 404; }
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Accept-Encoding "";
+    proxy_set_header If-None-Match "";
+    proxy_set_header If-Modified-Since "";
+    proxy_hide_header ETag;
+    proxy_hide_header Last-Modified;
+    proxy_hide_header Server;
+    add_header Cache-Control "private, max-age=86400";
+    sub_filter_types application/javascript text/javascript;
+    sub_filter_once off;
+    sub_filter '"https://github.com/Gozargah/Marzban"' '"__REPO__"';
+    sub_filter '"https://github.com/Gozargah"' '"__REPO__"';
+  }
+  # ⚡ account service (change admin username/password, resellers, lock screen)
+  location /wave-api/ {
+    if ($wave_auth = 0) { return 404; }
+    proxy_pass http://127.0.0.1:8090;
+    proxy_set_header X-Wave-Remote $remote_addr;
+    proxy_set_header X-Wave-Real $http_x_real_ip;
+    proxy_set_header X-Wave-XFF $http_x_forwarded_for;
+    client_max_body_size 8k;
+    add_header Cache-Control "no-store" always;
+  }
+
+  # 🤝 reseller panels: these calls pass through the limit gate (login, user create / edit / delete / reset / next plan, bulk delete)
+  #    gate down for a moment: login still goes straight to the panel (rate-limited by nginx), user changes wait for the gate
+  location = /api/admin/token {
+    if ($wave_auth = 0) { return 404; }
+    limit_req zone=wave_login burst=10 nodelay;
+    proxy_pass http://127.0.0.1:8090; include /etc/nginx/api-forward.inc;
+    error_page 502 504 = @panel_direct; error_page 404 /__wave_404.html;
+  }
+  location = /api/user {
+    if ($wave_auth = 0) { return 404; }
+    proxy_pass http://127.0.0.1:8090; include /etc/nginx/api-forward.inc;
+    error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
+  }
+  location = /api/users/expired {
+    if ($wave_auth = 0) { return 404; }
+    proxy_pass http://127.0.0.1:8090; include /etc/nginx/api-forward.inc;
+    error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
+  }
+  location ~ ^/api/user/[^/]+(/reset|/revoke_sub|/active-next)?$ {
+    if ($wave_auth = 0) { return 404; }
+    proxy_pass http://127.0.0.1:8090; include /etc/nginx/api-forward.inc;
+    error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
+  }
+  location @gate_down { default_type application/json; add_header Retry-After 3 always; return 503 '{"detail":"سرویس در حال راه‌اندازی دوباره است. چند ثانیه دیگر دوباره امتحان کنید."}'; }
+  location @panel_direct {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+
+  # Core config is read-only from the panel (protects the locked inbound)
+  location = /api/core/config {
+    if ($wave_auth = 0) { return 404; }
+    if ($request_method != GET) { return 403; }
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+  }
+
+  location /api/ {
+    if ($wave_auth = 0) { return 404; }
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;      # dashboard live logs (websocket)
+    proxy_set_header Connection $conn_up;
+    proxy_read_timeout 1h;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_hide_header Server;
+  }
+  # Marzban's interactive docs / schema never exist from the outside
+  location = /openapi.json { return 404; }
+  location = /docs { return 404; }
+  location = /redoc { return 404; }
+}

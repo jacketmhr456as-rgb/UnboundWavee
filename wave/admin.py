@@ -1,22 +1,23 @@
-# AIZEN admin manager (runs on every start). It NEVER prints a username or password to any log.
-#  - AIZEN_ADMIN_USER + AIZEN_ADMIN_PASS set: that login is enforced on every start (a fixed, permanent login)
+# WAVE admin manager (runs on every start). It NEVER prints a username or password to any log.
+#  - WAVE_ADMIN_USER + WAVE_ADMIN_PASS set: that login is enforced on every start (a fixed, permanent login)
 #  - not set, first install: the login is admin / admin (change it from the panel menu, or set the two variables)
 #  - not set, later starts: your admin is never touched (a login changed from the panel menu stays forever)
-#  - forgot it? RESET_ADMIN_PASSWORD=1 + restart -> back to AIZEN_ADMIN_USER/PASS (or admin / admin); remove the variable after
-#  - the current login is kept in /var/lib/marzban/aizen_admin.txt (0600, readable only with shell access: install.sh info)
+#  - forgot it? RESET_ADMIN_PASSWORD=1 + restart -> back to WAVE_ADMIN_USER/PASS (or admin / admin); remove the variable after
+#  - the current login is kept in /var/lib/marzban/wave_admin.txt (0600, readable only with shell access: install.sh info)
 #  - creates a hidden internal admin for the support bots (random password, rotated every start)
 import json, os, re, secrets, sys
 from datetime import datetime, timezone
 sys.path.insert(0, "/code")
-PW_FILE = "/var/lib/marzban/aizen_admin.txt"
-ENV_U = (os.environ.get("AIZEN_ADMIN_USER") or "").strip() or "admin"
-ENV_P = (os.environ.get("AIZEN_ADMIN_PASS") or "").strip()
+PW_FILE = "/var/lib/marzban/wave_admin.txt"
+PW_FILE_LEGACY = "/var/lib/marzban/aizen_admin.txt"      # old installs keep their login there until the next save
+ENV_U = (os.environ.get("WAVE_ADMIN_USER") or os.environ.get("AIZEN_ADMIN_USER") or "").strip() or "admin"
+ENV_P = (os.environ.get("WAVE_ADMIN_PASS") or os.environ.get("AIZEN_ADMIN_PASS") or "").strip()
 # no default admin/admin: without env credentials the first login gets a random password
-# (written to the private file /var/lib/marzban/aizen_admin.txt, never printed to the platform log)
+# (written to the private file /var/lib/marzban/wave_admin.txt, never printed to the platform log)
 if not ENV_P:
     ENV_P = secrets.token_urlsafe(18)
 # a fixed login is only enforced when BOTH the username and the password are given
-_FIXED = bool(os.environ.get("AIZEN_ADMIN_USER") and os.environ.get("AIZEN_ADMIN_PASS"))
+_FIXED = bool((os.environ.get("WAVE_ADMIN_USER") or os.environ.get("AIZEN_ADMIN_USER")) and (os.environ.get("WAVE_ADMIN_PASS") or os.environ.get("AIZEN_ADMIN_PASS")))
 ENV_U = re.sub(r"[^A-Za-z0-9_.@-]", "", ENV_U)[:32]          # a space or an emoji never throws the login away
 if len(ENV_U) < 3:
     ENV_U = "admin"
@@ -36,8 +37,8 @@ def save_pw(user, pw):
     except Exception as e:
         print(f"[admin] WARNING: could not save the password file: {e}", flush=True)
 SHOW = []
-SYSTEM = "aizen-system"
-CRED = "/run/aizen/system.json"
+SYSTEM = "wave-system"
+CRED = "/run/wave/system.json"
 RESET = os.environ.get("RESET_ADMIN_PASSWORD", "").strip().lower() in ("1", "true", "yes", "on")
 
 from passlib.context import CryptContext
@@ -54,7 +55,8 @@ def set_pw(a, password):
 RESELLERS = set()                                   # reseller panels are never promoted / reset
 STORE_BROKEN = False                                # reseller file exists but can't be read -> touch no roles at all
 _seen = False
-for _p in ("/var/lib/marzban/aizen_resellers.json", "/var/lib/marzban/aizen_resellers.json.bak"):
+for _p in ("/var/lib/marzban/wave_resellers.json", "/var/lib/marzban/wave_resellers.json.bak",
+           "/var/lib/marzban/aizen_resellers.json"):     # legacy name from older installs
     if not os.path.exists(_p):
         continue
     _seen = True
@@ -97,7 +99,7 @@ with GetDB() as db:
         a = next((x for x in owners if x.username == ADMIN), None) or (sudo or owners)[0]
         taken = any(x.username == ADMIN and x is not a for x in panel_admins)
         if taken:
-            msg = "[admin] WARNING: AIZEN_ADMIN_USER is the name of a reseller panel -> login left as it is"
+            msg = "[admin] WARNING: WAVE_ADMIN_USER is the name of a reseller panel -> login left as it is"
         else:
             changed = a.username != ADMIN
             a.username = ADMIN
@@ -109,7 +111,7 @@ with GetDB() as db:
                 set_pw(a, ENV_P)           # only when it really changed: open panel sessions stay valid otherwise
             a.is_sudo = True
             SHOW.append((ADMIN, ENV_P))
-            msg = "[admin] fixed login from AIZEN_ADMIN_USER / AIZEN_ADMIN_PASS"
+            msg = "[admin] fixed login from WAVE_ADMIN_USER / WAVE_ADMIN_PASS"
     else:
         if not sudo:
             owners[0].is_sudo = True
@@ -117,15 +119,20 @@ with GetDB() as db:
     sys_pw = secrets.token_urlsafe(24)
     s = db.query(Admin).filter(Admin.username == SYSTEM).first()
     if s is None:
-        db.add(Admin(username=SYSTEM, hashed_password=pwd.hash(sys_pw), is_sudo=True))
-    else:
+        legacy_s = db.query(Admin).filter(Admin.username == "aizen-system").first()
+        if legacy_s is not None:
+            legacy_s.username = SYSTEM              # migrate the hidden support admin to the new name
+            s = legacy_s
+        else:
+            db.add(Admin(username=SYSTEM, hashed_password=pwd.hash(sys_pw), is_sudo=True))
+    if s is not None:
         set_pw(s, sys_pw)
     db.commit()
     print(msg, flush=True)
 for _u, _p in SHOW:
     save_pw(_u, _p)                    # private file only, never the log
 
-os.makedirs("/run/aizen", exist_ok=True)
+os.makedirs("/run/wave", exist_ok=True)
 _tmp = CRED + ".tmp"
 with open(_tmp, "w") as f:
     json.dump({"username": SYSTEM, "password": sys_pw}, f); f.flush(); os.fsync(f.fileno())

@@ -1,126 +1,53 @@
-# AIZEN website: what a browser or a crawler sees on this address.
-# A small but complete product site (home, pricing, docs, blog, about, status, 404, robots, sitemap, security.txt).
-# Each install picks one of several products (kept in the Volume), so two AIZEN servers never look the same.
-# The products are ones that naturally move a lot of data over long-lived HTTPS / WebSocket connections,
-# so a busy service looks at home on this host.
-# Usage: python aizen_site.py <out_dir> <profile_index> <domain>
-import hashlib, html, json, os, random, struct, sys, time, zlib
+"""UnboundWavee website: what a browser or a crawler sees on this address.
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "/opt/aizen/site"
+A small but complete product site (home, pricing, docs, blog, changelog, about,
+status, 404, robots, sitemap, security.txt, webmanifest, favicon, OG card).
+The content comes from the chosen persona (wave/personas.py) — the single
+source of truth — so the site, the traffic shape and the headers all describe
+one coherent web product. Each install keeps its persona in the volume, so two
+installs never look the same.
+
+Usage: python wave/site.py <out_dir> <persona_index> <domain>
+"""
+import hashlib
+import html
+import json
+import os
+import random
+import struct
+import sys
+import time
+
+# make the wave package importable both in the container (/opt/wave/...) and in the repo
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_PARENT = os.path.dirname(_HERE)
+if _PARENT not in sys.path:
+    sys.path.insert(0, _PARENT)
+
+from wave.personas import PERSONAS, traffic_of  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else "/opt/unboundwave/site"
 try:
     IDX = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 except ValueError:
     IDX = 0
 DOMAIN = (sys.argv[3] if len(sys.argv) > 3 else "").strip().lower()
 
-PROFILES = [
-    {"name": "Northbeam", "color": "#2f6fed", "accent": "#16b8a6", "kind": "sync",
-     "tag": "File sync and backup for teams that move fast",
-     "lead": "Northbeam keeps every file on every device in step, with block-level sync, end-to-end encryption and version history that never runs out.",
-     "features": [("Block-level sync", "Only the changed parts of a file travel, so a 4 GB project updates in seconds."),
-                  ("Live presence", "See who is editing what, as it happens, over a single persistent connection."),
-                  ("Zero-knowledge vaults", "Keys stay on your devices. We store ciphertext and nothing else."),
-                  ("Version history", "Roll any folder back to any minute of the last 180 days.")],
-     "plans": [("Starter", "$0", "2 GB, 3 devices"), ("Team", "$9", "per user / month, 2 TB pooled"), ("Business", "$18", "per user / month, unlimited")],
-     "posts": [("How we cut sync latency by 38%", "Moving our delta engine to streaming uploads."), ("Designing a vault you cannot open", "Notes on our key-management model."), ("Status page, rebuilt", "Why we publish raw uptime numbers.")]},
-    {"name": "Lumora", "color": "#7c4dff", "accent": "#ff6d8a", "kind": "video",
-     "tag": "Video hosting and live streaming for independent creators",
-     "lead": "Upload once, stream everywhere. Lumora transcodes, packages and delivers your videos with adaptive bitrate and no ads on your audience.",
-     "features": [("Adaptive streaming", "Every video is cut into chunks at six bitrates and served from the nearest edge."),
-                  ("Low-latency live", "Go live with under three seconds of delay, chat included."),
-                  ("Private libraries", "Signed links, domain locks and per-viewer watermarks."),
-                  ("Creator analytics", "Watch time, drop-off and revenue in one dashboard.")],
-     "plans": [("Creator", "$0", "50 videos, 720p"), ("Studio", "$15", "per month, 4K, 2 TB delivery"), ("Network", "$49", "per month, live + 10 TB")],
-     "posts": [("Chunked uploads that survive bad Wi-Fi", "Resumable uploads for 20 GB masters."), ("Live chat at 100k viewers", "Fan-out over WebSockets."), ("A cheaper 4K ladder", "Tuning AV1 for creators.")]},
-    {"name": "Parcelwave", "color": "#0f9d58", "accent": "#f4b400", "kind": "cdn",
-     "tag": "Image and media delivery for online stores",
-     "lead": "Parcelwave resizes, compresses and serves your product images and videos from 70 locations, so pages load before shoppers lose interest.",
-     "features": [("On-the-fly transforms", "Resize, crop and convert with a URL parameter."),
-                  ("Smart formats", "AVIF and WebP for browsers that take them, JPEG for the rest."),
-                  ("Video for product pages", "Short loops packaged for instant start."),
-                  ("Real-time purge", "Push a change and every edge updates within a second.")],
-     "plans": [("Launch", "$0", "10k images, 25 GB"), ("Grow", "$29", "per month, 500 GB"), ("Scale", "$99", "per month, 5 TB")],
-     "posts": [("AVIF in production", "What a year of serving AVIF taught us."), ("Purging 70 edges in 800 ms", "Our invalidation pipeline."), ("Core Web Vitals for stores", "The three fixes that matter.")]},
-    {"name": "Solstice", "color": "#0ea5e9", "accent": "#f59e0b", "kind": "weather",
-     "tag": "Weather and climate data for teams that plan around it",
-     "lead": "Solstice blends global forecast models with your own observations, so product, logistics and field teams all work from the same numbers.",
-     "features": [("Merged forecasts", "Global models blended with station data, refreshed every fifteen minutes."),
-                  ("Alert rules", "Trigger workflows on rain, wind or temperature thresholds, no code required."),
-                  ("Historical API", "Thirty years of hourly history behind one JSON endpoint."),
-                  ("Maps that load fast", "Raster tiles served from the edge, first paint under a second.")],
-     "plans": [("Viewer", "$0", "1 seat, 7-day forecast"), ("Team", "$12", "per user / month, 30-year history"), ("Enterprise", "$39", "per user / month, unlimited seats + webhook")],
-     "posts": [("Blending eleven forecast models", "How we weight ECMWF, GFS and ICON per region."), ("Alerts that do not cry wolf", "Tuning thresholds for a logistics customer."), ("Tile servers at the edge", "Serving weather maps in under 200 ms.")]},
-    {"name": "Forge", "color": "#8b5cf6", "accent": "#22d3ee", "kind": "cicd",
-     "tag": "Build and deploy pipelines that stay out of the way",
-     "lead": "Forge runs your builds, tests and releases on infrastructure that scales with the team, with logs and artifacts kept for as long as you need them.",
-     "features": [("Parallel pipelines", "Fan out tests across workers and watch results stream live."),
-                  ("Cache that works", "Dependency and build caches that actually hit, week after week."),
-                  ("Deploy gates", "Promote builds through environments with approvals and rollbacks."),
-                  ("Artifacts kept", "Logs and build output retained for 90 days by default.")],
-     "plans": [("Hobby", "$0", "200 build minutes / month"), ("Team", "$19", "per user / month, 2000 minutes"), ("Scale", "$59", "per user / month, unlimited minutes")],
-     "posts": [("Cutting our CI queue times in half", "What parallelism and smarter caching bought us."), ("Rollbacks without drama", "Designing deploy gates for small teams."), ("Streaming logs at scale", "Getting build output to the browser in under a second.")]},
-    {"name": "Harbor", "color": "#0891b2", "accent": "#f97316", "kind": "shipping",
-     "tag": "Shipping and order tracking that customers actually like",
-     "lead": "Harbor gives your store one place to quote, label, track and return orders, with carrier rates compared automatically.",
-     "features": [("Carrier comparison", "Rates from every major carrier side by side, cheapest first."),
-                  ("Branded tracking", "A tracking page with your logo, not the carrier's."),
-                  ("Returns that work", "Prepaid labels and automatic refund rules."),
-                  ("Delivery windows", "Show customers a real arrival window, not a date guess.")],
-     "plans": [("Starter", "$0", "50 shipments / month"), ("Growth", "$24", "per month, 500 shipments"), ("Business", "$79", "per month, 5000 shipments")],
-     "posts": [("Choosing carriers by zone, not price", "How we cut delivery misses by a third."), ("The returns flow that pays for itself", "Designing a tracking page people do not ignore.")]
-    },
-    {"name": "Ledgerline", "color": "#16a34a", "accent": "#a855f7", "kind": "finance",
-     "tag": "Books that close themselves, for small teams",
-     "lead": "Ledgerline pulls transactions from your bank and payment processors, matches them to invoices, and keeps your books current without a month-end scramble.",
-     "features": [("Automatic matching", "Bank lines matched to invoices with rules you can see and edit."),
-                  ("Cash-flow view", "Thirteen-week forecast from real balances, not guesses."),
-                  ("Invoices that get paid", "Reminders on a schedule that actually collects."),
-                  ("Export anywhere", "CSV and accountant-friendly formats, no lock-in.")],
-     "plans": [("Solo", "$0", "1 account, manual matching"), ("Team", "$15", "per user / month, auto-matching"), ("Firm", "$45", "per user / month, multi-entity")],
-     "posts": [("Matching rules that survive real data", "Why we stopped guessing cash flow."), ("Invoices that collect themselves", "Reminder schedules that actually get paid.")]
-    },
-    {"name": "Orchard", "color": "#65a30d", "accent": "#e11d48", "kind": "pm",
-     "tag": "Project planning for teams that ship weekly",
-     "lead": "Orchard turns messy backlogs into a plan your team can actually follow: sprints, owners and burndown in one view, synced everywhere.",
-     "features": [("Sprints that plan themselves", "Auto-scheduled iterations from team capacity and past velocity."),
-                  ("Owners, not just tasks", "Every item has one name next to it, so nothing drifts."),
-                  ("Burndown without spreadsheets", "Live progress from committed work, updated as things move."),
-                  ("Roadmaps that stay true", "Quarterly plans that update as delivery changes.")],
-     "plans": [("Free", "$0", "3 projects"), ("Team", "$7", "per user / month, unlimited projects"), ("Business", "$14", "per user / month, goals + reporting")],
-     "posts": [("Velocity is a conversation, not a number", "How we design sprint plans that survive reality."), ("Burndown charts people actually read", "Progress views teams stop ignoring.")]
-    },
-    {"name": "Signalbox", "color": "#dc2626", "accent": "#0ea5e9", "kind": "messaging",
-     "tag": "Alerts and notifications for teams that cannot miss anything",
-     "lead": "Signalbox delivers your product events, alerts and digests over email, SMS and chat apps, with delivery proof and retry logic built in.",
-     "features": [("Channels that work", "Email, SMS, push and chat from one template system."),
-                  ("Delivery proof", "Seen per recipient: sent, delivered, opened, clicked."),
-                  ("Smart retries", "Failed sends retry with backoff, never hammering a provider."),
-                  ("Quiet hours", "Respect time zones so alerts land at sensible moments.")],
-     "plans": [("Launch", "$0", "1k messages / month"), ("Grow", "$29", "per month, 50k messages"), ("Scale", "$99", "per month, 500k messages")],
-     "posts": [("Retry logic that does not annoy anyone", "Designing notification templates for six channels."), ("Why delivery proof matters more than open rates", "What we measure instead of opens.")]
-    },
-    {"name": "Tidepool", "color": "#ff7043", "accent": "#26a69a", "kind": "collab",
-     "tag": "A real-time whiteboard for distributed teams",
-     "lead": "Tidepool is an infinite canvas where your team sketches, plans and decides together, with every cursor live and every change saved.",
-     "features": [("Live cursors", "Dozens of people on one board, every stroke synced in under 50 ms."),
-                  ("Offline first", "Keep drawing on a plane; changes merge when you land."),
-                  ("Templates", "Retros, roadmaps and user-story maps ready to go."),
-                  ("Integrations", "Embed boards in your docs, tickets and chat.")],
-     "plans": [("Free", "$0", "3 boards"), ("Pro", "$8", "per user / month, unlimited boards"), ("Org", "$16", "per user / month, SSO + audit")],
-     "posts": [("CRDTs for drawing", "How strokes merge without conflicts."), ("Keeping WebSockets alive on mobile", "Heartbeats, backoff and resumption."), ("A faster canvas", "Moving rendering to the GPU.")]},
-]
-P = PROFILES[IDX % len(PROFILES)]
-# small per-install details (seeded by the install, stable across restarts): two servers never share a fingerprint
+P = PERSONAS[IDX % len(PERSONAS)]
+T = traffic_of(P)
+# small per-install details (seeded by the install, stable across restarts):
+# two servers never share a fingerprint
 R = random.Random(int(hashlib.sha256(f"{IDX}:{DOMAIN}".encode()).hexdigest()[:12], 16))
+
 THEME = R.choice(["aurora", "minimal", "editorial", "mono"])   # look & feel picked per install
 CITY = R.choice(["Amsterdam", "Berlin", "Lisbon", "Dublin", "Copenhagen", "Zurich", "Tallinn", "Vienna", "Helsinki", "Oslo"])
 THEMES = {
     "aurora":     ("system-ui,-apple-system,'Segoe UI',Roboto,sans-serif", "14px", "center", "gradient"),
     "minimal":    ("'Inter',system-ui,sans-serif",                          "8px",  "left",  "flat"),
     "editorial":  ("'Iowan Old Style','Palatino Linotype',Georgia,serif",  "2px",  "left",  "rule"),
-    "mono":       ("ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace","6px", "left",  "border"),
+    "mono":       ("ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace","6px", "left", "border"),
 }
-FONT, RADIUS, ALIGN, ACCENT = THEMES[THEME]
+FONT, RADIUS, ALIGN, _ACCENT_STYLE = THEMES[THEME]
 
 FOUNDED = R.randint(2016, 2021)
 TEAM = R.randint(14, 64)
@@ -132,7 +59,9 @@ NAV = [("/", "Product"), ("/pricing/", "Pricing"), ("/docs/", "Docs"), ("/blog/"
 CSS = """:root{--c:%(color)s;--a:%(accent)s;--bg:#0b0d12;--fg:#e8eaf0;--mut:#9aa3b2;--card:#141821;--line:#232a36;--radius:%(radius)s;--align:%(align)s;--font:%(font)s}
 body{font-family:var(--font)}.hero{text-align:var(--align)}.card,.btn{border-radius:var(--radius)}
 .hero h1{font-weight:%(weight)s;letter-spacing:%(tracking)s}
-""" % {"color":P["color"],"accent":P["accent"],"radius":RADIUS,"align":ALIGN,"font":FONT,"weight":{"aurora":"700","minimal":"600","editorial":"400","mono":"500"}[THEME],"tracking":{"aurora":"-.02em","minimal":"-.01em","editorial":"0","mono":"-.03em"}[THEME]} + """:root{--c:%(color)s;--a:%(accent)s;--bg:#0b0d12;--fg:#e8eaf0;--mut:#9aa3b2;--card:#141821;--line:#232a36}
+""" % {"color": P["color"], "accent": P["accent"], "radius": RADIUS, "align": ALIGN, "font": FONT,
+       "weight": {"aurora": "700", "minimal": "600", "editorial": "400", "mono": "500"}[THEME],
+       "tracking": {"aurora": "-.02em", "minimal": "-.01em", "editorial": "0", "mono": "-.03em"}[THEME]} + """:root{--c:%(color)s;--a:%(accent)s;--bg:#0b0d12;--fg:#e8eaf0;--mut:#9aa3b2;--card:#141821;--line:#232a36}
 @media (prefers-color-scheme: light){:root{--bg:#fff;--fg:#121620;--mut:#5b6575;--card:#f5f7fb;--line:#e3e7ef}}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%%}body{margin:0;font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--fg)}
 a{color:var(--c);text-decoration:none}a:hover{text-decoration:underline}.w{max-width:1080px;margin:0 auto;padding:0 20px}
@@ -153,10 +82,10 @@ input{width:100%%;padding:11px 12px;border-radius:10px;border:1px solid var(--li
 @media (max-width:640px){nav a{margin-left:12px;font-size:14px}nav a:nth-child(n+3){display:none}nav a:last-child{display:inline}}
 """ % P
 
-MARKS = {"aurora":'<rect width="32" height="32" rx="8" fill="url(#g)"/><path d="M9 21l7-10 7 10" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>',
-         "minimal":'<rect width="32" height="32" rx="2" fill="url(#g)"/><circle cx="16" cy="16" r="6" fill="none" stroke="#fff" stroke-width="3"/>',
-         "editorial":'<rect width="32" height="32" rx="0" fill="url(#g)"/><line x1="8" y1="12" x2="24" y2="12" stroke="#fff" stroke-width="3"/><line x1="8" y1="20" x2="20" y2="20" stroke="#fff" stroke-width="3"/>',
-         "mono":'<rect width="32" height="32" rx="6" fill="url(#g)"/><rect x="9" y="13" width="14" height="6" rx="1" fill="#fff"/>'}
+MARKS = {"aurora": '<rect width="32" height="32" rx="8" fill="url(#g)"/><path d="M9 21l7-10 7 10" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>',
+         "minimal": '<rect width="32" height="32" rx="2" fill="url(#g)"/><circle cx="16" cy="16" r="6" fill="none" stroke="#fff" stroke-width="3"/>',
+         "editorial": '<rect width="32" height="32" rx="0" fill="url(#g)"/><line x1="8" y1="12" x2="24" y2="12" stroke="#fff" stroke-width="3"/><line x1="8" y1="20" x2="20" y2="20" stroke="#fff" stroke-width="3"/>',
+         "mono": '<rect width="32" height="32" rx="6" fill="url(#g)"/><rect x="9" y="13" width="14" height="6" rx="1" fill="#fff"/>'}
 FAV = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
        f'<stop offset="0" stop-color="{P["color"]}"/><stop offset="1" stop-color="{P["accent"]}"/></linearGradient></defs>'
        + MARKS[THEME] + '</svg>')
@@ -183,7 +112,7 @@ def page(path, title, body, desc=None):
 <meta name="robots" content="index, follow"><meta name="color-scheme" content="dark light">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/favicon.svg"><link rel="manifest" href="/site.webmanifest">
 <link rel="stylesheet" href="/assets/site.css"><meta name="theme-color" content="{P['color']}">
-</head><body><header><div class="w"><a class="logo" href="/"><i style="border-radius:{'8px' if THEME=='aurora' else '2px' if THEME=='minimal' else '0' if THEME=='editorial' else '6px'}"></i>{N}</a><nav>{nav}<a href="/login/">Sign in</a></nav></div></header>
+</head><body><header><div class="w"><a class="logo" href="/"><i style="border-radius:{'8px' if THEME == 'aurora' else '2px' if THEME == 'minimal' else '0' if THEME == 'editorial' else '6px'}"></i>{N}</a><nav>{nav}<a href="/login/">Sign in</a></nav></div></header>
 <main>{body}</main>
 <footer><div class="w"><span>&copy; <span id="y">{YEAR}</span> {N}, Inc.</span><span><a href="/status/">Status</a> &middot; <a href="/about/#privacy">Privacy</a> &middot; <a href="/about/#terms">Terms</a></span></div></footer>
 <script src="/assets/site.js" defer></script></body></html>
@@ -210,6 +139,8 @@ docs = f"""<section class="sec"><div class="w"><h1>Documentation</h1><p class="m
 <h3>Realtime</h3><p>Clients keep one WebSocket open per session for presence and change events. Connections are resumed automatically after network changes.</p>
 <h3>Uploads</h3><p>Large uploads are split into chunks and sent in parallel over HTTP/2. Interrupted uploads resume from the last confirmed chunk.</p>
 <h3>Rate limits</h3><p>600 requests per minute per token. Realtime connections are not counted.</p></div></section>"""
+
+
 def slug(t):
     return "".join(ch if ch.isalnum() else "-" for ch in t.lower()).strip("-").replace("--", "-")[:60]
 
@@ -243,6 +174,7 @@ CH = [("Faster reconnects on mobile networks", "Sessions now resume in under a s
       ("New regions", "Two more edge locations in Europe."), ("Dark mode", "The dashboard follows your system theme."), ("Audit log export", "Download a CSV of every workspace event.")]
 chg = "".join(f'<div class="card"><h3>v{VER.rsplit(".", 2)[0]}.{max(0, int(VER.split(".")[1]) - i)}.0 &middot; {html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for i, (a, b) in enumerate(CH))
 changelog = f'<section class="sec"><div class="w"><h1>Changelog</h1><p class="mut">What is new in {N}. Current release: v{VER}.</p>{chg}</div></section>'
+
 for (a, b), d in zip(P["posts"], PDATES):
     art = "".join(f"<p>{html.escape(x.format(n=P['name']))}</p>" for x in BODY)
     write(f"blog/{slug(a)}/index.html", page("/blog/", f"{a} | {P['name']}", f'<section class="sec"><div class="w"><article><p class="mut">{d}</p><h1>{html.escape(a)}</h1><p class="mut">{html.escape(b)}</p>{art}</article><p><a href="/blog/">&larr; All posts</a></p></div></section>', b))
@@ -255,15 +187,16 @@ write("docs/index.html", page("/docs/", f"Docs | {P['name']}", docs))
 write("blog/index.html", page("/blog/", f"Blog | {P['name']}", blog))
 write("about/index.html", page("/about/", f"About | {P['name']}", about))
 write("status/index.html", page("/status/", f"Status | {P['name']}", status))
-write("__aizen_404.html", page("/404", f"Not found | {P['name']}", nf))
+write("__wave_404.html", page("/404", f"Not found | {P['name']}", nf))
 write("404.html", page("/404", f"Not found | {P['name']}", nf))
 busy = '<section class="sec"><div class="w"><h1>We will be right back</h1><p class="mut">Something went wrong on our side. Please try again in a minute.</p><p><a class="btn g" href="/status/">System status</a></p></div></section>'
-write("__aizen_50x.html", page("/500", f"Temporarily unavailable | {P['name']}", busy))
+write("__wave_50x.html", page("/500", f"Temporarily unavailable | {P['name']}", busy))
 write("assets/site.css", CSS)
 write("assets/site.js", JS)
 write("favicon.svg", FAV)
+
 # Open Graph social card (1200x630) — link previews on social/professional networks look like a real
-# product site instead of a bare page. Uses the per-install brand colors and the chosen theme mark.
+# product site instead of a bare page. Uses the persona's brand colors and the chosen theme mark.
 OG = f'''<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
 <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{P['color']}"/><stop offset="1" stop-color="{P['accent']}"/></linearGradient>
 <linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#141821"/><stop offset="1" stop-color="#0b0d12"/></linearGradient></defs>
@@ -279,12 +212,17 @@ OG = f'''<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewB
 <text x="1120" y="590" text-anchor="end" font-family="system-ui,Segoe UI,Roboto,sans-serif" font-size="24" fill="#5b6575">{html.escape(DOMAIN or P['name'].lower() + '.com')}</text>
 </svg>'''
 write("assets/og.svg", OG)
-# long-lived cache for the site assets, like any web app (hashed filenames are the browser norm)
-write("assets/.headers", "Cache-Control: public, max-age=31536000, immutable\n")
+
+# cache policy follows the persona: public sites cache long, no-store sites never
+_CACHE = {"public": "Cache-Control: public, max-age=31536000, immutable",
+          "mixed": "Cache-Control: public, max-age=86400",
+          "no-store": "Cache-Control: no-store"}
+write("assets/.headers", _CACHE.get(T["cache"], _CACHE["public"]) + "\n")
 
 
 def ico():
-    c = P["color"].lstrip("#"); r, g, b = (int(c[i:i + 2], 16) for i in (0, 2, 4))
+    c = P["color"].lstrip("#")
+    r, g, b = (int(c[i:i + 2], 16) for i in (0, 2, 4))
     px = bytes([b, g, r, 255]) * 256
     bmp = struct.pack("<IiiHHIIiiII", 40, 16, 32, 1, 32, 0, len(px), 0, 0, 0, 0) + px + b"\0" * 64
     return struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, len(bmp), 22) + bmp

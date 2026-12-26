@@ -1,0 +1,348 @@
+"""UnboundWavee account service — thin HTTP layer.
+
+Internal service on 127.0.0.1:8090, reached through nginx at /wave-api/.
+It owns four things:
+    account    safely change the admin's username / password
+    qr         QR codes for the subscription page (rendered locally)
+    resellers  the reseller panels (پنل‌های نمایندگی) with their limits
+    gate       the limit gate in front of a few panel API calls
+
+The logic lives in wave/api/account.py and wave/api/resellers.py; this file is
+only the HTTP plumbing (handler, dispatch, jitter, startup).
+"""
+import json
+import os
+import random
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# make the wave package importable both in the container (/opt/wave/...) and in the repo
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_PARENT = os.path.dirname(os.path.dirname(_HERE))
+if _PARENT not in sys.path:
+    sys.path.insert(0, _PARENT)
+
+from wave.api.account import (DON_FILES, DONCFG_FILES, DON_FALLBACK, PANEL, DASH,  # noqa: E402
+                              change_account, client_ip, qr_svg)
+from wave.api.resellers import (StoreBroken, agency_lock, burn_before, burn_commit,  # noqa: E402
+                                gate_check, login_failed, login_keys, login_left,
+                                login_ok, login_wait, rs_charge, rs_create, rs_delete,
+                                rs_history, rs_list, rs_me, rs_update, rs_watch, who,
+                                LOGIN_MAX, LOGIN_WINDOW)
+
+HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding",
+       "upgrade", "te", "trailer", "proxy-authorization", "proxy-authenticate"}
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def static_page(self, files, ctype, fallback):
+        """first readable file wins; never an error page"""
+        b = None
+        for f in files:
+            try:
+                d = open(f, "rb").read()
+                if d and (not ctype.startswith("text/html") or b"</html>" in d):
+                    b = d
+                    break
+            except Exception:
+                pass
+        b = b or fallback
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def send(self, code, obj):
+        # traffic naturalism: real apps do not answer at machine-precise intervals.
+        # a small random jitter (30-120 ms) makes response timing look human, not robotic.
+        time.sleep(random.uniform(0.03, 0.12))
+        b = json.dumps(obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def body(self, limit=1048576):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n < 0 or n > limit:
+            raise ValueError("too_big")
+        return self.rfile.read(n) if n else b""
+
+    # ---------- transparent gate in front of a few panel API calls ----------
+    def gate(self, method):
+        path = self.path.partition("?")[0]
+        try:
+            raw = self.body()
+        except ValueError:
+            return self.send(413, {"detail": "request too large"})
+        auth = self.headers.get("Authorization") or ""
+        is_login = path == "/api/admin/token" and method == "POST"
+        lk = None
+        if is_login:
+            lk = login_keys(raw, self.client_ip())
+            wait = login_wait(lk)
+            if wait:
+                return self.send_locked(wait)
+        guard = None
+        if method in ("POST", "PUT", "DELETE") and not is_login:
+            try:
+                r0 = reseller_gate_target(auth)
+                if r0:
+                    guard = agency_lock(r0[0])
+                    guard.acquire()   # one write at a time per agency: no race past the limits
+            except StoreBroken:
+                return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
+            except Exception as e:
+                print(f"[gate] lock error: {e}", flush=True)
+                return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
+        try:
+            return self._gate(method, path, raw, auth, is_login, lk)
+        finally:
+            if guard:
+                guard.release()
+
+    def _gate(self, method, path, raw, auth, is_login, lk):
+        try:
+            deny = gate_check(method, path, auth, raw)
+        except StoreBroken:
+            deny = (503, "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید.") if not is_login else None
+        except Exception as e:
+            print(f"[gate] check error: {e}", flush=True)
+            deny = None if is_login else (503, "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید.")
+        if deny:
+            return self.send(deny[0], {"detail": deny[1]})
+        burn = None
+        try:
+            burn = burn_before(method, path, auth)
+        except Exception as e:
+            print(f"[gate] burn error: {e}", flush=True)
+            if not is_login and method in ("DELETE", "POST") and re.match(r"^/api/user/[^/]+(/reset)?$", path):
+                return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
+        hdr = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != "accept-encoding"}   # plain body, never a gzip mismatch
+        req = urllib.request.Request(PANEL + self.path, data=raw if raw else None, headers=hdr, method=method)
+        try:
+            r = urllib.request.urlopen(req, timeout=60)
+            code, rh, rb = r.status, r.headers, r.read()
+        except urllib.error.HTTPError as he:
+            code, rh, rb = he.code, he.headers, he.read()
+        except Exception as e:
+            print(f"[gate] panel unreachable: {e}", flush=True)
+            return self.send(502, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
+        extra = {}
+        if is_login and code == 401:
+            login_failed(lk)
+            wait = login_wait(lk)
+            if wait:
+                return self.send_locked(wait)
+            extra["X-Wave-Attempts-Left"] = str(login_left(lk))
+        elif is_login and 200 <= code < 300:
+            login_ok(lk)
+        if 200 <= code < 300 and not is_login and method in ("POST", "PUT", "DELETE"):
+            try:
+                r1 = reseller_gate_target(auth)
+                if r1:
+                    m_ = re.match(r"^/api/user(?:/([^/]+))?(/reset|/revoke_sub)?$", path)
+                    if m_:
+                        uname = m_.group(1)
+                        if not uname and method == "POST":
+                            try:
+                                uname = json.loads(raw.decode("utf-8") or "{}").get("username")
+                            except Exception:
+                                uname = "?"
+                        act = {"POST": "user+", "PUT": "user~", "DELETE": "user-"}[method] if not m_.group(2) else "user" + m_.group(2).replace("/", ":")
+                        from wave.api.resellers import rs_lock, rs_load, rs_log, rs_save
+                        with rs_lock:
+                            d_ = rs_load()
+                            rs_log(d_, r1[0], r1[0], f"{act}{uname}")
+                            rs_save(d_)
+            except Exception as e:
+                print(f"[gate] activity log error: {e}", flush=True)
+        if 200 <= code < 300 and burn:
+            try:
+                burn_commit(burn)
+            except Exception as e:
+                print(f"[gate] burn commit error: {e}", flush=True)
+        self.send_response(code)
+        for k, v in rh.items():
+            if k.lower() not in HOP and k.lower() not in ("date", "server"):
+                self.send_header(k, v)
+        for k, v in extra.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(rb)))
+        self.end_headers()
+        self.wfile.write(rb)
+
+    def send_locked(self, wait):
+        """429 with the exact time left; the dashboard shows its lock screen from this"""
+        b = json.dumps({"detail": f"به دلیل {LOGIN_MAX} تلاش ناموفق، ورود موقتاً قفل شد. {wait} ثانیه دیگر دوباره امتحان کنید.",
+                        "locked": True, "retry_after": wait, "locked_until": int(time.time()) + wait, "max": LOGIN_MAX,
+                        "window": LOGIN_WINDOW}, ensure_ascii=False).encode()
+        self.send_response(429)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Retry-After", str(wait))
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def client_ip(self):
+        return client_ip(self.headers, self.client_address[0])
+
+    # ---------- reseller management (sudo only) + /me ----------
+    def caller(self, sudo=True):
+        w = who(self.headers.get("Authorization") or "")
+        if not w:
+            self.send(401, "login_required")
+            return None
+        if sudo and not w["is_sudo"]:
+            self.send(403, "sudo_only")
+            return None
+        return w
+
+    def resellers(self, method, path):
+        tail = path.split("/resellers", 1)[1].strip("/")
+        c = self.caller(True)
+        if not c:
+            return
+        body = {}
+        if method in ("POST", "PUT"):
+            try:
+                body = json.loads(self.body(65536).decode("utf-8") or "{}")
+            except ValueError:
+                return self.send(400, "bad_request")
+            if not isinstance(body, dict):
+                return self.send(400, "bad_request")
+        if method == "GET" and not tail:
+            return self.send(*rs_list(c))
+        if method == "POST" and not tail:
+            return self.send(*rs_create(c, body))
+        parts = [urllib.parse.unquote(x) for x in tail.split("/")] if tail else []
+        if len(parts) == 2 and parts[1] == "charge" and method == "POST":
+            return self.send(*rs_charge(c, parts[0], body))
+        if len(parts) == 2 and parts[1] == "history" and method == "GET":
+            return self.send(*rs_history(parts[0]))
+        if len(parts) != 1 and tail:
+            return self.send(404, "not_found")
+        if method == "PUT" and tail:
+            return self.send(*rs_update(c, parts[0], body))
+        if method == "DELETE" and tail:
+            return self.send(*rs_delete(c, parts[0]))
+        return self.send(404, "not_found")
+
+    def dispatch(self, method):
+        path, _, query = self.path.partition("?")
+        try:
+            if path.startswith("/api/"):
+                return self.gate(method)
+            p = path.rstrip("/")
+            if method == "GET" and p.endswith("/donate-page"):
+                return self.static_page(DON_FILES, "text/html; charset=utf-8", DON_FALLBACK)
+            if method == "GET" and p.endswith("/donate-config.js"):
+                return self.static_page(DONCFG_FILES, "application/javascript; charset=utf-8", b"/* donate config missing */")
+            if method == "GET" and p.endswith("/healthz"):
+                # deploy healthcheck: 200 only when the real panel answers (never shows what the panel is)
+                try:
+                    ok = urllib.request.urlopen(PANEL + DASH, timeout=5).status == 200
+                except Exception:
+                    ok = False
+                return self.send(200 if ok else 503, {"status": "ok" if ok else "starting"})
+            if method == "GET" and p.endswith("/health"):
+                return self.send(200, {"ok": True})
+            if method == "GET" and p.endswith("/qr"):
+                return self.qr(urllib.parse.parse_qs(query).get("d", [""])[0])
+            if method == "POST" and p.endswith("/account"):
+                return self.account()
+            if method == "GET" and p.endswith("/lock-status"):
+                u = urllib.parse.parse_qs(query).get("u", [""])[0][:64]
+                keys = ["ip:" + self.client_ip()] + (["u:" + u.strip().lower()] if u.strip() else [])
+                w = login_wait(keys)
+                return self.send(200, {"ok": True, "locked": w > 0, "retry_after": w,
+                                       "locked_until": int(time.time()) + w if w else 0,
+                                       "left": login_left(keys), "max": LOGIN_MAX, "window": LOGIN_WINDOW})
+            if method == "GET" and p.endswith("/me"):
+                c = self.caller(False)
+                return c and self.send(*rs_me(c))
+            if "/resellers" in p:
+                return self.resellers(method, p)
+            return self.send(404, "not_found")
+        except Exception as e:
+            print(f"[wave-api] error: {e}", flush=True)
+            try:
+                self.send(500, "server_error")
+            except Exception:
+                pass
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+    def do_PUT(self):
+        self.dispatch("PUT")
+
+    def do_DELETE(self):
+        self.dispatch("DELETE")
+
+    def do_PATCH(self):
+        self.dispatch("PATCH")
+
+    def qr(self, data):
+        b = qr_svg(data)
+        if b is None:
+            return self.send(404, "qr_unavailable")
+        self.send_response(200)
+        self.send_header("Content-Type", "image/svg+xml")
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def account(self):
+        ip = self.client_ip()
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self.send(400, "bad_request")
+        if n <= 0 or n > 4096:
+            return self.send(400, "bad_request")
+        try:
+            body = json.loads(self.rfile.read(n).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return self.send(400, "bad_request")
+        if not isinstance(body, dict):
+            return self.send(400, "bad_request")
+        code, res = change_account(body)
+        self.send(code, res)
+
+
+def reseller_gate_target(auth):
+    """(name, meta) of the calling reseller, or None (kept local: the gate only
+    needs the agency name for its per-agency write lock)."""
+    from wave.api.resellers import reseller_of
+    return reseller_of(auth)
+
+
+def main():
+    print("[account] service ready on 127.0.0.1:8090 (account, qr, resellers, gate)", flush=True)
+    threading.Thread(target=rs_watch, daemon=True).start()
+    ThreadingHTTPServer(("127.0.0.1", 8090), H).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

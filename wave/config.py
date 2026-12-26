@@ -1,0 +1,42 @@
+"""Shared configuration helpers: WAVE_* first, AIZEN_* legacy fallback.
+
+Older installs (and hand-written .env files) may still carry AIZEN_* names.
+Everything reads through wave_env() so a deployment never breaks on a rename.
+"""
+import os
+
+# Legacy prefix kept for backwards compatibility only
+LEGACY_PREFIX = "AIZEN"
+
+
+def wave_env(name, default=""):
+    """Read WAVE_<name>, falling back to the legacy AIZEN_<name>."""
+    v = os.environ.get("WAVE_" + name)
+    if v is None or v == "":
+        v = os.environ.get(LEGACY_PREFIX + "_" + name)
+    return default if v is None else v
+
+
+def wave_int(name, default):
+    try:
+        return int(wave_env(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def wave_bool(name, default=True):
+    v = wave_env(name, "").strip().lower()
+    if not v:
+        return default
+    return v not in ("0", "false", "off", "no")
+
+
+# --- paths (container layout) ---
+DATA_DIR = wave_env("DATA_DIR", "/var/lib/marzban")
+RUN_DIR = wave_env("RUN_DIR", "/run/wave")
+SITE_DIR = wave_env("SITE_DIR", "/opt/unboundwave/site")
+PANEL_DOMAIN = wave_env("DOMAIN") or os.environ.get("PANEL_DOMAIN", "")
+
+# --- service constants shared across modules ---
+SERVICE_NAME = "unboundwave"
+DEFAULT_BRAND = "Unbound Wave"
