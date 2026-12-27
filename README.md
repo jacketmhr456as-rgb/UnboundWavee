@@ -110,12 +110,23 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 ## Operations
 
 ```bash
-bash /opt/unboundwave/install.sh info      # console URL + password
-bash /opt/unboundwave/install.sh logs      # private app log
-bash /opt/unboundwave/install.sh update    # pull + rebuild
+bash /opt/unboundwave/install.sh info                 # console URL + password
+bash /opt/unboundwave/install.sh logs                 # private app log
+bash /opt/unboundwave/install.sh update               # pull the pinned tag + rebuild
 bash /opt/unboundwave/install.sh restart
+bash /opt/unboundwave/install.sh backup  ./b.tgz      # pull the newest verified set off the server
+bash /opt/unboundwave/install.sh restore ./b.tgz      # put a set back (asks first, keeps a safety copy)
 bash /opt/unboundwave/install.sh uninstall
 ```
+
+Backups are one verified set — database, install identity, reseller register,
+Reality key and admin file — with a SHA-256 manifest. The volume keeps the last
+seven; `backup` copies the newest off the server so losing the volume is
+survivable.
+
+Container limits (`WAVE_MEM_LIMIT`, `WAVE_CPUS`) are set in compose, capabilities
+are dropped to the five the stack needs, and the healthcheck asks the panel and
+the account service rather than just a port.
 
 Upgrading from an older `aizen-panel` install? `install.sh update` carries the data
 volume over automatically — old cookies, config names and environment variables keep
