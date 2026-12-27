@@ -1,11 +1,10 @@
-"""Build-time bundler: fold the runtime modules into one encrypted file and
-split it into zero-padded parts for the repo (the Dockerfile rejoins them).
+"""Build-time bundler: fold the runtime modules into one encrypted file.
 
-Format: base64("ENCS" + nonce[16] + stream-cipher(body)) where body = gzip(json).
-The stream cipher is SHA-256 based (no third-party deps, works anywhere) and
-lives in wave/crypto.py, shared with the runtime loader so the two sides can
-never drift apart.
+The image build runs this against runtime/ (see the Dockerfile builder stage),
+so the bundle can never drift from the sources — there is no committed
+artifact to forget to rebuild.
 
+Format and cipher: wave/crypto.py (ENC2 = SHA-256 stream cipher + HMAC tag).
 Key: BUNDLE_KEY env, else ./bundle.key, else the built-in default.
 
 Run: python3 tools/bundle.py [runtime_dir] [out_dir]
@@ -32,13 +31,9 @@ blob = {f: open(os.path.join(SRC, f), encoding="utf-8").read() for f in FILES}
 raw = gzip.compress(json.dumps(blob, ensure_ascii=False).encode("utf-8"), 9, mtime=0)
 body = encrypt(raw, key_from())
 enc = base64.b64encode(body).decode("ascii")
-wrapped = ("\n".join(enc[i:i + 76] for i in range(0, len(enc), 76)) + "\n").encode("ascii")
+wrapped = "\n".join(enc[i:i + 76] for i in range(0, len(enc), 76)) + "\n"
 
-# zero-padded part names so `ls | sort` reassembles them in order for any count
-STEP = 5900
-n = 0
-for i in range(0, len(wrapped), STEP):
-    with open(os.path.join(OUT, f"bundle.dat.{n:02d}"), "wb") as fh:
-        fh.write(wrapped[i:i + STEP])
-    n += 1
-print(f"bundled {len(FILES)} files -> {n} parts in {OUT} (encrypted)")
+out = os.path.join(OUT, "bundle.dat")
+with open(out, "w", encoding="ascii") as fh:
+    fh.write(wrapped)
+print(f"bundled {len(FILES)} files -> {out} ({len(wrapped)} bytes, ENC2)")

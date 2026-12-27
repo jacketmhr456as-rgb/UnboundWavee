@@ -3,6 +3,9 @@
 #   - config paths look like the API / static endpoints of a web app and answer only to real WebSocket / XHTTP clients
 #   - the panel lives on a secret path; visiting it sets a cookie, and without that cookie the panel's API,
 #     assets and helper services answer with the website's own 404 page (a scanner learns nothing)
+# the panel gate map concatenates cookie + header values; give it room (nginx default 64 is too small)
+map_hash_bucket_size 128;
+map_hash_max_size 512;
 map $http_upgrade $conn_up { default upgrade; '' close; }
 # panel gate: accepts the current cookie/header AND the legacy ones from before the rename,
 # so an upgraded install never logs its visitors out

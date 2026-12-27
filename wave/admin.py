@@ -21,7 +21,7 @@ _FIXED = bool((os.environ.get("WAVE_ADMIN_USER") or os.environ.get("AIZEN_ADMIN_
 ENV_U = re.sub(r"[^A-Za-z0-9_.@-]", "", ENV_U)[:32]          # a space or an emoji never throws the login away
 if len(ENV_U) < 3:
     ENV_U = "admin"
-if ENV_P and len(ENV_P) < 4:
+if ENV_P and len(ENV_P) < 8:
     ENV_P = secrets.token_urlsafe(18)
 ADMIN = ENV_U
 DEFAULT_PW = ENV_P

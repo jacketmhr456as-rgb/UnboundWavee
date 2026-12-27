@@ -1,19 +1,32 @@
 # UnboundWavee | web gateway + realtime API behind a production website.
-# Pinned base image: a new upstream release can never break a deploy.
-ARG BASE_IMAGE=gozargah/marzban:v0.8.4
+# Pinned base image (tag + digest): a new upstream release can never break a deploy.
+ARG BASE_IMAGE=gozargah/marzban:v0.8.4@sha256:8e422c21997e5d2e3fa231eeff73c0a19193c20fc02fa4958e9368abb9623b8d
+
+# ---- build stage: fold runtime/ into the encrypted bundle (no committed artifact
+#      to drift — the bundle is always built from the sources in this repo) ----
+FROM ${BASE_IMAGE} AS builder
+COPY runtime/ /src/runtime/
+COPY wave/ /src/wave/
+COPY tools/bundle.py /src/tools/bundle.py
+RUN python3 /src/tools/bundle.py /src/runtime /src/out
+
+# ---- final stage ----
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.title="UnboundWavee" \
       org.opencontainers.image.description="A self-hosted web platform in one container: a website, a realtime API, and a private admin console." \
-      org.opencontainers.image.source="https://github.com/jacketmhr456as-rgb/UnboundWavee"
+      org.opencontainers.image.source="https://github.com/jacketmhr456as-rgb/UnboundWavee" \
+      org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends nginx libnginx-mod-stream curl ca-certificates procps \
  && rm -rf /var/lib/apt/lists/* /etc/nginx/sites-enabled/default
-# brotli (optional): modern compression next to gzip. The install never fails the
-# build — when the module is missing the runtime simply serves gzip only.
-RUN apt-get install -y --no-install-recommends libnginx-mod-brotli 2>/dev/null \
-    || echo "brotli module unavailable, gzip only"
+# brotli (optional): modern compression next to gzip. Its own apt-get update, because
+# the RUN above already cleaned the package lists — without it this would silently fail.
+# The build never fails on an optional piece, but the summary below reports what landed.
+RUN ( apt-get update \
+      && apt-get install -y --no-install-recommends libnginx-mod-brotli \
+      && rm -rf /var/lib/apt/lists/* ) || echo "brotli module unavailable, gzip only"
 # nginx defaults allow only 768 connections per worker: every config uses 2 (phone + core).
 # Raised to 16384 per worker with a matching file limit; server version hidden everywhere.
 # Stealth tuning: behave like a real production web app —
@@ -28,8 +41,6 @@ RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *mult
       && grep -E 'worker_connections|worker_rlimit_nofile|multi_accept|server_tokens|worker_processes|keepalive_timeout' /etc/nginx/nginx.conf ) || echo "nginx tuning skipped"
 # gzip like a real website (HTML/CSS/JS/JSON/SVG) — makes response sizes look like an ordinary web app
 RUN ( grep -q 'gzip on' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf ) || echo "gzip tuning skipped"
-# the panel gate map concatenates cookie + header values; give it room (default 64 is too small)
-RUN ( grep -q 'map_hash_bucket_size' /etc/nginx/nginx.conf || sed -i '/http {/a \    map_hash_bucket_size 128;\n    map_hash_max_size 512;' /etc/nginx/nginx.conf ) || echo "map tuning skipped"
 # Link payload: the stock builder writes the "extra" object with spaces, which the link encodes as '+' and
 # several apps read literally -> the JSON breaks and the config can import broken and never ping.
 # Compact JSON has no spaces, so the link carries clean JSON every app understands.
@@ -37,20 +48,28 @@ RUN sed -i 's/json\.dumps(extra)/json.dumps(extra, separators=(",", ":"))/g' /co
  && grep -c 'separators=(",", ":")' /code/app/subscription/v2ray.py
 # one-port VPS mode: nginx stream (SNI routing) is loaded from the main config; empty in edge mode
 RUN echo 'include /etc/nginx/edge-stream.conf;' >> /etc/nginx/nginx.conf && touch /etc/nginx/edge-stream.conf /etc/nginx/client-ip.inc /etc/nginx/forward.inc /etc/nginx/legacy-routes.inc /etc/nginx/listen-extra.inc
-# Caddy: automatic HTTPS for VPS mode (real certificate on port 443, self-signed on any other port)
-RUN ( ARCH="$(dpkg --print-architecture)"; case "$ARCH" in amd64|arm64|386) ;; armhf) ARCH=armv7;; *) ARCH=amd64;; esac; \
-      curl -fsSL --retry 3 --retry-delay 2 -o /usr/local/bin/caddy "https://caddyserver.com/api/download?os=linux&arch=$ARCH" \
-      && chmod +x /usr/local/bin/caddy && caddy version ) || ( rm -f /usr/local/bin/caddy; echo "caddy download skipped: VPS mode will only offer the built-in transport" )
+# Caddy: automatic HTTPS for VPS mode (real certificate on port 443, self-signed on any other port).
+# Version-pinned download from the GitHub release; the binary must run or the stage fails loudly.
+RUN ( CADDY_VERSION="2.11.9"; ARCH="$(dpkg --print-architecture)"; \
+      case "$ARCH" in amd64|arm64) CARCH="$ARCH";; armhf) CARCH="armv7";; *) CARCH="";; esac; \
+      if [ -n "$CARCH" ]; then \
+        curl -fsSL --retry 3 --retry-delay 2 -o /tmp/caddy.tar.gz \
+          "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${CARCH}.tar.gz" \
+        && tar -xzf /tmp/caddy.tar.gz -C /usr/local/bin caddy; \
+      else \
+        curl -fsSL --retry 3 --retry-delay 2 -o /usr/local/bin/caddy \
+          "https://caddyserver.com/api/download?os=linux&arch=$ARCH"; \
+      fi \
+      && rm -f /tmp/caddy.tar.gz && chmod +x /usr/local/bin/caddy && caddy version ) \
+    || ( rm -f /usr/local/bin/caddy /tmp/caddy.tar.gz; echo "caddy download skipped: VPS mode will only offer the built-in transport" )
 
 # nginx site includes
 COPY nginx/upgrade.inc nginx/transport.inc nginx/api-forward.inc /etc/nginx/
-# runtime bundle: stored in parts in the repo; the image gets the single file back
-COPY bundle.dat.* /opt/
-RUN ls /opt/bundle.dat.* | sort > /tmp/parts && cat $(cat /tmp/parts) > /opt/bundle.dat \
- && rm -f /tmp/parts /opt/bundle.dat.*
+# runtime: the encrypted bundle (built from runtime/ in the builder stage) + the loader
+COPY --from=builder /src/out/bundle.dat /opt/bundle.dat
+COPY tools/hydrate.py /opt/hydrate.py
 # python package: personas, crypto, config, identity, site, admin, api/
 COPY wave/ /opt/wave/
-COPY tools/hydrate.py /opt/hydrate.py
 # web assets
 COPY web/ /opt/unboundwave/
 RUN mkdir -p /opt/unboundwave/templates/subscription \
@@ -79,10 +98,20 @@ ENV PORT=8080 \
     UVICORN_PORT=8000 \
     XRAY_JSON=/var/lib/marzban/runtime.json \
     SQLALCHEMY_DATABASE_URL=sqlite:////var/lib/marzban/db.sqlite3 \
-    JWT_ACCESS_TOKEN_EXPIRE_MINUTES=43200 \
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES=10080 \
     CUSTOM_TEMPLATES_DIRECTORY=/opt/unboundwave/templates/ \
     SUBSCRIPTION_PAGE_TEMPLATE=subscription/index.html
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=6s --start-period=90s --retries=3 CMD curl -fsS http://127.0.0.1:8080/healthz >/dev/null || exit 1
 ENTRYPOINT ["/start.sh"]
 CMD []
+
+# Build summary: optional pieces never fail the build, but the log never hides a
+# missing one either — every component reports what actually landed.
+RUN echo "== UnboundWavee build summary ==" \
+ && (caddy version >/dev/null 2>&1 && echo "  caddy:   $(caddy version)" || echo "  caddy:   MISSING (VPS mode falls back to the built-in transport)") \
+ && (python3 -c "import segno" >/dev/null 2>&1 && echo "  segno:   ok (QR codes)" || echo "  segno:   MISSING (QR button hides itself)") \
+ && (ls /usr/lib/nginx/modules/ngx_brotli_module.so /etc/nginx/modules/ngx_brotli_module.so >/dev/null 2>&1 && echo "  brotli:  ok" || echo "  brotli:  missing (gzip only)") \
+ && (ls /opt/unboundwave/fonts/*.woff2 >/dev/null 2>&1 && echo "  fonts:   ok (Vazirmatn bundled)" || echo "  fonts:   MISSING (system font)") \
+ && (test -s /opt/bundle.dat && echo "  bundle:  ok ($(stat -c%s /opt/bundle.dat) bytes, ENC2)" || echo "  bundle:  MISSING") \
+ && (test -s /opt/wave/personas.py && echo "  wave:    ok (python package)" || echo "  wave:    MISSING")

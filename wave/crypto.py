@@ -1,15 +1,27 @@
-"""ENCS: the stream cipher shared by the bundler (tools/bundle.py) and the
-runtime loader (tools/hydrate.py), so both sides can never drift apart.
+"""ENC2: the stream cipher + integrity tag shared by the bundler (tools/bundle.py)
+and the runtime loader (tools/hydrate.py), so both sides can never drift apart.
 
-Format:  "ENCS" + nonce[16] + stream(body)
-         body = gzip(json)
-Key:     BUNDLE_KEY env, else ./bundle.key, else the built-in default.
-The keystream is SHA-256 based: no third-party dependencies, works anywhere.
+Format (ENC2):  "ENC2" + nonce[16] + ciphertext + hmac[32]
+                ciphertext = stream-cipher(gzip(json))
+                hmac       = SHA-256 HMAC over nonce + ciphertext (authenticity:
+                             silent tampering with a bundle is now detectable)
+
+Legacy formats, still accepted on read:
+    ENCS:  "ENCS" + nonce[16] + ciphertext        (no integrity tag)
+    gzip:  raw gzip body                          (pre-encryption bundles)
+
+Key: BUNDLE_KEY env, else ./bundle.key, else the built-in default.
+The cipher is SHA-256 based: no third-party dependencies, works anywhere.
+Honest note: this is obfuscation, not a secret store — everything committed
+to the repository is public. The HMAC at least makes tampering visible.
 """
 import hashlib
+import hmac
 import os
 
 DEFAULT_KEY = "unboundwave-bundle-v1"
+MAGIC = b"ENC2"
+LEGACY_MAGIC = b"ENCS"
 
 
 def key_from(env_name="BUNDLE_KEY", key_file="bundle.key"):
@@ -33,13 +45,22 @@ def _xor(data, key, nonce):
 
 
 def encrypt(plain, key):
-    """plain bytes -> ENCS body bytes"""
+    """plain bytes -> ENC2 body bytes"""
     nonce = os.urandom(16)
-    return b"ENCS" + nonce + _xor(plain, key, nonce)
+    ct = _xor(plain, key, nonce)
+    tag = hmac.new(key, nonce + ct, hashlib.sha256).digest()
+    return MAGIC + nonce + ct + tag
 
 
 def decrypt(body, key):
-    """ENCS body bytes -> plain bytes (also accepts a raw legacy gzip body)"""
-    if body[:4] == b"ENCS":
+    """ENC2/ENCS body bytes -> plain bytes (also accepts a raw legacy gzip body)"""
+    if body[:4] == MAGIC:
+        nonce, rest = body[4:20], body[20:]
+        ct, tag = rest[:-32], rest[-32:]
+        want = hmac.new(key, nonce + ct, hashlib.sha256).digest()
+        if not hmac.compare_digest(tag, want):
+            raise ValueError("bundle failed its ENC2 integrity check (HMAC mismatch)")
+        return _xor(ct, key, nonce)
+    if body[:4] == LEGACY_MAGIC:
         return _xor(body[4 + 16:], key, body[4:20])
     return body

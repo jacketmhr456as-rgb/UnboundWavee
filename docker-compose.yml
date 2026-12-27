@@ -5,12 +5,18 @@
 #     TLS, configs and the panel all live on that one port. No domain needed (an sslip.io name is made from the IP).
 #  edge mode (something in front already gives HTTPS, e.g. a PaaS or a host reverse proxy):
 #     WAVE_MODE=edge PANEL_DOMAIN=your.domain WAVE_PUBLIC_PORT=8080 docker compose up -d --build
+#     nginx listens on 8080 inside the container; WAVE_INNER_PORT defaults to WAVE_PUBLIC_PORT,
+#     so the one-liner above needs no extra variable. Set WAVE_INNER_PORT explicitly for odd setups.
 services:
   unboundwave:
     build: .
     image: unboundwave:local
     container_name: unboundwave
     restart: always
+    # docker's init: proper signal handling and zombie reaping for the helpers
+    # (api service, route sync, watchdog) that live next to the panel
+    init: true
+    stop_grace_period: 30s
     env_file:
       - path: .env
         required: false
@@ -19,10 +25,12 @@ services:
       WAVE_PUBLIC_PORT: ${WAVE_PUBLIC_PORT:-${AIZEN_PUBLIC_PORT:-443}}
       PANEL_DOMAIN: ${PANEL_DOMAIN:-}
     ports:
-      # vps: the public port maps to itself; edge: the public port maps to nginx's 8080
-      - "${WAVE_BIND:-0.0.0.0}:${WAVE_PUBLIC_PORT:-443}:${WAVE_INNER_PORT:-443}"
-      # HTTP/3 (QUIC): used when WAVE_HTTP3=1; harmless when it is off
-      - "${WAVE_BIND:-0.0.0.0}:${WAVE_HTTP3_PORT:-443}:7443/udp"
+      # vps: the public port maps to itself; edge: the public port maps to nginx's 8080.
+      # The inner port defaults to the public port so both documented one-liners work
+      # without extra variables; override with WAVE_INNER_PORT when they differ.
+      - "${WAVE_BIND:-0.0.0.0}:${WAVE_PUBLIC_PORT:-443}:${WAVE_INNER_PORT:-${WAVE_PUBLIC_PORT:-443}}"
+      # HTTP/3 (QUIC) lives in docker-compose.override.yml (written by install.sh --http3),
+      # so the UDP port is only published when it is actually wanted.
     volumes:
       - unboundwave-data:/var/lib/marzban
     ulimits:

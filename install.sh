@@ -35,7 +35,7 @@ while [ $# -gt 0 ]; do
     --dir) DIR="$2"; shift 2;;
     --branch) BRANCH="$2"; shift 2;;
     install|info|logs|update|restart|uninstall) CMD="$1"; shift;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0;;
+    -h|--help) sed -n '2,10p' "$0"; exit 0;;
     *) die "unknown option: $1";;
   esac
 done
@@ -51,6 +51,7 @@ fi
 if [ -n "$ADMIN_USER$ADMIN_PASS" ]; then
   [ -n "$ADMIN_USER" ] && [ -n "$ADMIN_PASS" ] || die "give both --admin-user and --admin-pass"
   printf '%s' "$ADMIN_USER" | grep -Eq '^[A-Za-z0-9_.@-]{3,32}$' || die "--admin-user: 3-32 letters, digits, _ . @ -"
+  printf '%s' "$ADMIN_PASS" | grep -Eq '.{8,}' || die "--admin-pass: at least 8 characters"
   case "$ADMIN_PASS" in *[[:space:]\'\"\$\`\\]*) die "--admin-pass: no spaces, quotes, \$, \` or backslash";; esac
 fi
 
@@ -152,6 +153,19 @@ TMP="$(mktemp)"
   [ -f "$DIR/.env" ] && grep -vE '^(WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|AIZEN_MODE|AIZEN_PUBLIC_PORT|AIZEN_INNER_PORT|AIZEN_BRAND|AIZEN_CHANNEL|AIZEN_REALITY_SNI|AIZEN_PANEL_PATH|AIZEN_ADMIN_USER|AIZEN_ADMIN_PASS' "$DIR/.env" || true
 } > "$TMP"
 $SUDO install -m 600 "$TMP" "$DIR/.env"; rm -f "$TMP"
+
+# HTTP/3: compose publishes the QUIC/UDP port only when it is actually wanted.
+# docker compose merges docker-compose.override.yml automatically.
+if [ -n "$HTTP3" ] && [ ! -f "$DIR/docker-compose.override.yml" ]; then
+  cat > "$DIR/docker-compose.override.yml" <<'YML'
+# HTTP/3 (QUIC): written by install.sh --http3 — docker compose merges this automatically
+services:
+  unboundwave:
+    ports:
+      - "${WAVE_BIND:-0.0.0.0}:${WAVE_PUBLIC_PORT:-443}:7443/udp"
+YML
+  say "http3: QUIC/UDP mapping written to docker-compose.override.yml"
+fi
 
 # open the port in the server's own firewall when one is active (cloud firewalls are set in the provider's panel)
 if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then

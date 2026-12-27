@@ -39,7 +39,7 @@ export UVICORN_HOST=127.0.0.1
 export UVICORN_PORT=8000
 export XRAY_JSON=/var/lib/marzban/runtime.json
 export SQLALCHEMY_DATABASE_URL=sqlite:////var/lib/marzban/db.sqlite3
-export JWT_ACCESS_TOKEN_EXPIRE_MINUTES="${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-43200}"
+export JWT_ACCESS_TOKEN_EXPIRE_MINUTES="${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-10080}"
 export DOCS=False
 export CUSTOM_TEMPLATES_DIRECTORY=/opt/unboundwave/templates/
 export SUBSCRIPTION_PAGE_TEMPLATE=subscription/index.html
@@ -428,6 +428,8 @@ if ! nginx -t; then
     : > /etc/nginx/edge-stream.conf
   fi
   cat > /etc/nginx/conf.d/marzban.conf <<NGX
+map_hash_bucket_size 128;
+map_hash_max_size 512;
 map \$http_upgrade \$conn_up { default upgrade; '' close; }
 map "\$cookie_wave_k:\$cookie_aizen_k:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}:" 1; ":${WAVE_KEY}:" 1; "~:${WAVE_KEY}\$" 1; }
 server {
@@ -474,11 +476,14 @@ export WAVE_ADMIN_USER="${WAVE_ADMIN_USER:-$_SU_USER}"
 export WAVE_ADMIN_PASS="${WAVE_ADMIN_PASS:-$_SU_PASS}"
 if ! python /opt/wave/admin.py; then
   if [ "$FRESH" = "1" ]; then
-    # brand-new install only: the login from WAVE_ADMIN_USER / WAVE_ADMIN_PASS (default admin / admin), never printed
-    U0="${WAVE_ADMIN_USER:-admin}"; P0="${WAVE_ADMIN_PASS:-admin}"
+    # brand-new install only: a login is ALWAYS created — from WAVE_ADMIN_USER / WAVE_ADMIN_PASS
+    # when they are set, otherwise a random password saved to the private file (never admin/admin)
+    U0="${WAVE_ADMIN_USER:-admin}"
+    if [ -n "${WAVE_ADMIN_PASS:-}" ]; then P0="$WAVE_ADMIN_PASS"; else P0="$(head -c 24 /dev/urandom | base64 | tr -d '\n+/=' | head -c 20)"; fi
     export SUDO_USERNAME="$U0" SUDO_PASSWORD="$P0"
     python -c 'import json,os,sys; json.dump({"username": sys.argv[1], "password": sys.argv[2]}, open("/run/wave/system.json","w"))' "$U0" "$P0"; chmod 600 /run/wave/system.json
-    echo "[admin] WARNING: admin manager failed on a fresh install -> login from WAVE_ADMIN_USER / WAVE_ADMIN_PASS"
+    ( umask 077; printf 'username: %s\npassword: %s\n' "$U0" "$P0" > /var/lib/marzban/wave_admin.txt ) 2>/dev/null || true
+    echo "[admin] WARNING: admin manager failed on a fresh install -> login saved to wave_admin.txt (never printed to the log)"
   else
     echo "[admin] WARNING: admin manager failed; existing admins are unchanged, log in with your own password"
   fi
