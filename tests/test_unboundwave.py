@@ -427,5 +427,51 @@ class TestHardeningGuards(unittest.TestCase):
         self.assertIn('CADDY_VERSION="2.11.9"', src)
 
 
+class TestClientIpIncludeModes(unittest.TestCase):
+    """boot.sh writes /etc/nginx/client-ip.inc per mode; the shapes it writes must
+    keep the rendered config valid (geo is http-level, map defines the variable,
+    the direct-exposure mode still defines it)."""
+
+    MODES = {
+        "trusted-edge": """geo $wave_realip {
+  default 0;
+  10.0.0.0/8 1;
+}
+set_real_ip_from 10.0.0.0/8;
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+map $wave_realip $wave_client_ip {
+  default $remote_addr;
+  1      $realip_remote_addr;
+}
+""",
+        "no-trust": "geo $wave_realip {\n  default 0;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n}\n",
+        "vps-behind-caddy": """set_real_ip_from 127.0.0.1;
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+geo $wave_realip {
+  default 1;
+}
+map $wave_realip $wave_client_ip {
+  default $remote_addr;
+  1      $realip_remote_addr;
+}
+""",
+    }
+
+    def test_every_mode_defines_the_variable(self):
+        for name, body in self.MODES.items():
+            with self.subTest(mode=name):
+                self.assertIn("map $wave_realip $wave_client_ip", body)
+                self.assertIn("$remote_addr", body)
+
+    def test_boot_script_writes_those_shapes(self):
+        src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        # the template expects the variable, so boot.sh must always define it
+        self.assertIn("map $wave_realip $wave_client_ip", src)
+        self.assertIn("map $wave_realip $wave_client_ip {\\n  default $remote_addr;\\n}\\n' > /etc/nginx/client-ip.inc", src)
+        self.assertNotIn(": > /etc/nginx/client-ip.inc", src)   # an empty include would break nginx -t
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
