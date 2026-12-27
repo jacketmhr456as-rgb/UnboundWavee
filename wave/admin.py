@@ -12,17 +12,22 @@ PW_FILE = "/var/lib/marzban/wave_admin.txt"
 PW_FILE_LEGACY = "/var/lib/marzban/aizen_admin.txt"      # old installs keep their login there until the next save
 ENV_U = (os.environ.get("WAVE_ADMIN_USER") or os.environ.get("AIZEN_ADMIN_USER") or "").strip() or "admin"
 ENV_P = (os.environ.get("WAVE_ADMIN_PASS") or os.environ.get("AIZEN_ADMIN_PASS") or "").strip()
-# no default admin/admin: without env credentials the first login gets a random password
-# (written to the private file /var/lib/marzban/wave_admin.txt, never printed to the platform log)
+# a fixed login is only enforced when BOTH the username and the password are given
+_FIXED = bool((os.environ.get("WAVE_ADMIN_USER") or os.environ.get("AIZEN_ADMIN_USER")) and ENV_P)
+# one password rule for the whole service (same as wave/api/account.py):
+# 8+ characters, no more than bcrypt takes, no surrounding spaces. A weak env
+# password is never used silently — it is replaced by a random one and reported,
+# because a short password on a public console is exactly the "default login" that
+# must not exist.
+if ENV_P and (len(ENV_P) < 8 or len(ENV_P.encode("utf-8")) > 72 or ENV_P.strip() != ENV_P):
+    print("[admin] WARNING: the configured admin password does not meet the policy "
+          "(8-72 characters, no leading/trailing spaces) -> a random one is used instead", flush=True)
+    ENV_P = ""
 if not ENV_P:
     ENV_P = secrets.token_urlsafe(18)
-# a fixed login is only enforced when BOTH the username and the password are given
-_FIXED = bool((os.environ.get("WAVE_ADMIN_USER") or os.environ.get("AIZEN_ADMIN_USER")) and (os.environ.get("WAVE_ADMIN_PASS") or os.environ.get("AIZEN_ADMIN_PASS")))
 ENV_U = re.sub(r"[^A-Za-z0-9_.@-]", "", ENV_U)[:32]          # a space or an emoji never throws the login away
 if len(ENV_U) < 3:
     ENV_U = "admin"
-if ENV_P and len(ENV_P) < 8:
-    ENV_P = secrets.token_urlsafe(18)
 ADMIN = ENV_U
 DEFAULT_PW = ENV_P
 FIXED = _FIXED

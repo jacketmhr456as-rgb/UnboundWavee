@@ -164,7 +164,21 @@ location / {
   add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
   add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'" always;
   gzip on; gzip_vary on; gzip_types text/css application/javascript image/svg+xml application/manifest+json text/plain application/xml;
-  location ~* \.(css|js|svg|ico|webmanifest|xml|txt)$ { root /opt/unboundwave/site; expires 7d; gzip on; gzip_types text/css application/javascript image/svg+xml text/plain application/xml; add_header X-Content-Type-Options nosniff always;  }
+  # static assets: the caching an ordinary site ships (hashed-ish assets, long TTL,
+  # conditional revalidation) — checked by any crawler or monitoring tool
+  location ~* \.(css|js|svg|ico|webmanifest|woff2)$ {
+    root /opt/unboundwave/site;
+    expires 30d;
+    add_header Cache-Control "public, max-age=2592000, immutable" always;
+    add_header X-Content-Type-Options nosniff always;
+    gzip on;
+    gzip_types text/css application/javascript image/svg+xml;
+  }
+  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; expires 1d; add_header Cache-Control "public, max-age=86400" always; }
+  location ~* \.(html?)$ {                                       # pages revalidate, like a CMS
+    root /opt/unboundwave/site;
+    add_header Cache-Control "public, max-age=0, must-revalidate" always;
+  }
 }
 location = /index.html { return 301 /; }
 NGX
@@ -520,7 +534,8 @@ if ! python /opt/wave/admin.py; then
     # brand-new install only: a login is ALWAYS created — from WAVE_ADMIN_USER / WAVE_ADMIN_PASS
     # when they are set, otherwise a random password saved to the private file (never admin/admin)
     U0="${WAVE_ADMIN_USER:-admin}"
-    if [ -n "${WAVE_ADMIN_PASS:-}" ]; then P0="$WAVE_ADMIN_PASS"; else P0="$(head -c 24 /dev/urandom | base64 | tr -d '\n+/=' | head -c 20)"; fi
+    # the same policy as everywhere else: a short env password is not used here either
+    if [ -n "${WAVE_ADMIN_PASS:-}" ] && [ "${#WAVE_ADMIN_PASS}" -ge 8 ]; then P0="$WAVE_ADMIN_PASS"; else P0="$(head -c 24 /dev/urandom | base64 | tr -d '\n+/=' | head -c 20)"; fi
     export SUDO_USERNAME="$U0" SUDO_PASSWORD="$P0"
     python -c 'import json,os,sys; json.dump({"username": sys.argv[1], "password": sys.argv[2]}, open("/run/wave/system.json","w"))' "$U0" "$P0"; chmod 600 /run/wave/system.json
     ( umask 077; printf 'username: %s\npassword: %s\n' "$U0" "$P0" > /var/lib/marzban/wave_admin.txt ) 2>/dev/null || true

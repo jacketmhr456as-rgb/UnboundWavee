@@ -66,7 +66,9 @@ never share the same fingerprint (different persona, different random paths).
 
 ### Privacy
 - `bundle.dat` is an **ENC2** body: SHA-256 stream cipher (16-byte nonce) around gzip(JSON),
-  plus an **HMAC-SHA256** integrity tag — silent tampering with a bundle is detectable.
+  plus an **HMAC-SHA256** integrity tag. Only ENC2 loads by default, so a corrupted or
+  edited bundle is refused; legacy un-authenticated formats need `BUNDLE_ALLOW_LEGACY=1`
+  for one upgrade. The key is public: the tag proves integrity, not authorship.
   The key comes from `BUNDLE_KEY` or `bundle.key`, with a built-in default and a legacy
   fallback (`ENCS`, plain gzip) so older bundles still load. Honest note: this is
   obfuscation, not a secret store — everything in the repo is public.

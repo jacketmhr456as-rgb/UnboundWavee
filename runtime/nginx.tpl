@@ -111,6 +111,15 @@ server {
     proxy_set_header Host $host;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
+    # the request context an ordinary API call carries (what fetch() from the site sends)
+    proxy_set_header Accept "application/json, text/plain, */*";
+    proxy_set_header Accept-Language $http_accept_language;
+    proxy_set_header Accept-Encoding "gzip, deflate, br";
+    proxy_set_header Origin $http_origin;
+    proxy_set_header Sec-Fetch-Mode "cors";
+    proxy_set_header Sec-Fetch-Site "same-origin";
+    proxy_set_header Sec-Fetch-Dest "empty";
+    proxy_set_header User-Agent $http_user_agent;
     proxy_set_header X-Forwarded-Proto https;
     proxy_buffering off;
     proxy_request_buffering off;
@@ -133,6 +142,14 @@ server {
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header Connection "";
+    proxy_set_header Accept "application/json, text/plain, */*";
+    proxy_set_header Accept-Language $http_accept_language;
+    proxy_set_header Accept-Encoding "gzip, deflate, br";
+    proxy_set_header Origin $http_origin;
+    proxy_set_header Sec-Fetch-Mode "cors";
+    proxy_set_header Sec-Fetch-Site "same-origin";
+    proxy_set_header Sec-Fetch-Dest "empty";
+    proxy_set_header User-Agent $http_user_agent;
     proxy_set_header X-Forwarded-Proto https;
     proxy_buffering off;
     proxy_request_buffering off;

@@ -100,8 +100,10 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
   production website on every axis.
 - **The bundle is obfuscation, not a secret store.** `bundle.dat` keeps runtime
   plaintext out of the image layers; everything committed to this repo is public.
-  An HMAC-SHA256 tag (ENC2 format) makes silent tampering detectable, and the image
-  build regenerates the bundle from `runtime/` — it can never drift from the sources.
+  An HMAC-SHA256 tag (ENC2 format) refuses a corrupted or edited bundle, and only
+  this authenticated format loads by default. The key ships in the repository, so the
+  tag proves the bundle is intact — not who built it. The image build regenerates the
+  bundle from `runtime/`, so it can never drift from the sources.
 - **Pinned supply chain.** Base image by digest, Caddy by version, font and QR
   library by release; the build summary prints what actually landed.
 

@@ -11,6 +11,7 @@ The logic lives in wave/api/account.py and wave/api/resellers.py; this file is
 only the HTTP plumbing (handler, dispatch, jitter, startup).
 """
 import json
+import math
 import os
 import random
 import re
@@ -30,7 +31,7 @@ if _PARENT not in sys.path:
 
 from wave.api.account import (DON_FILES, DONCFG_FILES, DON_FALLBACK, PANEL, DASH,  # noqa: E402
                               change_account, client_ip, qr_svg)
-from wave.api.resellers import (StoreBroken, agency_lock, burn_before, burn_commit,  # noqa: E402
+from wave.api.resellers import (StoreBroken, Unknown, agency_lock, burn_before, burn_commit,  # noqa: E402
                                 gate_check, login_failed, login_keys, login_left,
                                 login_ok, login_wait, rs_charge, rs_create, rs_delete,
                                 rs_history, rs_list, rs_me, rs_update, rs_watch, who,
@@ -41,6 +42,9 @@ HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "conte
 
 
 class H(BaseHTTPRequestHandler):
+    timeout = 30          # a client that stalls mid-request is dropped, not held
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *a):
         pass
 
@@ -64,10 +68,24 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    # Response timing as a real service would show it: a small, slightly skewed pause
+    # per answer. The distribution is log-normal (mostly fast, occasionally slower),
+    # which is what a spreadsheet of real API latencies looks like — not a flat
+    # uniform delay that a statistical check catches at once.
+    JITTER_MEDIAN = float(os.environ.get("WAVE_API_JITTER_MS") or 55) / 1000.0
+    JITTER_SIGMA = 0.45
+
+    def _jitter(self):
+        m = max(0.0, self.JITTER_MEDIAN)
+        if m == 0:
+            return
+        d = min(0.6, m * math.exp(random.gauss(0, self.JITTER_SIGMA)))
+        if random.random() < 0.04:                    # the occasional slow tail
+            d += random.uniform(0.08, 0.22)
+        time.sleep(d)
+
     def send(self, code, obj):
-        # traffic naturalism: real apps do not answer at machine-precise intervals.
-        # a small random jitter (30-120 ms) makes response timing look human, not robotic.
-        time.sleep(random.uniform(0.03, 0.12))
+        self._jitter()
         b = json.dumps(obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -124,7 +142,7 @@ class H(BaseHTTPRequestHandler):
             deny = (503, "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید.") if not is_login else None
         except Exception as e:
             print(f"[gate] check error: {e}", flush=True)
-            deny = None if is_login else (503, "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید.")
+            deny = None if is_login else (503, "در حال حاضر امکان بررسی دسترسی وجود ندارد. چند لحظه دیگر دوباره امتحان کنید.")
         if deny:
             return self.send(deny[0], {"detail": deny[1]})
         burn = None
@@ -206,7 +224,11 @@ class H(BaseHTTPRequestHandler):
 
     # ---------- reseller management (sudo only) + /me ----------
     def caller(self, sudo=True):
-        w = who(self.headers.get("Authorization") or "")
+        try:
+            w = who(self.headers.get("Authorization") or "")
+        except Unknown:
+            self.send(503, "access_check_unavailable")
+            return None
         if not w:
             self.send(401, "login_required")
             return None
@@ -265,6 +287,10 @@ class H(BaseHTTPRequestHandler):
             if method == "GET" and p.endswith("/health"):
                 return self.send(200, {"ok": True})
             if method == "GET" and p.endswith("/qr"):
+                # the panel cookie is required: nginx only lets the subscription page's
+                # own requests through, and this check keeps the service safe on its own
+                if not self.headers.get("Cookie"):
+                    return self.send(204, {})
                 return self.qr(urllib.parse.parse_qs(query).get("d", [""])[0])
             if method == "POST" and p.endswith("/account"):
                 return self.account()
@@ -339,10 +365,38 @@ def reseller_gate_target(auth):
     return reseller_of(auth)
 
 
+class BoundedServer(ThreadingHTTPServer):
+    """A fixed-size pool instead of a thread per request: the account service only
+    ever talks to one panel, so a burst of requests must queue, not multiply."""
+    daemon_threads = True
+    request_queue_size = 128
+    max_workers = int(os.environ.get("WAVE_API_WORKERS") or 16)
+    allow_reuse_address = True
+
+    def __init__(self, *a, **kw):
+        self._pool = threading.BoundedSemaphore(self.max_workers)
+        super().__init__(*a, **kw)
+
+    def process_request(self, request, client_address):
+        self._pool.acquire()
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._pool.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._pool.release()
+
+
 def main():
-    print("[account] service ready on 127.0.0.1:8090 (account, qr, resellers, gate)", flush=True)
+    print("[account] service ready on 127.0.0.1:8090 "
+          f"({BoundedServer.max_workers} workers, account, qr, resellers, gate)", flush=True)
     threading.Thread(target=rs_watch, daemon=True).start()
-    ThreadingHTTPServer(("127.0.0.1", 8090), H).serve_forever()
+    BoundedServer(("127.0.0.1", 8090), H).serve_forever()
 
 
 if __name__ == "__main__":

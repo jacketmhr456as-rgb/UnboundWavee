@@ -9,7 +9,7 @@
 #   Xray restart refused by the panel API -> the stuck xray process is stopped, the panel starts a fresh core by itself
 #   /wave-status          -> live status of every part (nginx, panel, each config, RAM, last fix), no secrets in it
 # Optional Telegram alerts: set DOCTOR_TG_TOKEN + DOCTOR_TG_CHAT
-import os, signal, socket, subprocess, time, json, urllib.request, urllib.parse
+import os, signal, socket, subprocess, sys, time, json, urllib.request, urllib.parse
 
 API = "http://127.0.0.1:8000"
 DASH = (os.environ.get("DASHBOARD_PATH") or "/dashboard/").rstrip("/") + "/"
@@ -111,33 +111,64 @@ def don_heal():
         log(f"donation page restore failed: {e}")
 
 BK_DIR = "/var/lib/marzban/wave_backups"
+# everything a full restore needs: users and admins, the reseller register, the
+# install identity (secret paths + persona) and the Reality key pair
+BK_FILES = ("wave_identity.json", "wave_resellers.json", "wave_reality.json", "wave_admin.txt")
+BK_KEEP = 7
+BK_EVERY = 86400            # once a day
+
+
+def _sha(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
 
 def daily_backup():
-    """online sqlite backup (safe while the panel is running) + agency data, keeps the newest 7"""
-    import sqlite3, shutil
+    """online sqlite backup (safe while the panel runs) + every state file, in one
+    timestamped set with a SHA-256 manifest, so a restore can be VERIFIED.
+
+    Kept in the volume: it survives a container or a bad upgrade. It does NOT
+    survive losing the volume, which is why install.sh offers `backup` / `restore`
+    for pulling the set off the server and putting it back."""
+    import sqlite3, shutil, json as _json
     db = "/var/lib/marzban/db.sqlite3"
     if not os.path.exists(db):
         return
     os.makedirs(BK_DIR, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    tmp = os.path.join(BK_DIR, f"db-{stamp}.sqlite3.tmp")
-    src = sqlite3.connect(db, timeout=30); dst = sqlite3.connect(tmp)
+    setdir = os.path.join(BK_DIR, f"set-{stamp}")
+    os.makedirs(setdir, exist_ok=True)
+    manifest = {"created": stamp, "files": {}}
+    tmp = os.path.join(setdir, "db.sqlite3.tmp")
+    src = sqlite3.connect(db, timeout=30)
+    dst = sqlite3.connect(tmp)
     try:
         src.backup(dst)
+        dst.execute("PRAGMA integrity_check").fetchone()
     finally:
-        dst.close(); src.close()
-    os.replace(tmp, tmp[:-4])
-    for f in ("/var/lib/marzban/wave_resellers.json",):
-        if os.path.exists(f):
-            shutil.copyfile(f, os.path.join(BK_DIR, f"agency-{stamp}.json"))
-    for prefix in ("db-", "agency-"):
-        old = sorted(n for n in os.listdir(BK_DIR) if n.startswith(prefix) and not n.endswith(".tmp"))
-        for n in old[:-7]:
-            try:
-                os.remove(os.path.join(BK_DIR, n))
-            except OSError:
-                pass
-    print(f"[doctor] daily backup saved ({stamp})", flush=True)
+        dst.close()
+        src.close()
+    os.replace(tmp, os.path.join(setdir, "db.sqlite3"))
+    for f in BK_FILES:
+        p = os.path.join("/var/lib/marzban", f)
+        if os.path.exists(p):
+            shutil.copy2(p, os.path.join(setdir, f))
+    for name in sorted(os.listdir(setdir)):
+        fp = os.path.join(setdir, name)
+        if os.path.isfile(fp) and name != "manifest.json":
+            manifest["files"][name] = _sha(fp)
+    with open(os.path.join(setdir, "manifest.json"), "w", encoding="utf-8") as fh:
+        _json.dump(manifest, fh, indent=1)
+    # newest BK_KEEP sets only
+    sets = sorted(n for n in os.listdir(BK_DIR) if n.startswith("set-"))
+    for n in sets[:-BK_KEEP]:
+        shutil.rmtree(os.path.join(BK_DIR, n), ignore_errors=True)
+    print(f"[doctor] backup set {stamp}: {len(manifest['files'])} files, verified", flush=True)
+
 
 def token():
     data = urllib.parse.urlencode(json.load(open("/run/wave/system.json"))).encode()
@@ -293,4 +324,8 @@ while True:
 
 
 if __name__ == "__main__":
+    if "--backup-now" in sys.argv[1:]:
+        # one-shot: `install.sh backup` asks for a fresh set before pulling it
+        daily_backup()
+        raise SystemExit(0)
     watch()

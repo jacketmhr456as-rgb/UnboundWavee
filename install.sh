@@ -8,10 +8,14 @@
 #   bash install.sh ... --panel-path /my/long/secret/path --admin-user me --admin-pass 'strong pass'   # fixed, permanent login
 #   bash install.sh --http3                       # also advertise HTTP/3 (QUIC) in VPS mode
 #   bash install.sh info | logs | update | restart | uninstall
+#   bash install.sh backup  [file.tgz]            # pull the newest verified set off the server
+#   bash install.sh restore <file.tgz>            # put a set back (asks first, keeps a safety copy)
 set -euo pipefail
 
 REPO="${WAVE_REPO:-https://github.com/jacketmhr456as-rgb/UnboundWavee}"
-BRANCH="${WAVE_BRANCH:-main}"
+# Default to the latest RELEASE tag, not the moving branch: an install is reproducible
+# and an update is a deliberate act. `--branch main` opts into tracking the branch.
+BRANCH="${WAVE_BRANCH:-v1.2.0}"
 DIR="${WAVE_DIR:-/opt/unboundwave}"
 LEGACY_DIR="/opt/aizen-panel"
 MODE="vps"; PORT=""; DOMAIN=""; BRAND=""; CHANNEL=""; REALITY_SNI=""; PANEL_PATH=""; ADMIN_USER=""; ADMIN_PASS=""; HTTP3=""; CMD="install"
@@ -34,8 +38,8 @@ while [ $# -gt 0 ]; do
     --http3) HTTP3="1"; shift;;
     --dir) DIR="$2"; shift 2;;
     --branch) BRANCH="$2"; shift 2;;
-    install|info|logs|update|restart|uninstall) CMD="$1"; shift;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0;;
+    install|info|logs|update|restart|uninstall|backup|restore) CMD="$1"; shift;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0;;
     *) die "unknown option: $1";;
   esac
 done
@@ -107,6 +111,27 @@ case "$CMD" in
     read -r -p "Remove UnboundWavee and ALL its data (users, configs)? type YES: " a
     [ "$a" = "YES" ] || die "cancelled"
     dc down -v || true; $SUDO rm -rf "$DIR"; say "removed"; exit 0;;
+  backup)   # pull the newest verified backup set OFF the server (volume loss is then survivable)
+    c="$(cn)"; [ -n "$c" ] || die "no container running"
+    out="${2:-./unboundwave-backup-$(date -u +%Y%m%d-%H%M%S).tar.gz}"
+    $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] || { mkdir -p /var/lib/marzban/wave_backups; python3 /opt/watchdog.py --backup-now 2>/dev/null || true; d=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); }; [ -n "$d" ] || exit 3; tar -C "$d" -czf - .' > "$out" \
+      || die "could not read a backup set (is the volume mounted?)"
+    say "backup saved to $out ($(wc -c < "$out") bytes)"
+    say "keep it off this server: scp it somewhere else, or copy it to your laptop"
+    exit 0;;
+  restore)  # put a backup set back into the volume (stops the stack, restores, starts it)
+    src="${2:-}"; [ -n "$src" ] && [ -f "$src" ] || die "usage: bash install.sh restore /path/to/backup.tar.gz"
+    c="$(cn)"; [ -n "$c" ] || die "no container running"
+    read -r -p "Restore $src over the current data? type YES: " a
+    [ "$a" = "YES" ] || die "cancelled"
+    say "taking a safety copy of the current state first"
+    $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] && tar -C "$d" -czf /tmp/pre-restore.tgz . && cat /tmp/pre-restore.tgz' > "${src}.pre-restore.tar.gz" || true
+    dc stop >/dev/null 2>&1 || true
+    $SUDO docker run --rm -i -v unboundwave_unboundwave-data:/data alpine sh -c 'mkdir -p /data && tar -C /data -xzf -' < "$src" \
+      || die "restore failed; the previous data is untouched"
+    dc up -d >/dev/null
+    say "restored; run: bash install.sh info"
+    exit 0;;
   update)
     [ -d "$DIR/.git" ] || [ -d "$LEGACY_DIR/.git" ] || die "not installed in $DIR"
     [ -d "$DIR/.git" ] || DIR="$LEGACY_DIR"     # an install made before the rename keeps its directory
@@ -118,8 +143,27 @@ esac
 # ---------------------------------------------------------------- install
 say "mode: $MODE | port: $PORT | domain: ${DOMAIN:-auto, an sslip.io name from this server IP}"
 if ! command -v docker >/dev/null 2>&1; then
-  say "installing Docker"
-  curl -fsSL https://get.docker.com | $SUDO sh
+  # Installing Docker means running a script as root. The official convenience script
+  # is fetched first, its SHA-256 printed, and the operator may pin it with
+  # WAVE_DOCKER_SHA256 to refuse an unexpected download:
+  #   WAVE_DOCKER_SHA256=<hash> bash install.sh
+  say "installing Docker (official convenience script)"
+  _dk="$(mktemp)"; _dksum="$(mktemp)"
+  curl -fsSL -o "$_dk" https://get.docker.com || die "could not download the Docker install script"
+  if command -v sha256sum >/dev/null 2>&1; then
+    _sum="$(sha256sum "$_dk" | cut -d' ' -f1)"
+    echo "$_sum  get.docker.com" >> "$_dksum"
+    say "docker script sha256: $_sum"
+    if [ -n "${WAVE_DOCKER_SHA256:-}" ]; then
+      echo "${WAVE_DOCKER_SHA256}  $_dk" | sha256sum -c - >/dev/null 2>&1 \
+        || die "Docker install script does not match WAVE_DOCKER_SHA256 -> refusing to run it"
+      say "docker script matches WAVE_DOCKER_SHA256"
+    else
+      say "tip: pass WAVE_DOCKER_SHA256=$_sum on the next run to pin it"
+    fi
+  fi
+  $SUDO sh "$_dk" || die "Docker install failed; install Docker yourself and re-run"
+  rm -f "$_dk" "$_dksum"
 fi
 $SUDO docker compose version >/dev/null 2>&1 || die "docker compose plugin is missing (install docker-compose-plugin)"
 command -v git >/dev/null 2>&1 || { say "installing git"; ($SUDO apt-get update -qq && $SUDO apt-get install -y -qq git) || ($SUDO dnf install -y git) || ($SUDO yum install -y git) || die "install git first"; }

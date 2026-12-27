@@ -52,8 +52,19 @@ def encrypt(plain, key):
     return MAGIC + nonce + ct + tag
 
 
-def decrypt(body, key):
-    """ENC2/ENCS body bytes -> plain bytes (also accepts a raw legacy gzip body)"""
+def decrypt(body, key, allow_legacy=None):
+    """ENC2/ENCS body bytes -> plain bytes.
+
+    ENC2 is the only format accepted by default: it is authenticated (HMAC), so a
+    tampered or truncated bundle is refused instead of half-loaded. The older
+    formats are read only when allow_legacy is set explicitly — that is for the
+    one release that upgrades an existing install, never for normal operation.
+
+    Honest note: the key is public (it ships in this repository), so the HMAC
+    proves the bundle was not corrupted in transit or storage, not who built it.
+    """
+    if allow_legacy is None:
+        allow_legacy = os.environ.get("BUNDLE_ALLOW_LEGACY", "") == "1"
     if body[:4] == MAGIC:
         nonce, rest = body[4:20], body[20:]
         ct, tag = rest[:-32], rest[-32:]
@@ -61,6 +72,9 @@ def decrypt(body, key):
         if not hmac.compare_digest(tag, want):
             raise ValueError("bundle failed its ENC2 integrity check (HMAC mismatch)")
         return _xor(ct, key, nonce)
-    if body[:4] == LEGACY_MAGIC:
-        return _xor(body[4 + 16:], key, body[4:20])
-    return body
+    if allow_legacy:
+        if body[:4] == LEGACY_MAGIC:
+            return _xor(body[4 + 16:], key, body[4:20])
+        return body
+    raise ValueError("bundle is not in the authenticated ENC2 format "
+                     "(legacy formats need BUNDLE_ALLOW_LEGACY=1)")

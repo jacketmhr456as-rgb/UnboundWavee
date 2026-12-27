@@ -104,22 +104,43 @@ def now_naive():
 _who_cache = {}
 
 
+class Unknown(Exception):
+    """the caller's identity could not be established (panel down, timeout, junk token).
+
+    This is deliberately different from "not an admin": a gate must fail CLOSED on
+    an unknown caller, otherwise a panel hiccup would wave every write through.
+    """
+
+
 def who(auth):
-    """Admin behind a dashboard token, asked from the panel itself (cached 20s)."""
+    """Admin behind a dashboard token, asked from the panel itself (cached 20s).
+
+    Returns the admin dict, None when the panel says the token is not an admin,
+    and raises Unknown when the answer cannot be obtained at all."""
     if not auth or not auth.lower().startswith("bearer "):
         return None
     hit = _who_cache.get(auth)
     if hit and time.time() - hit[0] < 20:
+        if hit[1] is None and hit[2]:      # cached "unknown" answer
+            raise Unknown("admin lookup unavailable (cached)")
         return hit[1]
     try:
         r = urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin", headers={"Authorization": auth}), timeout=8)
         a = json.loads(r.read())
         res = {"username": a.get("username"), "is_sudo": bool(a.get("is_sudo"))} if a and a.get("username") else None
+        unknown = False
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            res, unknown = None, False          # the panel answered: this token is not an admin
+        else:
+            res, unknown = None, True           # 5xx: the panel is in trouble, we do not know
     except Exception:
-        res = None
+        res, unknown = None, True               # timeout / connection refused / bad JSON
     if len(_who_cache) > 500:
         _who_cache.clear()
-    _who_cache[auth] = (time.time(), res)
+    _who_cache[auth] = (time.time(), res, unknown)
+    if unknown:
+        raise Unknown("admin lookup unavailable")
     return res
 
 
@@ -153,14 +174,16 @@ def rs_list(caller):
             if a.username == SYSTEM:
                 continue
             if a.username not in d:
-                # an admin created by a panel route the gate did not charge: adopt it so
-                # the limits apply from now on instead of leaving an invisible account
+                # an admin the register does not know (created by a panel route before the
+                # gate covered it, or a restored older file): give it the default limits
+                # now, so no listing ever shows — or leaves — an unbounded account
                 d[a.username] = {"enabled": True, "burned": 0,
                                  "created": int(a.created_at.timestamp()) if getattr(a, "created_at", None) else int(time.time()),
-                                 "by": caller.get("username"), "killed": False, "adopted": True}
+                                 "by": caller.get("username"), "killed": False, "adopted": True,
+                                 "max_users": DEFAULT_MAX_USERS, "quota": DEFAULT_QUOTA_GB * GB}
                 rs_log(d, a.username, caller.get("username") or "system", "adopt-unmetered")
                 dirty = True
-                print(f"[reseller] adopted unmetered admin '{a.username}'", flush=True)
+                print(f"[reseller] adopted unregistered admin '{a.username}' with default limits", flush=True)
             m = rs_meta(d, a.username)
             u = usage_of(db, a)
             out.append({"username": a.username, "title": str((d.get(a.username) or {}).get("title") or ""),
@@ -227,15 +250,14 @@ def rs_create(caller, body):
     GetDB, Admin, User = _db()
     nu = str(body.get("username", "")).strip()
     np = str(body.get("password", ""))
-    from wave.api.account import USER_RE
+    from wave.api.account import USER_RE, password_problem
     if not USER_RE.match(nu):
         return 400, "bad_username"
     if nu == SYSTEM:
         return 403, "reserved"
-    if not np:
-        return 400, "password_required"
-    if len(np.encode("utf-8")) > 72:
-        return 400, "password_too_long"
+    _pw = password_problem(np)
+    if _pw:
+        return 400, _pw
     try:
         f = rs_clean(body, True)
     except ValueError as e:
@@ -269,8 +291,11 @@ def rs_update(caller, name, body):
     except ValueError as e:
         return 400, str(e)
     np = str(body.get("password") or "")
-    if np and len(np.encode("utf-8")) > 72:
-        return 400, "password_too_long"
+    if np:
+        from wave.api.account import password_problem
+        _pw = password_problem(np)
+        if _pw:
+            return 400, _pw
     nn = str(body.get("new_username") or "").strip() or name
     if nn != name:
         from wave.api.account import USER_RE
@@ -525,6 +550,7 @@ MSG = {"disabled": "پنل نمایندگی شما غیرفعال است. با �
        "quota": "حجم باقی‌مانده‌ی پنل نمایندگی شما کافی نیست. باقی‌مانده: {left}",
        "bulk": "در پنل نمایندگی، کاربران منقضی را یکی‌یکی حذف کنید.",
        "gated": "این عملیات در پنل نمایندگی مجاز نیست. از مسیرهای عادی پنل استفاده کنید.",
+       "unknown": "در حال حاضر امکان بررسی دسترسی وجود ندارد. چند لحظه دیگر دوباره امتحان کنید.",
        "next_plan": "در پنل نمایندگی با سقف حجم، «پلن بعدی» مجاز نیست. بعد از اتمام، کاربر را ویرایش یا شارژ کنید."}
 
 
@@ -544,20 +570,53 @@ def size_txt(b):
 
 
 def reseller_of(auth):
-    """(admin_name, meta) when the caller is a LIMITED reseller, else None"""
-    w = who(auth)
+    """(admin_name, meta) when the caller is a limited (non-sudo) admin, else None.
+
+    A non-sudo admin is ALWAYS limited: when it is missing from the register (a
+    panel route created it while the gate was just being deployed, or a reseller
+    file was restored from an older copy) it is treated as a fresh, adopted
+    reseller with the default limits instead of an unbounded account. Managing
+    that adoption needs the agency lock, so the caller only gets the name here
+    when the register has no record yet and the lock is taken by the gate."""
+    w = who(auth)                       # raises Unknown -> the gate refuses
     if not w or w["is_sudo"]:
         return None
     d = rs_load()
     if w["username"] not in d:
-        return None
+        return w["username"], None      # not registered: the gate adopts it under the lock
     return w["username"], rs_meta(d, w["username"])
+
+
+DEFAULT_MAX_USERS = 50
+DEFAULT_QUOTA_GB = 200
+
+
+def adopt(name, by="system"):
+    """Register an unregistered non-sudo admin with the default limits (caller
+    holds rs_lock). Returns its meta."""
+    d = rs_load()
+    if name in d:
+        return rs_meta(d, name)
+    d[name] = {"enabled": True, "burned": 0, "created": int(time.time()), "by": by,
+               "killed": False, "adopted": True,
+               "max_users": DEFAULT_MAX_USERS, "quota": DEFAULT_QUOTA_GB * GB}
+    rs_log(d, name, by, "adopt-unregistered")
+    rs_save(d)
+    print(f"[reseller] '{name}' was not in the register -> adopted with default limits", flush=True)
+    return rs_meta(d, name)
 
 
 # ---------- login brute-force guard: 10 failed logins in 5 minutes per IP or per username ----------
 _lf, _lfl = {}, threading.Lock()
 _lf_alerted = {}
 LOGIN_MAX, LOGIN_WINDOW = 10, 300
+# Service-wide guard: per-IP counters can be sidestepped by rotating addresses (a
+# forged header only helps where no edge rebuilt it, but a botnet needs no forgery),
+# so the whole service also stops taking login attempts once this many failures
+# landed in the window. Legitimate visitors wait a moment; a spray gets nowhere.
+GLOBAL_LOGIN_MAX, GLOBAL_LOGIN_WINDOW = 200, 300
+_gfail, _gfl = [], threading.Lock()
+SERVICE_KEY = "service:all"
 
 
 def login_keys(body, ip):
@@ -569,10 +628,18 @@ def login_keys(body, ip):
 
 
 def login_wait(keys):
-    """seconds until login is open again (0 = open). Locked while 10 failures fall inside the last 5 minutes."""
+    """seconds until login is open again (0 = open). Locked while 10 failures for a
+    key fall inside the last 5 minutes, or while the service-wide ceiling is hit."""
+    global _gfail
+    with _gfl:
+        t = time.time()
+        _gfail = [x for x in _gfail if t - x < GLOBAL_LOGIN_WINDOW]
+        gwait = 0
+        if len(_gfail) >= GLOBAL_LOGIN_MAX:
+            gwait = _gfail[-GLOBAL_LOGIN_MAX] + GLOBAL_LOGIN_WINDOW - t
     with _lfl:
         t = time.time()
-        wait = 0
+        wait = gwait
         for k in keys:
             f = _lf[k] = [x for x in _lf.get(k, []) if t - x < LOGIN_WINDOW]
             if len(f) >= LOGIN_MAX:
@@ -596,6 +663,10 @@ def login_ok(keys):
 
 
 def login_failed(keys):
+    with _gfl:
+        _gfail.append(time.time())
+        if len(_gfail) > 20000:            # never grows without limit
+            del _gfail[:-5000]
     with _lfl:
         for k in keys:
             _lf.setdefault(k, []).append(time.time())
@@ -623,10 +694,23 @@ def gate_check(method, path, auth, body, want_ws=False):
             if st != "active":
                 return 403, MSG[st]
         return None
-    r = reseller_of(auth)
+    try:
+        r = reseller_of(auth)
+    except Unknown:
+        # the panel could not confirm who is calling: refuse rather than guess
+        return 503, MSG["unknown"]
     if not r:
-        return None
+        return None                     # sudo caller verified by the panel
     name, m = r
+    if m is None:
+        # an unregistered non-sudo admin: adopt it with the default limits so it can
+        # never act unbounded (the adoption is serialised by the same lock the caller holds)
+        try:
+            with rs_lock:
+                m = adopt(name)
+        except Exception as e:
+            print(f"[gate] adopt failed for '{name}': {e}", flush=True)
+            return 503, MSG["unknown"]
     # a disabled or expired reseller cannot write anything, on any current or future route
     st = rs_state(m)
     if st != "active" and method != "GET":

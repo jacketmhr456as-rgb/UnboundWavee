@@ -38,9 +38,9 @@ RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *mult
       && sed -i '1i worker_rlimit_nofile 65535;\nworker_processes 2;' /etc/nginx/nginx.conf \
       && (grep -q '^worker_rlimit_nofile' /etc/nginx/nginx.conf || sed -i '1i worker_rlimit_nofile 65535;' /etc/nginx/nginx.conf) \
       && sed -i 's/^\(.*\)keepalive_timeout .*;/\1keepalive_timeout 65s;/' /etc/nginx/nginx.conf \
-      && grep -E 'worker_connections|worker_rlimit_nofile|multi_accept|server_tokens|worker_processes|keepalive_timeout' /etc/nginx/nginx.conf ) || echo "nginx tuning skipped"
+      && grep -E 'worker_connections|worker_rlimit_nofile|multi_accept|server_tokens|worker_processes|keepalive_timeout' /etc/nginx/nginx.conf )
 # gzip like a real website (HTML/CSS/JS/JSON/SVG) — makes response sizes look like an ordinary web app
-RUN ( grep -q 'gzip on' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf ) || echo "gzip tuning skipped"
+RUN ( grep -q 'gzip on' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf )
 # Link payload: the stock builder writes the "extra" object with spaces, which the link encodes as '+' and
 # several apps read literally -> the JSON breaks and the config can import broken and never ping.
 # Compact JSON has no spaces, so the link carries clean JSON every app understands.
@@ -93,11 +93,12 @@ RUN mkdir -p /opt/unboundwave/fonts /opt/unboundwave/site \
       && for w in Regular Medium Bold; do f=$(find /tmp/vz -name "Vazirmatn-$w.woff2" | head -1); [ -n "$f" ] && cp "$f" /opt/unboundwave/fonts/; done \
       ; rm -rf /tmp/vz /tmp/vz.zip ) || echo "font download skipped or checksum mismatch, using system font"
 COPY start.sh /start.sh
+COPY healthcheck.sh /healthcheck.sh
 
 # fix Windows line endings, just in case
-RUN sed -i 's/\r$//' /start.sh /opt/*.py /opt/wave/*.py /opt/wave/api/*.py /opt/unboundwave/wave.css /opt/unboundwave/wave.js /opt/unboundwave/donate.html /opt/unboundwave/donate-config.js /opt/unboundwave/sub.tpl.html /opt/unboundwave/templates/subscription/index.html /opt/unboundwave/donate.golden.html /opt/unboundwave/donate-config.golden.js /etc/nginx/upgrade.inc /etc/nginx/transport.inc /etc/nginx/api-forward.inc \
+RUN sed -i 's/\r$//' /start.sh /healthcheck.sh /opt/*.py /opt/wave/*.py /opt/wave/api/*.py /opt/unboundwave/wave.css /opt/unboundwave/wave.js /opt/unboundwave/donate.html /opt/unboundwave/donate-config.js /opt/unboundwave/sub.tpl.html /opt/unboundwave/templates/subscription/index.html /opt/unboundwave/donate.golden.html /opt/unboundwave/donate-config.golden.js /etc/nginx/upgrade.inc /etc/nginx/transport.inc /etc/nginx/api-forward.inc \
  && rm -f /etc/nginx/conf.d/default.conf \
- && chmod +x /start.sh && chmod -R a+rX /opt/unboundwave
+ && chmod +x /start.sh /healthcheck.sh && chmod -R a+rX /opt/unboundwave
 
 ENV PORT=8080 \
     UVICORN_HOST=127.0.0.1 \
@@ -108,7 +109,7 @@ ENV PORT=8080 \
     CUSTOM_TEMPLATES_DIRECTORY=/opt/unboundwave/templates/ \
     SUBSCRIPTION_PAGE_TEMPLATE=subscription/index.html
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=6s --start-period=90s --retries=3 CMD curl -fsS http://127.0.0.1:8080/healthz >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 CMD /healthcheck.sh
 ENTRYPOINT ["/start.sh"]
 CMD []
 
@@ -120,4 +121,7 @@ RUN echo "== UnboundWavee build summary ==" \
  && (ls /usr/lib/nginx/modules/ngx_brotli_module.so /etc/nginx/modules/ngx_brotli_module.so >/dev/null 2>&1 && echo "  brotli:  ok" || echo "  brotli:  missing (gzip only)") \
  && (ls /opt/unboundwave/fonts/*.woff2 >/dev/null 2>&1 && echo "  fonts:   ok (Vazirmatn bundled)" || echo "  fonts:   MISSING (system font)") \
  && (test -s /opt/bundle.dat && echo "  bundle:  ok ($(stat -c%s /opt/bundle.dat) bytes, ENC2)" || echo "  bundle:  MISSING") \
- && (test -s /opt/wave/personas.py && echo "  wave:    ok (python package)" || echo "  wave:    MISSING")
+ && (test -s /opt/wave/personas.py && echo "  wave:    ok (python package)" || echo "  wave:    MISSING") \
+ && (test -x /healthcheck.sh && echo "  health:  ok (/healthcheck.sh)" || echo "  health:  MISSING") \
+ && (test -s /opt/bundle.dat && test -s /opt/wave/personas.py && test -x /start.sh && echo "  REQUIRED: all present" \
+     || { echo "  REQUIRED: missing — build failed on purpose (optional pieces never do)"; exit 1; })

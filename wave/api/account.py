@@ -6,6 +6,7 @@ Split out of the old single-file service so each concern can be read alone:
     qr_svg      QR codes for the subscription page (no external service)
 """
 import json
+import os
 import re
 import threading
 import time
@@ -14,12 +15,33 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-from wave.config import wave_env
+from wave.config import panel_domain, wave_env
 
 PANEL = "http://127.0.0.1:8000"
 DASH = (wave_env("DASHBOARD_PATH") or "/dashboard/").rstrip("/") + "/"
 SYSTEM = "wave-system"
 USER_RE = re.compile(r"^[A-Za-z0-9_.@-]{3,32}$")
+MIN_PASSWORD = 8          # one policy for the whole service: admin, reseller and account changes
+MAX_PASSWORD_BYTES = 72   # bcrypt's limit
+
+
+def password_problem(pw):
+    """None when the password is acceptable, else the error code shown to the user.
+
+    One rule for every entry point (first admin, reseller create/edit, account
+    change): at least MIN_PASSWORD characters, no more than bcrypt accepts, and
+    not just whitespace. Keeping it in one place means no path can lag behind.
+    """
+    pw = str(pw or "")
+    if not pw:
+        return "password_required"
+    if len(pw.strip()) < MIN_PASSWORD or len(pw) < MIN_PASSWORD:
+        return "password_too_short"
+    if len(pw.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        return "password_too_long"
+    if pw.strip() != pw:
+        return "password_no_spaces"     # leading/trailing spaces get lost when typed on a phone
+    return None
 DOMAIN_RE = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
 # Donation page backup (used only if nginx can't read the file itself)
@@ -51,7 +73,7 @@ def clean_domain(v):
 
 def panel_domains():
     """every address this service answers on (platform domain, custom domain, extra mirrors)"""
-    out = [wave_env("DOMAIN"), os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")]
+    out = [panel_domain(), os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")]
     out += [x for x in re.split(r"[\s,]+", wave_env("EXTRA_DOMAINS", "")) if x]
     res = []
     for d in out:
@@ -149,10 +171,9 @@ def change_account(body):
         return 401, "wrong_current"
     if not USER_RE.match(nu):
         return 400, "bad_username"
-    if not np:
-        return 400, "password_required"
-    if len(np.encode("utf-8")) > 72:
-        return 400, "password_too_long"
+    _pw = password_problem(np)
+    if _pw:
+        return 400, _pw
     with GetDB() as db:
         a = db.query(Admin).filter(Admin.username == cu).first()
         if a is None:

@@ -35,7 +35,9 @@ def wave_bool(name, default=True):
 DATA_DIR = wave_env("DATA_DIR", "/var/lib/marzban")
 RUN_DIR = wave_env("RUN_DIR", "/run/wave")
 SITE_DIR = wave_env("SITE_DIR", "/opt/unboundwave/site")
-PANEL_DOMAIN = wave_env("DOMAIN") or os.environ.get("PANEL_DOMAIN", "")
+def panel_domain():
+    """The public hostname, read on demand (a reload or a test can change it)."""
+    return wave_env("DOMAIN") or os.environ.get("PANEL_DOMAIN", "")
 
 # --- service constants shared across modules ---
 SERVICE_NAME = "unboundwave"

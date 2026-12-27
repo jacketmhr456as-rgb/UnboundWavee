@@ -2,10 +2,11 @@
 container start. Plaintext exists only inside the running container, never in
 the shipped image layers or the repo.
 
-Format: base64 (whitespace tolerated) of "ENCS" + nonce[16] + stream(plain
-gzip), or plain gzip (legacy). Keys are tried in order: BUNDLE_KEY env,
-/opt/bundle.key, bundle.key next to the script, the built-in default, and the
-legacy default — so an older bundle still loads after a rename.
+Format: base64 (whitespace tolerated) of "ENC2" + nonce + ciphertext + HMAC.
+Only the authenticated format is accepted; ENCS / plain-gzip bundles from before
+the rename load solely when BUNDLE_ALLOW_LEGACY=1 is set for that one upgrade.
+Keys are tried in order: BUNDLE_KEY env, /opt/bundle.key, bundle.key next to
+the script, the built-in default, and the legacy default.
 """
 import base64
 import gzip
@@ -56,7 +57,8 @@ for k in candidates():
     except Exception:
         continue
 if raw is None:
-    raise SystemExit("[core] bundle could not be decoded with any known key")
+    raise SystemExit("[core] bundle could not be decoded: not an authenticated ENC2 bundle "
+                     "for a known key (older formats load only with BUNDLE_ALLOW_LEGACY=1)")
 
 blob = json.loads(raw)
 for name, text in blob.items():

@@ -82,16 +82,22 @@ class TestCrypto(unittest.TestCase):
         with self.assertRaises(ValueError):
             decrypt(bytes(body), self.key)
 
-    def test_legacy_encs_still_accepted(self):
+    def test_legacy_encs_rejected_by_default(self):
         from wave.crypto import decrypt, _xor
         nonce = os.urandom(16)
         ct = _xor(b"legacy body", self.key, nonce)
-        self.assertEqual(decrypt(b"ENCS" + nonce + ct, self.key), b"legacy body")
+        with self.assertRaises(ValueError):
+            decrypt(b"ENCS" + nonce + ct, self.key)
 
-    def test_plain_gzip_still_accepted(self):
-        from wave.crypto import decrypt
+    def test_legacy_formats_load_only_when_allowed(self):
+        from wave.crypto import decrypt, _xor
+        nonce = os.urandom(16)
+        ct = _xor(b"legacy body", self.key, nonce)
+        self.assertEqual(decrypt(b"ENCS" + nonce + ct, self.key, allow_legacy=True), b"legacy body")
         raw = gzip.compress(b"x" * 100)
-        self.assertEqual(decrypt(raw, self.key), raw)
+        self.assertEqual(decrypt(raw, self.key, allow_legacy=True), raw)
+        with self.assertRaises(ValueError):
+            decrypt(raw, self.key)
 
     def test_key_from_env(self):
         from wave.crypto import key_from
@@ -471,6 +477,161 @@ map $wave_realip $wave_client_ip {
         self.assertIn("map $wave_realip $wave_client_ip", src)
         self.assertIn("map $wave_realip $wave_client_ip {\\n  default $remote_addr;\\n}\\n' > /etc/nginx/client-ip.inc", src)
         self.assertNotIn(": > /etc/nginx/client-ip.inc", src)   # an empty include would break nginx -t
+
+
+class TestPasswordPolicy(unittest.TestCase):
+    """One rule everywhere: admin bootstrap, reseller create/edit, account change."""
+
+    def setUp(self):
+        self.saved = _stub_modules()
+
+    def tearDown(self):
+        _restore(self.saved)
+
+    def test_short_passwords_refused(self):
+        from wave.api.account import password_problem
+        self.assertEqual(password_problem(""), "password_required")
+        self.assertEqual(password_problem("a"), "password_too_short")
+        self.assertEqual(password_problem("short7!"), "password_too_short")
+
+    def test_acceptable_password(self):
+        from wave.api.account import password_problem
+        self.assertIsNone(password_problem("goodpass1"))
+
+    def test_bcrypt_limit_and_spaces(self):
+        from wave.api.account import password_problem
+        self.assertEqual(password_problem("x" * 73), "password_too_long")
+        self.assertEqual(password_problem(" padded123 "), "password_no_spaces")
+
+    def test_admin_bootstrap_replaces_weak_env_password(self):
+        src = open(os.path.join(ROOT, "wave", "admin.py"), encoding="utf-8").read()
+        self.assertIn('len(ENV_P) < 8', src)
+        self.assertIn("a random one is used instead", src)
+
+
+class TestFailClosed(unittest.TestCase):
+    """The gate must refuse when it cannot tell who is calling."""
+
+    def setUp(self):
+        self.saved = _stub_modules()
+        import wave.api.resellers as R
+        self.R = R
+        self._orig = (R.reseller_of, R.who, R.rs_load)
+
+    def tearDown(self):
+        self.R.reseller_of, self.R.who, self.R.rs_load = self._orig
+        _restore(self.saved)
+
+    def test_unknown_identity_is_refused(self):
+        R = self.R
+
+        def boom(auth):
+            raise R.Unknown("panel down")
+        R.reseller_of = boom
+        code, msg = R.gate_check("POST", "/api/user", "Bearer t", b"{}")
+        self.assertEqual(code, 503)
+        self.assertEqual(msg, R.MSG["unknown"])
+
+    def test_unregistered_admin_gets_default_limits(self):
+        R = self.R
+        R.reseller_of = lambda auth: ("ghost", None)
+        R.rs_load = lambda: {}
+        adopted = []
+        R.adopt = lambda name, by="system": adopted.append(name) or {
+            "title": "", "max_users": R.DEFAULT_MAX_USERS, "quota": R.DEFAULT_QUOTA_GB * R.GB, "expire": 0,
+            "enabled": True, "note": "", "burned": 0, "created": 0, "killed": False, "domain": ""}
+        code, msg = R.gate_check("POST", "/api/admin/set-owner", "Bearer t", b"{}")
+        self.assertEqual(adopted, ["ghost"])       # adopted, not waved through
+        self.assertEqual(code, 403)
+
+    def test_service_wide_login_ceiling(self):
+        R = self.R
+        R._gfail.clear()
+        try:
+            with R._gfl:
+                R._gfail.extend([time.time()] * R.GLOBAL_LOGIN_MAX)
+            self.assertGreater(R.login_wait(["ip:1.2.3.4", "u:x"]), 0)
+        finally:
+            R._gfail.clear()
+
+    def test_who_caches_unknown_and_raises(self):
+        import wave.api.resellers as R
+        R._who_cache.clear()
+        # a bearer token with the panel unreachable -> Unknown (fail closed), cached
+        orig_urlopen = R.urllib.request.urlopen
+
+        def down(*a, **k):
+            raise R.urllib.error.URLError("refused")
+        R.urllib.request.urlopen = down
+        try:
+            with self.assertRaises(R.Unknown):
+                R.who("Bearer abc")
+            with self.assertRaises(R.Unknown):
+                R.who("Bearer abc")        # cached answer stays closed
+        finally:
+            R.urllib.request.urlopen = orig_urlopen
+            R._who_cache.clear()
+
+
+class TestPanelDomainsBug(unittest.TestCase):
+    def setUp(self):
+        self.saved = _stub_modules()
+
+    def tearDown(self):
+        _restore(self.saved)
+
+    def test_panel_domains_uses_os_and_works(self):
+        import wave.api.account as A
+        os.environ["PANEL_DOMAIN"] = "Example.COM"
+        try:
+            out = A.panel_domains()           # would raise NameError without the import
+            self.assertIn("example.com", out)
+        finally:
+            os.environ.pop("PANEL_DOMAIN", None)
+
+
+class TestBoundedServer(unittest.TestCase):
+    def test_server_has_a_worker_pool(self):
+        import inspect
+        import wave.api.server as S
+        src = inspect.getsource(S)
+        self.assertIn("class BoundedServer", src)
+        self.assertIn("BoundedSemaphore", src)
+        self.assertIn("timeout = 30", src)      # stalled clients are dropped
+
+
+class TestBackupSet(unittest.TestCase):
+    def test_backup_covers_all_state_and_checksums(self):
+        src = open(os.path.join(ROOT, "runtime", "watchdog.py"), encoding="utf-8").read()
+        for f in ("wave_identity.json", "wave_resellers.json", "wave_reality.json", "wave_admin.txt"):
+            self.assertIn(f, src)
+        self.assertIn("manifest.json", src)
+        self.assertIn("integrity_check", src)
+        self.assertIn("--backup-now", src)
+
+
+class TestComposeHardening(unittest.TestCase):
+    def test_resource_limits_and_capabilities(self):
+        src = open(os.path.join(ROOT, "docker-compose.yml"), encoding="utf-8").read()
+        for needle in ("pids_limit", "mem_limit", "cap_drop", "no-new-privileges", "nproc"):
+            self.assertIn(needle, src)
+
+
+class TestHealthcheck(unittest.TestCase):
+    def test_probe_checks_panel_not_just_the_port(self):
+        src = open(os.path.join(ROOT, "healthcheck.sh"), encoding="utf-8").read()
+        self.assertIn("wave_panel.txt", src)
+        self.assertIn("8090/wave-api/health", src)
+        self.assertIn("WAVE_INNER_PORT", src)
+
+
+class TestInstallerChain(unittest.TestCase):
+    def test_pinned_default_branch_and_docker_hash_check(self):
+        src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        self.assertRegex(src, r'BRANCH="\$\{WAVE_BRANCH:-v\d+\.\d+\.\d+\}"')
+        self.assertIn("WAVE_DOCKER_SHA256", src)
+        self.assertIn("sha256sum -c -", src)
+        self.assertIn("backup|restore", src)
 
 
 if __name__ == "__main__":
