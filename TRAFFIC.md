@@ -5,7 +5,7 @@ axis — and how the persona system keeps that presentation coherent.
 
 ## The persona system (single source of truth)
 
-`wave/personas.py` defines eight web products. Each persona carries two halves:
+`wave/personas.py` defines twelve web products. Each persona carries two halves:
 
 - **site** — what a browser sees: name, kind, colors, copy, features, plans, posts
 - **traffic** — what the wire shows: multiplexing shape, padding range, heartbeat,

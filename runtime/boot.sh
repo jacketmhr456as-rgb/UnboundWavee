@@ -163,6 +163,7 @@ location / {
   add_header X-Frame-Options SAMEORIGIN always;
   add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
   add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'" always;
+  add_header X-Request-Id $request_id always;
   gzip on; gzip_vary on; gzip_types text/css application/javascript image/svg+xml application/manifest+json text/plain application/xml;
   # static assets: the caching an ordinary site ships (hashed-ish assets, long TTL,
   # conditional revalidation) — checked by any crawler or monitoring tool
@@ -171,13 +172,17 @@ location / {
     expires 30d;
     add_header Cache-Control "public, max-age=2592000, immutable" always;
     add_header X-Content-Type-Options nosniff always;
+    add_header Accept-Ranges bytes always;
+    add_header Vary "Accept-Encoding" always;
+    add_header X-Request-Id $request_id always;
     gzip on;
     gzip_types text/css application/javascript image/svg+xml;
   }
-  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; expires 1d; add_header Cache-Control "public, max-age=86400" always; }
+  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; expires 1d; add_header Cache-Control "public, max-age=86400" always; add_header X-Request-Id $request_id always; }
   location ~* \.(html?)$ {                                       # pages revalidate, like a CMS
     root /opt/unboundwave/site;
     add_header Cache-Control "public, max-age=0, must-revalidate" always;
+    add_header X-Request-Id $request_id always;
   }
 }
 location = /index.html { return 301 /; }

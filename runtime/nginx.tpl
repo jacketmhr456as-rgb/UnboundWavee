@@ -6,6 +6,11 @@
 # the panel gate map concatenates cookie + header values; give it room (nginx default 64 is too small)
 map_hash_bucket_size 128;
 map_hash_max_size 512;
+# real-origin body/range behaviour (http level, where nginx expects it)
+max_ranges 8;
+client_max_body_size 50m;
+charset utf-8;
+charset_types text/css application/javascript application/json image/svg+xml text/plain text/xml;
 map $http_upgrade $conn_up { default upgrade; '' close; }
 # panel gate: accepts the current cookie/header AND the legacy ones from before the rename,
 # so an upgraded install never logs its visitors out
@@ -43,6 +48,19 @@ server {
   keepalive_requests 100000;
   keepalive_timeout __KEEPALIVE__s;      # from the install's persona (wave/personas.py)
   limit_conn wave_perip __MAXCONN__;     # generous, persona-shaped per-IP connection ceiling
+  # HTTP/2 shape of a real web origin: many streams per connection and a header
+  # budget that matches what browsers actually send. Written with directives that
+  # exist on nginx 1.22 (the version this image ships) — the deprecated h2 knobs
+  # are replaced by the general connection/large-header equivalents.
+  http2_max_concurrent_streams 128;
+  large_client_header_buffers 4 16k;
+  client_body_timeout        60s;
+  client_header_timeout      30s;
+  send_timeout               60s;
+  reset_timedout_connection  on;
+  # MIME table identical to a stock web server (a missing type is a fingerprint)
+  include /etc/nginx/mime.types;
+  default_type application/octet-stream;
   limit_conn_status 503;                 # over the ceiling -> the website's own 50x page, never nginx's default
   __BROTLI__
   absolute_redirect off;            # redirects stay relative: never leak the internal port or http://
@@ -107,6 +125,12 @@ server {
     add_header Cache-Control "no-store" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    # the header set a browser's fetch() to a same-origin JSON API actually sees
+    add_header Vary "Accept-Encoding" always;
+    add_header Access-Control-Allow-Origin "$scheme://$host" always;
+    add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
+    add_header Timing-Allow-Origin "$scheme://$host" always;
+    add_header X-Request-Id $request_id always;
     proxy_pass http://realtime_v;
     proxy_set_header Host $host;
     proxy_http_version 1.1;
@@ -138,6 +162,11 @@ server {
     add_header Cache-Control "no-store" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Vary "Accept-Encoding" always;
+    add_header Access-Control-Allow-Origin "$scheme://$host" always;
+    add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
+    add_header Timing-Allow-Origin "$scheme://$host" always;
+    add_header X-Request-Id $request_id always;
     proxy_pass http://realtime_v_su;
     proxy_http_version 1.1;
     proxy_set_header Host $host;

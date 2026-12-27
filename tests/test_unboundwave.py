@@ -34,9 +34,9 @@ def run(cmd, **kw):
 
 
 class TestPersonas(unittest.TestCase):
-    def test_eight_complete_personas(self):
+    def test_twelve_complete_personas(self):
         from wave.personas import PERSONAS
-        self.assertEqual(len(PERSONAS), 8)
+        self.assertEqual(len(PERSONAS), 12)
         site_keys = {"id", "name", "kind", "color", "accent", "tag", "lead",
                      "features", "plans", "posts", "traffic"}
         traffic_keys = {"xmux", "padding", "heartbeat", "keepalive", "cache",
@@ -51,9 +51,10 @@ class TestPersonas(unittest.TestCase):
 
     def test_pick_wraps_around(self):
         from wave.personas import PERSONAS, pick
+        n = len(PERSONAS)
         self.assertIs(pick(0), PERSONAS[0])
-        self.assertIs(pick(8), PERSONAS[0])
-        self.assertIs(pick(99), PERSONAS[99 % 8])
+        self.assertIs(pick(n), PERSONAS[0])
+        self.assertIs(pick(99), PERSONAS[99 % n])
 
     def test_traffic_of_fills_defaults(self):
         from wave.personas import traffic_of
@@ -211,6 +212,48 @@ class TestShellSyntax(unittest.TestCase):
         for f in (os.path.join("runtime", "boot.sh"), "start.sh", "install.sh"):
             r = run(["bash", "-n", os.path.join(ROOT, f)])
             self.assertEqual(r.returncode, 0, f"{f}: {r.stderr}")
+
+
+class TestVisuals(unittest.TestCase):
+    def test_feature_art_is_valid_svg_for_every_persona(self):
+        import random
+        from wave import visuals
+        from wave.personas import PERSONAS
+        for p in PERSONAS:
+            rng = random.Random(1)
+            for _ in range(4):
+                s = visuals.feature_art(p["kind"], p["color"], p["accent"], rng)
+                self.assertTrue(s.startswith("<svg"))
+                self.assertIn(p["color"], s)
+                self.assertEqual(s.count("<svg"), 1)
+
+    def test_hero_quote_stats_logos_render(self):
+        import random
+        from wave import visuals
+        from wave.personas import PERSONAS
+        p = PERSONAS[0]
+        rng = random.Random(7)
+        hero = visuals.hero_art(p["kind"], p["color"], p["accent"], rng)
+        self.assertIn("viewBox", hero)
+        self.assertIn(p["accent"], hero)
+        logos = visuals.customer_logos(random.Random(3), 6)
+        self.assertEqual(logos.count("logo-cell"), 6)
+        stats = visuals.stat_row(random.Random(4))
+        self.assertEqual(stats.count("<b>"), 3)
+        q = visuals.quote(random.Random(5))
+        self.assertIn("quote", q)
+        self.assertTrue("&ldquo;" in q)
+
+    def test_art_varies_between_installs(self):
+        import random
+        from wave import visuals
+        from wave.personas import PERSONAS
+        p = PERSONAS[0]
+        # the draw must not be a constant: over many seeds the set of
+        # illustrations is clearly larger than one
+        arts = {visuals.feature_art(p["kind"], p["color"], p["accent"], random.Random(i))
+                for i in range(40)}
+        self.assertGreater(len(arts), 2)
 
 
 class TestNginxRender(unittest.TestCase):

@@ -18,6 +18,9 @@ import struct
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import visuals  # noqa: E402
+
 # make the wave package importable both in the container (/opt/wave/...) and in the repo
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_HERE)
@@ -79,6 +82,31 @@ footer{border-top:1px solid var(--line);padding:28px 0;color:var(--mut);font-siz
 input{width:100%%;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;margin:6px 0 14px}
 .form{max-width:380px;margin:0 auto}.btn.f{width:100%%;border:0;cursor:pointer;font:inherit;font-weight:600}.mt{margin-top:18px}.err{color:#ef4444;min-height:1.6em;font-size:14px}article p{max-width:720px}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%%;background:#22c55e;margin-right:8px}
+/* --- real product-page furniture: hero panel, stats band, quote, customer logos --- */
+.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:13px;color:var(--mut);margin-bottom:22px}
+.hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:center}
+.hero-art svg{width:100%%;height:auto;display:block}
+.hero-art{border-radius:20px}
+.small{font-size:14px;margin-top:14px}
+.bands{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--card)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;padding:28px 0;text-align:center}
+.stats b{display:block;font-size:30px;line-height:1.1}
+.stats span{font-size:14px;color:var(--mut)}
+.card.f{display:flex;flex-direction:column;gap:4px}
+.card.f svg{margin-bottom:10px;width:64px;height:64px}
+.quote{max-width:760px;margin:0 auto;text-align:center}
+.quote p{font-size:23px;line-height:1.5;margin:0 0 22px}
+.quote footer{display:flex;align-items:center;justify-content:center;gap:12px;color:var(--mut);font-size:15px}
+.av{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:50%%;
+    background:linear-gradient(135deg,var(--c),var(--a));color:#fff;font-weight:700;font-size:13px}
+.center{text-align:center;margin-bottom:22px}
+.logos{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+.logo-cell{display:flex;align-items:center;gap:10px;padding:14px 16px;border:1px solid var(--line);
+           border-radius:12px;background:var(--card);color:var(--mut)}
+.logo-badge{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;
+            background:color-mix(in srgb,var(--c) 22%%,transparent);color:var(--fg);font-weight:700;font-size:12px}
+.logo-name{font-weight:600;color:var(--fg);font-size:15px}
+@media (max-width:820px){.hero-grid{grid-template-columns:1fr}.hero-art{order:-1}.stats{grid-template-columns:1fr;gap:8px}}
 @media (max-width:640px){nav a{margin-left:12px;font-size:14px}nav a:nth-child(n+3){display:none}nav a:last-child{display:inline}}
 """ % P
 
@@ -141,10 +169,26 @@ def write(rel, data):
     os.utime(p, (_stamp(rel), _stamp(rel)))
 
 
-feat = "".join(f'<div class="card"><h3>{html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for a, b in P["features"])
-home = f"""<section class="hero"><div class="w"><h1>{html.escape(P['tag'])}</h1><p>{html.escape(P['lead'])}</p>
-<div class="cta"><a class="btn" href="/pricing/">Start free</a><a class="btn g" href="/docs/">Read the docs</a></div></div></section>
-<section><div class="w"><div class="grid">{feat}</div></div></section>"""
+_art_rng = random.Random(R.randint(0, 10 ** 9))     # drawing seed, independent of the text seed
+
+feat = "".join(
+    f'<div class="card f">{visuals.feature_art(P["kind"], P["color"], P["accent"], _art_rng, i)}'
+    f'<h3>{html.escape(a)}</h3><p>{html.escape(b)}</p></div>'
+    for i, (a, b) in enumerate(P["features"]))
+HERO = visuals.hero_art(P["kind"], P["color"], P["accent"], _art_rng)
+LOGOS = visuals.customer_logos(_art_rng)
+STATS = visuals.stat_row(_art_rng)
+QUOTE = visuals.quote(_art_rng)
+home = f"""<section class="hero"><div class="w hero-grid"><div>
+<span class="pill">Now in v{VER}</span>
+<h1>{html.escape(P['tag'])}</h1><p>{html.escape(P['lead'])}</p>
+<div class="cta"><a class="btn" href="/pricing/">Start free</a><a class="btn g" href="/docs/">Read the docs</a></div>
+<p class="mut small">No card required &middot; Free for 14 days</p></div>
+<div class="hero-art">{HERO}</div></div></section>
+<section class="bands"><div class="w">{STATS}</div></section>
+<section><div class="w"><div class="grid">{feat}</div></div></section>
+<section class="sec"><div class="w">{QUOTE}</div></section>
+<section class="sec"><div class="w"><p class="mut center">Used by teams at</p>{LOGOS}</div></section>"""
 plans = "".join(f'<div class="card"><h3>{html.escape(a)}</h3><div class="price">{html.escape(b)}</div><p>{html.escape(c)}</p></div>' for a, b, c in P["plans"])
 pricing = f'<section class="sec"><div class="w"><h1>Pricing</h1><p class="mut">Simple plans. Cancel any time. Prices in USD.</p><div class="grid">{plans}</div></div></section>'
 docs = f"""<section class="sec"><div class="w"><h1>Documentation</h1><p class="mut">Everything you need to integrate {N}.</p>

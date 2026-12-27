@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.0.0] - 2026-12-26
 
 ### Added
-- persona-driven web platform: eight coherent web personas drive site content,
+- persona-driven web platform: twelve coherent web personas drive site content,
   transport shape, headers and connection behaviour (`wave/personas.py`)
 - single-container deployment: website + realtime API + private admin console
 - ENC2 runtime bundle (SHA-256 stream cipher + HMAC-SHA256 integrity), rebuilt

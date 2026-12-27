@@ -127,6 +127,21 @@ if os.environ.get("WAVE_FAST", "1") != "0":
         # browser-like multiplexing: a few requests at a time over ONE warm HTTP/2 connection,
         # shape picked per install so two servers never look identical
         XMUX = dict((_persona or {}).get("xmux") or XMUX_PRESETS[_seed % len(XMUX_PRESETS)]); XMUX["maxConnections"] = 0
+        # Burst shape: a real product page opens a handful of streams at once and
+        # then goes quiet. Deriving the concurrency range from the persona's
+        # request mix keeps that "page load, pause, page load" rhythm instead of a
+        # flat stream that a traffic analyser reads as a tunnel.
+        _burst = (_persona or {}).get("burst")
+        if _burst:
+            _lo, _hi = XMUX.get("maxConcurrency", "4-8").split("-")[:2]
+            try:
+                lo, hi = int(_lo), int(_hi)
+            except ValueError:
+                lo, hi = 4, 8
+            big = _burst[2]                                   # share of large fetches
+            hi = max(hi, 4 + int(big * 16))                   # heavy personas burst more
+            lo = max(2, min(lo, hi - 1))
+            XMUX["maxConcurrency"] = f"{lo}-{hi}"
         for _tag, _port, _key, _mode in (("VMESS XHTTP", 2008, "X", "packet-up"), ("VMESS XHTTP SU", 2009, "S", "stream-up")):
             extra.append({"tag": _tag, "listen": "127.0.0.1", "port": _port, "protocol": "vmess",
                           "settings": {"clients": [], "disableInsecureEncryption": True},

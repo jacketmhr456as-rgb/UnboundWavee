@@ -1,4 +1,4 @@
-"""The eight UnboundWavee web personas — the single source of truth.
+"""The twelve UnboundWavee web personas — the single source of truth.
 
 Each persona is one coherent web product. Everything an outside observer can see
 (the website, the transport shape, the response headers, the connection lifecycle)
@@ -284,6 +284,139 @@ PERSONAS = [
             "headers": {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin"},
         },
     },
+    # ---- four more products so two installs draw from a wider pool ----
+    {
+        "id": "music",
+        "name": "Cadenza",
+        "kind": "audio",
+        "color": "#a855f7",
+        "accent": "#f43f5e",
+        "tag": "Music streaming and artist tools for independent labels",
+        "lead": ("Cadenza delivers albums, singles and podcasts from one library, with gapless playback, "
+                 "offline downloads and payouts your artists can actually read."),
+        "features": [
+            ("Gapless playback", "Album transitions stream without a break, even on mobile data."),
+            ("Artist payouts", "Per-stream revenue split, published monthly, no black box."),
+            ("Offline library", "Downloaded tracks play on a plane and sync back when you land."),
+            ("Waveform previews", "Thirty-second previews rendered from the master, not a transcode."),
+        ],
+        "plans": [("Listener", "$0", "ad-free 320 kbps"), ("Studio", "$11", "per month, lossless + offline"),
+                  ("Label", "$46", "per month, unlimited artists")],
+        "posts": [("Lossless without the bandwidth bill", "How we edge-cache FLAC ranges."),
+                  ("Payouts people trust", "Publishing the split table we actually use.")],
+        "traffic": {
+            "xmux": {"maxConcurrency": "8-18", "cMaxReuseTimes": "36-72", "hMaxRequestTimes": "260-620",
+                     "hMaxReusableSecs": "1300-2600", "hKeepAlivePeriod": 135},
+            "padding": "260-1400",
+            "heartbeat": 40,
+            "keepalive": 420,
+            "cache": "public",
+            "etag": "strong",
+            "size_bias": "large",
+            "transport": "xhttp",
+            "max_conn": 112,
+            "headers": {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin"},
+        },
+    },
+    {
+        "id": "fitness",
+        "name": "Kettle",
+        "kind": "health",
+        "color": "#16a34a",
+        "accent": "#f97316",
+        "tag": "Training plans and live classes that fit a real week",
+        "lead": ("Kettle builds a plan around the days you actually train, then adjusts it every week "
+                 "from what you logged — no streaks to break, no guilt."),
+        "features": [
+            ("Plans that adapt", "Miss a day and the week rebalances instead of collapsing."),
+            ("Live classes", "Scheduled sessions with a few dozen people, not a thousand strangers."),
+            ("Watch sync", "Workout data lands on our side within a second of finishing."),
+            ("Form notes", "Short clips from your coach on the movement you keep missing."),
+        ],
+        "plans": [("Free", "$0", "1 plan, 10 classes"), ("Plus", "$9", "per month, unlimited plans"),
+                  ("Coach", "$24", "per month, 4 check-ins")],
+        "posts": [("Why streaks fail", "Designing plans around missed days."),
+                  ("Reading heart-rate data honestly", "What a resting HR really tells you.")],
+        "traffic": {
+            "xmux": {"maxConcurrency": "3-7", "cMaxReuseTimes": "18-36", "hMaxRequestTimes": "130-320",
+                     "hMaxReusableSecs": "650-1300", "hKeepAlivePeriod": 70},
+            "padding": "90-420",
+            "heartbeat": 25,
+            "keepalive": 120,
+            "cache": "no-store",
+            "etag": "weak",
+            "size_bias": "small",
+            "transport": "ws",
+            "max_conn": 64,
+            "headers": {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin"},
+        },
+    },
+    {
+        "id": "travel",
+        "name": "Wayfare",
+        "kind": "booking",
+        "color": "#2563eb",
+        "accent": "#06b6d4",
+        "tag": "Rail and hotel booking for trips with more than one stop",
+        "lead": ("Wayfare holds a whole itinerary open while you compare trains, hotels and transfers, "
+                 "with prices that do not jump at checkout."),
+        "features": [
+            ("One itinerary", "Trains, hotels and transfers in a single booking flow."),
+            ("Price hold", "Twenty minutes to decide without the fare moving under you."),
+            ("Disruption help", "A missed connection is rebooked before you ask."),
+            ("Printable plans", "Offline copies with every confirmation number on one page."),
+        ],
+        "plans": [("Basic", "$0", "no fee on bookings"), ("Frequent", "$12", "per month, free changes"),
+                  ("Business", "$38", "per month, team itineraries")],
+        "posts": [("Price holds without a markup", "How we reserve inventory for twenty minutes."),
+                  ("Rebooking a missed connection", "The rules we give the ops desk.")],
+        "traffic": {
+            "xmux": {"maxConcurrency": "5-11", "cMaxReuseTimes": "24-52", "hMaxRequestTimes": "190-430",
+                     "hMaxReusableSecs": "1000-2000", "hKeepAlivePeriod": 95},
+            "padding": "150-950",
+            "heartbeat": 35,
+            "keepalive": 240,
+            "cache": "mixed",
+            "etag": "strong",
+            "size_bias": "medium",
+            "transport": "xhttp",
+            "max_conn": 96,
+            "headers": {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin"},
+        },
+    },
+    {
+        "id": "finance",
+        "name": "Ledgerline",
+        "kind": "finance",
+        "color": "#0f766e",
+        "accent": "#eab308",
+        "tag": "Invoicing and cash-flow tracking for small studios",
+        "lead": ("Ledgerline turns projects into invoices, chases the late ones politely and shows the one "
+                 "number a studio actually needs: what is coming in next month."),
+        "features": [
+            ("Invoices that chase", "Reminders on a schedule you set, never twice in a day."),
+            ("Cash-flow view", "Committed work, sent invoices and expected payments on one line."),
+            ("Bank feed", "Matches incoming transfers to the invoice they belong to."),
+            ("Export anything", "CSV, PDF or a spreadsheet your accountant will accept."),
+        ],
+        "plans": [("Solo", "$0", "5 invoices / month"), ("Studio", "$14", "per month, unlimited invoices"),
+                  ("Agency", "$32", "per month, bank feed + roles")],
+        "posts": [("Chasing a late invoice without burning the client", "Template and schedule."),
+                  ("What cash flow should mean for a studio", "Committed versus invoiced.")],
+        "traffic": {
+            "xmux": {"maxConcurrency": "4-9", "cMaxReuseTimes": "20-44", "hMaxRequestTimes": "170-390",
+                     "hMaxReusableSecs": "840-1680", "hKeepAlivePeriod": 85},
+            "padding": "120-700",
+            "heartbeat": 45,
+            "keepalive": 300,
+            "cache": "no-store",
+            "etag": "strong",
+            "size_bias": "medium",
+            "transport": "xhttp",
+            "max_conn": 80,
+            "headers": {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin"},
+        },
+    },
 ]
 
 
@@ -313,4 +446,22 @@ def traffic_of(persona):
         _tka = {"huge": (75, 35), "large": (60, 30), "medium": (45, 20), "small": (30, 15)}
         idle, interval = _tka.get(t.get("size_bias"), (45, 20))
         t["tcp_keepalive"] = {"idle": idle, "interval": interval}
+    # Request mix: the shape of a session, not one flat stream. A real product
+    # page is a burst of small requests (HTML, CSS, JS, icons), then quiet, then
+    # an occasional larger fetch (a document, a feed page, a media chunk). These
+    # weights drive the client's xmux/burst behaviour and keep the wire from
+    # looking like a single uninterrupted transfer.
+    if "burst" not in t:
+        t["burst"] = _BURST.get(t.get("size_bias"), _BURST["medium"])
     return t
+
+
+# (small_share, medium_share, large_share, quiet_seconds_low, quiet_seconds_high)
+# Share of requests that are small (headers/icons), medium (page/API), large
+# (media/document); then the idle window a real browser leaves between page loads.
+_BURST = {
+    "small":  (0.62, 0.32, 0.06, 1.5, 6.0),
+    "medium": (0.45, 0.42, 0.13, 2.0, 8.0),
+    "large":  (0.30, 0.40, 0.30, 3.0, 12.0),
+    "huge":   (0.22, 0.36, 0.42, 4.0, 16.0),
+}

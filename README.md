@@ -6,7 +6,7 @@
 **One container. A website the world sees, an API underneath it, a console only you can find.**
 
 UnboundWavee packages a complete web platform into a single Docker image. Every install
-adopts one of eight *personas* — a coherent web product — and the site, the transport,
+adopts one of twelve *personas* — a coherent web product — and the site, the transport,
 the response headers and the connection behaviour are all derived from that one choice,
 so no two deployments look alike.
 

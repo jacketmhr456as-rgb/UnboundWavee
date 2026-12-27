@@ -74,6 +74,7 @@ class H(BaseHTTPRequestHandler):
     # uniform delay that a statistical check catches at once.
     JITTER_MEDIAN = float(os.environ.get("WAVE_API_JITTER_MS") or 55) / 1000.0
     JITTER_SIGMA = 0.45
+    _bursty = int(os.environ.get("WAVE_API_BURSTY") or 6)   # every N-th answer gets a browser-like pause
 
     def _jitter(self):
         m = max(0.0, self.JITTER_MEDIAN)
@@ -82,6 +83,11 @@ class H(BaseHTTPRequestHandler):
         d = min(0.6, m * math.exp(random.gauss(0, self.JITTER_SIGMA)))
         if random.random() < 0.04:                    # the occasional slow tail
             d += random.uniform(0.08, 0.22)
+        # a real page load is a burst of quick answers followed by a pause while the
+        # reader looks at the page. A perfectly even answer rate is the one pattern
+        # a latency histogram never shows for a live site.
+        if self._bursty > 0 and random.random() < 1.0 / self._bursty:
+            d += random.uniform(0.35, 2.4)
         time.sleep(d)
 
     def send(self, code, obj):
