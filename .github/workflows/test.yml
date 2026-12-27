@@ -1,0 +1,32 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Shell syntax
+        run: bash -n runtime/boot.sh start.sh install.sh
+
+      - name: nginx config (render + nginx -t)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nginx > /dev/null
+          python3 tests/render_nginx.py /tmp/marzban.conf
+          for f in listen-extra client-ip legacy-routes forward; do sudo touch /etc/nginx/$f.inc; done
+          printf 'location / { root /tmp; index index.html; }\n' | sudo tee /etc/nginx/site.inc > /dev/null
+          sudo cp nginx/*.inc /etc/nginx/
+          sudo cp /tmp/marzban.conf /etc/nginx/conf.d/marzban.conf
+          sudo nginx -t

@@ -1,71 +1,126 @@
 # UnboundWavee
 
-A self-hosted web platform in one container: a website, a realtime API, and a private admin console — behind automatic HTTPS.
+**One container. A website the world sees, an API underneath it, a console only you can find.**
 
-Deploys as-is on Railway or any Linux VPS with Docker.
+UnboundWavee packages a complete web platform into a single Docker image. Every install
+adopts one of eight *personas* — a coherent web product — and the site, the transport,
+the response headers and the connection behaviour are all derived from that one choice,
+so no two deployments look alike.
 
 ## What's inside
 
-- **Website** — a fast static site (home, pricing, docs, blog, changelog, status) served by nginx, with SEO basics and security headers.
-- **Realtime API** — WebSocket and HTTP/2 streaming endpoints for live data.
-- **Admin console** — a private console for managing users and settings, with rate limiting and no default credentials.
-- **Traffic shaping** — every install picks one of eight web personas; the site, the transport and the response headers all describe one coherent product (details in `TRAFFIC.md`).
+| Layer | Details |
+|---|---|
+| **Website** | static product site — home, pricing, docs, blog, changelog, status — served by nginx with SEO basics and security headers |
+| **Realtime API** | WebSocket and HTTP/2 (XHTTP) endpoints for live data |
+| **Admin console** | private, on a secret per-install path, cookie-gated, rate-limited, no default credentials |
+| **Persona engine** | `wave/personas.py` — one choice drives site content, transport shape, caching and headers |
+| **Self-healing** | watchdog restarts frozen parts, daily SQLite backups, platform healthchecks |
 
-## Deploy on Railway
+## Deploy
 
-1. Create a new Railway project from this repository.
-2. Add a persistent volume mounted at `/var/lib/marzban`.
-3. In **Settings → Networking**, generate a public domain for port **8080**.
-4. Set the variables:
+### Railway — managed HTTPS edge
 
-```env
-WAVE_MODE=edge
-PORT=8080
-PANEL_DOMAIN=your-app.up.railway.app
-WAVE_ADMIN_USER=you
-WAVE_ADMIN_PASS=a-long-strong-password
-```
+1. New project from this repository.
+2. Persistent volume mounted at `/var/lib/marzban`.
+3. Public domain for port **8080** (Settings → Networking).
+4. Variables:
 
-5. Deploy. Run a single replica (the data store is SQLite on the volume).
+   ```env
+   WAVE_MODE=edge
+   PORT=8080
+   PANEL_DOMAIN=your-app.up.railway.app
+   WAVE_ADMIN_USER=you
+   WAVE_ADMIN_PASS=a-long-strong-password
+   ```
 
-## Any Linux VPS
+5. Deploy — run a single replica (the data store is SQLite on the volume).
 
-Open one TCP port (443 by default), then run as root:
+### Any Linux VPS — one port, real TLS
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/jacketmhr456as-rgb/UnboundWavee/main/install.sh)
 ```
 
-Without a domain, a free `IP.sslip.io` hostname is used. Pass `--http3` to also serve QUIC on the same port.
+Installs Docker if needed, opens the firewall, gets a certificate for your domain
+(or a free `IP.sslip.io` name) and prints the console address. Useful flags:
+`--port`, `--domain`, `--mode edge`, `--brand`, `--panel-path`, `--admin-user`,
+`--admin-pass`, `--http3`, `--branch v1.0.0` (pin to a release tag).
 
-## Management
+### Plain Docker Compose
 
 ```bash
-bash /opt/unboundwave/install.sh info     # console address and password
-bash /opt/unboundwave/install.sh logs     # follow logs
-bash /opt/unboundwave/install.sh update   # pull and rebuild
+# VPS mode — one public port, TLS included
+WAVE_MODE=vps WAVE_PUBLIC_PORT=443 docker compose up -d --build
+
+# edge mode — a platform gives HTTPS in front of port 8080
+WAVE_MODE=edge WAVE_PUBLIC_PORT=8080 PANEL_DOMAIN=your.domain docker compose up -d --build
+```
+
+`WAVE_INNER_PORT` defaults to `WAVE_PUBLIC_PORT`, so both one-liners work without
+extra variables; set it explicitly when public and inner ports differ.
+
+## Configuration
+
+Every variable is optional. Older `AIZEN_*` names keep working — `WAVE_*` wins when
+both are set.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WAVE_MODE` | `edge` | `edge`: HTTPS in front of 8080 · `vps`: TLS on one port |
+| `PANEL_DOMAIN` | auto | Public hostname (VPS: free sslip.io name when unset) |
+| `WAVE_BRAND` | persona name | Name shown in the console and subscription |
+| `WAVE_ADMIN_USER` / `WAVE_ADMIN_PASS` | random on first boot | Admin login (8+ characters) |
+| `WAVE_PANEL_PATH` | random `/admin/<hex>` | Fixed console path (12+ characters) |
+| `WAVE_HTTP3` | `0` | `1`: advertise HTTP/3 (QUIC) in VPS mode |
+| `WAVE_QUIET` | `1` | `0`: full logs go to the platform instead of the volume |
+| `WAVE_CHANNEL` | — | Support link shown on the subscription page |
+
+## How it fits together
+
+```
+browser ──▶ nginx ──┬──▶ website        (static, persona-generated)
+                    ├──▶ admin console  (secret path, cookie gate)
+                    ├──▶ realtime API   (XHTTP / WebSocket → Xray)
+                    └──▶ /wave-api      (account · QR · resellers)
+
+VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts alive
+```
+
+## Notes
+
+- **Single replica.** The data store is SQLite on a volume; run one container.
+- **Predictable home.** A VPS you control is the most dependable placement; managed
+  edges (Railway and similar) suit experimentation — platform policies vary and
+  can change under you.
+- **Stealth is shaping, not a guarantee.** The persona system makes the site and the
+  traffic look like an ordinary web product; nothing here is invisible by magic.
+- **The bundle is obfuscation, not a secret store.** `bundle.dat` keeps runtime
+  plaintext out of the image layers; everything committed to this repo is public.
+  An HMAC-SHA256 tag (ENC2 format) makes silent tampering detectable, and the image
+  build regenerates the bundle from `runtime/` — it can never drift from the sources.
+- **Pinned supply chain.** Base image by digest, Caddy by version, font and QR
+  library by release; the build summary prints what actually landed.
+
+## Operations
+
+```bash
+bash /opt/unboundwave/install.sh info      # console URL + password
+bash /opt/unboundwave/install.sh logs      # private app log
+bash /opt/unboundwave/install.sh update    # pull + rebuild
 bash /opt/unboundwave/install.sh restart
 bash /opt/unboundwave/install.sh uninstall
 ```
 
-## Configuration
-
-All variables are optional. The common ones (the older `AIZEN_*` names still work):
-
-| Variable | Default | Description |
-|---|---|---|
-| `WAVE_MODE` | `edge` | `edge` runs behind a managed HTTPS edge on 8080; `vps` serves TLS itself on one port |
-| `PANEL_DOMAIN` | auto | Public hostname |
-| `WAVE_BRAND` | persona name | Name shown in the console |
-| `WAVE_ADMIN_USER` / `WAVE_ADMIN_PASS` | random password on first boot | Admin login |
-| `WAVE_PANEL_PATH` | random `/admin/<32 hex>` | A fixed console path (12+ characters) |
-| `WAVE_HTTP3` | `0` | `1` also advertises HTTP/3 in VPS mode |
+Upgrading from an older `aizen-panel` install? `install.sh update` carries the data
+volume over automatically — old cookies, config names and environment variables keep
+working.
 
 ## Requirements
 
-- Linux server with 1 vCPU and 1 GB RAM or more (or a Railway service)
-- Docker 24+ for VPS installs (installed automatically by `install.sh`)
+- 1 vCPU / 1 GB RAM (or a small PaaS service)
+- Docker 24+ for VPS installs (installed automatically)
 
 ## License
 
-Built on open-source components; each keeps its own license.
+MIT — see [LICENSE](LICENSE). Built on open-source components; each keeps its own license.

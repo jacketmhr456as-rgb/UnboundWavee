@@ -1,0 +1,43 @@
+"""Render runtime/nginx.tpl with placeholder values — the same mapping boot.sh uses.
+
+Usage: python3 tests/render_nginx.py [output.conf]
+Also used by the test suite and CI (which then runs `nginx -t` on the output).
+"""
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+PATHS = ("/api/v2/telemetry/stream/x", "/api/v2/telemetry/socket/x", "/api/v2/telemetry/events/x",
+         "/api/v2/telemetry/ingest/x", "/api/v2/telemetry/control/x", "/api/v2/telemetry/batch/x",
+         "/api/v2/telemetry/sync/x")
+
+
+def render(tpl_path=None, **over):
+    tpl_path = tpl_path or os.path.join(ROOT, "runtime", "nginx.tpl")
+    with open(tpl_path, encoding="utf-8") as fh:
+        t = fh.read()
+    rep = {"__PANEL__": over.get("panel", "/portal/abc123def456"),
+           "__KEY__": over.get("key", "95ffbf29ba4e454ed78f572eec86603c948075b20eb46f27"),
+           "__SUB__": over.get("sub", "link/e2338768e3c5"),
+           "__BRAND__": over.get("brand", "Unbound Wave"),
+           "__REPO__": over.get("repo", "https://github.com/jacketmhr456as-rgb/UnboundWavee"),
+           "__MAXCONN__": over.get("maxconn", "96"),
+           "__KEEPALIVE__": over.get("keepalive", "180"),
+           "__BROTLI__": over.get("brotli", "")}
+    for k, p in zip(("CORE", "V", "M", "T", "U", "X", "S"), PATHS):
+        rep[f"__P_{k}__"] = p
+    for k, v in rep.items():
+        t = t.replace(k, v)
+    left = re.findall(r"__[A-Z_]+__", t)
+    if left:
+        raise AssertionError(f"nginx template has unknown placeholders: {left}")
+    return t
+
+
+if __name__ == "__main__":
+    out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/marzban.conf"
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(render())
+    print("rendered ->", out)

@@ -65,10 +65,33 @@ never share the same fingerprint (different persona, different random paths).
 - per-boot jitter: a small random pause before the stack starts, so the startup moment is not perfectly deterministic
 
 ### Privacy
-- `bundle.dat` is an "ENCS" stream-cipher body (SHA-256 keystream, 16-byte nonce) around gzip(JSON); the key comes from `BUNDLE_KEY` or `bundle.key`, with a built-in default and a legacy fallback so older bundles still load
-- fresh installs without `WAVE_ADMIN_USER/PASS` get a random password written only to `/var/lib/marzban/wave_admin.txt` (never printed to the platform log)
+- `bundle.dat` is an **ENC2** body: SHA-256 stream cipher (16-byte nonce) around gzip(JSON),
+  plus an **HMAC-SHA256** integrity tag — silent tampering with a bundle is detectable.
+  The key comes from `BUNDLE_KEY` or `bundle.key`, with a built-in default and a legacy
+  fallback (`ENCS`, plain gzip) so older bundles still load. Honest note: this is
+  obfuscation, not a secret store — everything in the repo is public.
+- The image build **regenerates the bundle from `runtime/`** (builder stage in the
+  Dockerfile), so it can never drift from the sources; no committed artifact to forget.
+- fresh installs without `WAVE_ADMIN_USER/PASS` get a random password written only to
+  `/var/lib/marzban/wave_admin.txt` (never printed to the platform log). Even the
+  admin-manager failure path mints a random password instead of falling back to a
+  default login.
+- panel session tokens live 7 days (`JWT_ACCESS_TOKEN_EXPIRE_MINUTES=10080`), not a month
+- a hidden internal admin (`wave-system`, sudo, random password rotated every start,
+  credentials in a 0600 file) lets the watchdog and route sync call the panel API —
+  it is not a human login
 - quiet process name: the core runs as a generic web worker (`telemetry-worker`)
-- the platform/docker log shows only an ordinary web server starting; everything real goes to a private file in the volume
+- the platform/docker log shows only an ordinary web server starting; everything real
+  goes to a private file in the volume (`WAVE_QUIET=0` brings it back for debugging)
+
+### Supply chain
+- base image pinned by **tag + digest** (`gozargah/marzban:v0.8.4@sha256:8e422c…`)
+- Caddy pinned to a **version** (2.11.9) from its GitHub release
+- font (Vazirmatn 33.003) and QR library (segno 1.6.6) pinned by release
+- optional pieces (brotli, Caddy, QR, fonts) never fail the build, but a **build
+  summary** prints what actually landed — a green build never hides a missing piece
+- CI (GitHub Actions) runs the unittest suite, `bash -n` on every shell script and
+  `nginx -t` on the rendered config for every push
 
 ### Compatibility
 - old `AIZEN_*` environment names still work (WAVE_* wins when both are set)
