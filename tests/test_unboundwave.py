@@ -345,6 +345,38 @@ class TestSiteTimestamps(unittest.TestCase):
             self.assertLess(ico, time.time())
 
 
+class TestStealthFidelity(unittest.TestCase):
+    """The shapes an outside observer can compare against a real origin."""
+
+    def test_wrong_host_is_redirected(self):
+        import render_nginx
+        conf = render_nginx.render()
+        self.assertIn('if ($host != "ci.example.com")', conf)
+        self.assertIn("return 301 $scheme://ci.example.com$request_uri", conf)
+
+    def test_no_redirect_block_when_no_domain(self):
+        import render_nginx
+        conf = render_nginx.render(host_redirect="")
+        self.assertNotIn("return 301 $scheme://", conf)
+
+    def test_identity_headers_stripped_once_at_server_level(self):
+        import render_nginx
+        conf = render_nginx.render()
+        for h in ("X-Powered-By", "X-Backend-Server", "X-Runtime"):
+            self.assertEqual(conf.count(f"proxy_hide_header {h};"), 1, h)
+        # the strip sits above the first location block
+        self.assertLess(conf.index("proxy_hide_header X-Powered-By;"),
+                        conf.index("location = /healthz"))
+
+    def test_error_pages_are_the_websites_own(self):
+        import render_nginx
+        conf = render_nginx.render()
+        for code in ("404", "400", "500 502 503 504"):
+            self.assertIn(f"error_page {code}", conf)
+        self.assertIn("/__wave_404.html", conf)
+        self.assertIn("/__wave_50x.html", conf)
+
+
 class TestNginxSecurity(unittest.TestCase):
     def test_limits_use_the_rebuilt_client_ip(self):
         import render_nginx
