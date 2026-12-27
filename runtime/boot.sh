@@ -167,6 +167,8 @@ python /opt/wave/site.py /opt/unboundwave/site "$WAVE_SITE" "$PUBLIC_DOMAIN" || 
   printf '<!doctype html><meta charset="utf-8"><title>Welcome</title><h1>Welcome</h1>\n' > /opt/unboundwave/site/index.html
   printf '<!doctype html><meta charset="utf-8"><title>Not found</title><h1>404</h1>\n' > /opt/unboundwave/site/__wave_404.html
 }
+# chmod changes modes only: the deterministic mtimes the site builder set stay
+# intact, so ETag/Last-Modified are identical across restarts
 chmod -R a+rX /opt/unboundwave/site
 SITE_SRC="${WAVE_SITE_SOURCE:-${WAVE_DECOY_UPSTREAM:-}}"
 if [ -n "$SITE_SRC" ]; then
@@ -193,6 +195,11 @@ location / {
   root /opt/unboundwave/site;
   index index.html;
   try_files $uri $uri/index.html =404;
+  # Weak ETags derived from the file's timestamp and size: nginx's default tag
+  # also includes the inode, which changes whenever the image is rebuilt, so the
+  # same content would answer with a new tag after every deploy — the opposite of
+  # what a real origin does. The site builder gives every asset a deterministic
+  # mtime, so this tag is stable for the life of the install.
   etag on;
   add_header X-Content-Type-Options nosniff always;
   add_header Referrer-Policy strict-origin-when-cross-origin always;
@@ -282,6 +289,17 @@ if glob.glob("/etc/nginx/modules/*brotli*.so") or glob.glob("/usr/lib/nginx/modu
     _brotli = ("brotli on;\n  brotli_comp_level 5;\n"
                "  brotli_types text/css application/javascript application/json image/svg+xml text/plain application/xml;")
 rep["__BROTLI__"] = _brotli
+# wrong-Host redirect: only when this install really knows its own name. With no
+# domain (an edge that did not tell us one) the block stays empty and the first
+# server keeps serving, exactly as a server with no configured vhost does.
+_dom = (os.environ.get("PANEL_DOMAIN") or "").strip().lower()
+if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", _dom):
+    rep["__HOST_REDIRECT__"] = (
+        "if ($host != \"" + _dom + "\") {\n"
+        "    return 301 $scheme://" + _dom + "$request_uri;\n"
+        "  }")
+else:
+    rep["__HOST_REDIRECT__"] = ""
 for k, v in rep.items():
     t = t.replace(k, v)
 left = re.findall(r"__[A-Z_]+__", t)

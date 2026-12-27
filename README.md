@@ -19,7 +19,7 @@ so no two deployments look alike.
 | **Admin console** | private, on a secret per-install path, cookie-gated, rate-limited, no default credentials |
 | **Persona engine** | `wave/personas.py` — twelve coherent products; one choice drives site content, artwork, transport shape, caching and headers |
 | **Visual engine** | `wave/visuals.py` — vector artwork drawn from the persona, so every install carries its own illustrations, never a placeholder |
-| **Self-healing** | watchdog restarts frozen parts, daily SQLite backups, platform healthchecks |
+| **Self-healing** | a watchdog restarts a frozen panel/nginx/core, takes daily SQLite backups and keeps a status file; the platform health probe watches the same two services |
 
 ## Deploy
 
@@ -124,7 +124,7 @@ bash /opt/unboundwave/install.sh logs                 # private app log
 bash /opt/unboundwave/install.sh update               # pull the pinned tag + rebuild
 bash /opt/unboundwave/install.sh restart
 bash /opt/unboundwave/install.sh backup  ./b.tgz      # pull the newest verified set off the server
-bash /opt/unboundwave/install.sh restore ./b.tgz      # put a set back (asks first, keeps a safety copy)
+bash /opt/unboundwave/install.sh restore ./b.tgz      # verified restore (manifest checked, scratch-extracted, swapped in)
 bash /opt/unboundwave/install.sh uninstall
 ```
 
@@ -145,6 +145,27 @@ working.
 
 - 1 vCPU / 1 GB RAM (or a small PaaS service)
 - Docker 24+ for VPS installs (installed automatically)
+
+## What this project does not claim
+
+Honest limits, so nobody builds an expectation the code does not meet:
+
+- **The bundle is obfuscation, not secrecy.** Its key ships in this repository.
+  Everything committed here is public; the ENC2 tag proves the bundle is intact,
+  not that it came from anyone in particular.
+- **The hidden admin (`wave-system`) exists and is documented.** It is how the
+  watchdog restarts a frozen core through the panel API. Its password is random
+  per start and written to a 0600 file; it is not a human login and it is not a
+  second "admin/admin".
+- **The single-instance limit is real.** The store is SQLite on one volume; the
+  image refuses to start when a platform reports more than one replica rather
+  than corrupt the database quietly.
+- **Traffic shaping reduces shape, it does not erase it.** The site, the headers,
+  the session rhythm and the multiplexing all look like a normal web origin; a
+  determined observer who already knows what to look for can still find patterns.
+  Nothing here claims otherwise.
+- **Demo copy is demo copy.** The customer names, the quote and the stats block on
+  the generated site are labelled illustrative placeholders, not endorsements.
 
 ## License
 

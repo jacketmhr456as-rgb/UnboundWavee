@@ -46,10 +46,24 @@ server {
 
   server_name _;
   server_tokens off;
+  # strip backend identity once, for every location, instead of repeating it in
+  # each block: a route added later cannot forget it
+  proxy_hide_header X-Powered-By;
+  proxy_hide_header X-Backend-Server;
+  proxy_hide_header X-Runtime;
+  proxy_hide_header Via;
   tcp_nodelay on;
   keepalive_requests 100000;
   keepalive_timeout __KEEPALIVE__s;      # from the install's persona (wave/personas.py)
   limit_conn wave_perip __MAXCONN__;     # generous, persona-shaped per-IP connection ceiling
+
+  # A real origin answers a request for a host name it does not serve with a
+  # redirect to the one it does, not with its home page. A scanner that cycles
+  # Host or SNI values therefore sees ordinary vhost behaviour here, and the site
+  # stays bound to the name it was installed for. __HOST_REDIRECT__ is the whole
+  # block: the renderer leaves it empty when no domain is known, so an install
+  # without a name keeps serving on the first server instead of redirecting to "".
+  __HOST_REDIRECT__
   # HTTP/2 shape of a real web origin: many streams per connection and a header
   # budget that matches what browsers actually send. Written with directives that
   # exist on nginx 1.22 (the version this image ships) — the deprecated h2 knobs

@@ -25,7 +25,9 @@ def render(tpl_path=None, **over):
            "__REPO__": over.get("repo", "https://github.com/jacketmhr456as-rgb/UnboundWavee"),
            "__MAXCONN__": over.get("maxconn", "96"),
            "__KEEPALIVE__": over.get("keepalive", "180"),
-           "__BROTLI__": over.get("brotli", "")}
+           "__BROTLI__": over.get("brotli", ""),
+           "__HOST_REDIRECT__": over.get("host_redirect",
+               'if ($host != "ci.example.com") {\n    return 301 $scheme://ci.example.com$request_uri;\n  }')}
     for k, p in zip(("CORE", "V", "M", "T", "U", "X", "S"), PATHS):
         rep[f"__P_{k}__"] = p
     for k, v in rep.items():
