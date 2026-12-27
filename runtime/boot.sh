@@ -212,8 +212,13 @@ try:
     _t = PERSONAS[int(os.environ.get("WAVE_SITE", "0")) % len(PERSONAS)]["traffic"]
 except Exception:
     _t = {}
-rep["__MAXCONN__"] = str(int(_t.get("max_conn") or 96))
-rep["__KEEPALIVE__"] = str(int(_t.get("keepalive") or 180))
+def _num(name, pval, fb):
+    try:
+        return int(os.environ.get(name) or pval or fb)
+    except (TypeError, ValueError):
+        return int(fb)
+rep["__MAXCONN__"] = str(_num("WAVE_MAXCONN", _t.get("max_conn"), 96))
+rep["__KEEPALIVE__"] = str(_num("WAVE_KEEPALIVE", _t.get("keepalive"), 180))
 # brotli only when the module is really loaded (Debian package), gzip stays otherwise
 import glob
 _brotli = ""

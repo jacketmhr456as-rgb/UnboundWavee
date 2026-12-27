@@ -37,6 +37,8 @@ LEGACY_TAG = "آیزن | 𝗔𝗜𝗭𝗘𝗡"
 NEW_TAG = "AIZEN CORE"
 TAG = "Core"                          # the inbound tag shown in the panel
 SITES = len(PERSONAS)
+_PERSONA_KEYS = {p["id"].lower(): i for i, p in enumerate(PERSONAS)}
+_PERSONA_KEYS.update({p["name"].lower(): i for i, p in enumerate(PERSONAS)})
 PATH_RE = re.compile(r"^/[A-Za-z0-9/_-]{3,120}$")
 
 # Per-install variety pools: two installs never share the same URL structure, so
@@ -139,6 +141,11 @@ if made:
 changed = False
 if cfg.get("tag") in (LEGACY_TAG, NEW_TAG):          # old brand names -> neutral tag
     cfg["tag"] = TAG
+    changed = True
+# optional persona override from the environment (persona id or name)
+_pkey = (wave_env("PERSONA") or "").strip().lower()
+if _pkey in _PERSONA_KEYS and cfg.get("site") != _PERSONA_KEYS[_pkey]:
+    cfg["site"] = _PERSONA_KEYS[_pkey]
     changed = True
 if made or changed or not os.path.exists(F) or not os.path.exists(F + ".bak"):
     try:

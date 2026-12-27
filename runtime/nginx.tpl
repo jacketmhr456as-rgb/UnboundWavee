@@ -53,8 +53,8 @@ server {
   location = /healthz { access_log off; proxy_pass http://127.0.0.1:8090/wave-api/healthz; }
 
   # small public API surface a website of this kind would plausibly have
-  location = /api/v1/status  { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"status":"ok","version":"1.4.2"}'; }
-  location = /api/v1/version { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"version":"1.4.2"}'; }
+  location = /api/v1/status  { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"status":"ok","version":"2.0.0"}'; }
+  location = /api/v1/version { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"version":"2.0.0"}'; }
 
   # ---------------------------------------------------------------- the website everyone sees
   include /etc/nginx/site.inc;

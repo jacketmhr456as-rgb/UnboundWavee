@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -215,6 +216,38 @@ class TestNginxRender(unittest.TestCase):
                        "cookie_wave_k", "cookie_aizen_k", "/wave-api/", "__wave_404.html",
                        "wave_login", "wave_relay_conn", "window.WAVE_PANEL"):
             self.assertIn(needle, conf)
+
+
+class TestPersonaOverride(unittest.TestCase):
+    def test_env_pins_persona_by_name(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r, WAVE_PERSONA="chat")
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = dict(re.findall(r"export (WAVE_\w+)='?([^'\s]+)'?", p.stdout))
+            self.assertEqual(exports["WAVE_SITE_NAME"], "Signalbox")
+
+    def test_env_pins_persona_by_id(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r, WAVE_PERSONA="cdn")
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = dict(re.findall(r"export (WAVE_\w+)='?([^'\s]+)'?", p.stdout))
+            self.assertEqual(exports["WAVE_SITE_NAME"], "Parcelwave")
+
+
+class TestSiteTimestamps(unittest.TestCase):
+    def test_asset_mtimes_are_deterministic_and_in_the_past(self):
+        with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+            for d in (d1, d2):
+                r = run([PY, os.path.join("wave", "site.py"), d, "2", "det.example.com"], cwd=ROOT)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            a = os.path.getmtime(os.path.join(d1, "index.html"))
+            b = os.path.getmtime(os.path.join(d2, "index.html"))
+            self.assertEqual(a, b)              # same seed -> same stamp across restarts
+            self.assertLess(a, time.time())     # and it is in the past, like a real site
+            ico = os.path.getmtime(os.path.join(d1, "favicon.ico"))
+            self.assertLess(ico, time.time())
 
 
 if __name__ == "__main__":

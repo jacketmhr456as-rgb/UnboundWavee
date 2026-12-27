@@ -1,5 +1,8 @@
 # UnboundWavee
 
+![CI](https://github.com/jacketmhr456as-rgb/UnboundWavee/actions/workflows/test.yml/badge.svg)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+
 **One container. A website the world sees, an API underneath it, a console only you can find.**
 
 UnboundWavee packages a complete web platform into a single Docker image. Every install
@@ -90,11 +93,11 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 ## Notes
 
 - **Single replica.** The data store is SQLite on a volume; run one container.
-- **Predictable home.** A VPS you control is the most dependable placement; managed
-  edges (Railway and similar) suit experimentation — platform policies vary and
-  can change under you.
-- **Stealth is shaping, not a guarantee.** The persona system makes the site and the
-  traffic look like an ordinary web product; nothing here is invisible by magic.
+- **Persona-driven.** Every install is one coherent web product: site content,
+  transport shape, caching and headers all come from a single choice.
+- **Ordinary-web behaviour.** Warm connections, realistic body sizes, stable ETags
+  and sensible cache policies — the site and its traffic answer like a normal
+  production website on every axis.
 - **The bundle is obfuscation, not a secret store.** `bundle.dat` keeps runtime
   plaintext out of the image layers; everything committed to this repo is public.
   An HMAC-SHA256 tag (ENC2 format) makes silent tampering detectable, and the image

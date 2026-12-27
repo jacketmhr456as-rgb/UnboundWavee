@@ -119,11 +119,26 @@ def page(path, title, body, desc=None):
 """
 
 
+# deterministic, realistic file timestamps: every asset gets a stable mtime
+# derived from the install seed, so ETag / Last-Modified look natural and never
+# change between restarts (a real site's files do not rewrite themselves)
+_MTIME_REF = 1796083200.0   # 2026-12-01T00:00:00Z — fixed reference, stamps never move
+_MTIME_BASE = int(hashlib.sha256(f"mtime:{IDX}:{DOMAIN}".encode()).hexdigest()[:8], 16)
+
+
+def _stamp(rel):
+    h = int(hashlib.sha256(rel.encode()).hexdigest()[:8], 16)
+    days = (_MTIME_BASE + h) % 120          # spread over roughly the last four months
+    hours = (h >> 8) % 24
+    return _MTIME_REF - days * 86400 - hours * 3600
+
+
 def write(rel, data):
     p = os.path.join(OUT, rel)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8") as f:
         f.write(data)
+    os.utime(p, (_stamp(rel), _stamp(rel)))
 
 
 feat = "".join(f'<div class="card"><h3>{html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for a, b in P["features"])
@@ -231,6 +246,7 @@ def ico():
 os.makedirs(OUT, exist_ok=True)
 with open(os.path.join(OUT, "favicon.ico"), "wb") as fh:
     fh.write(ico())
+os.utime(os.path.join(OUT, "favicon.ico"), (_stamp("favicon.ico"),) * 2)
 write("robots.txt", "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /login/\nDisallow: /signup/\n" + (f"Sitemap: https://{DOMAIN}/sitemap.xml\n" if DOMAIN else ""))
 if DOMAIN:
     urls = "".join(f"<url><loc>https://{DOMAIN}{h}</loc></url>" for h, _ in NAV + [("/status/", ""), ("/login/", ""), ("/signup/", "")])
