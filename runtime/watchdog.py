@@ -138,20 +138,31 @@ def daily_backup():
     db = "/var/lib/marzban/db.sqlite3"
     if not os.path.exists(db):
         return
-    os.makedirs(BK_DIR, exist_ok=True)
+    os.makedirs(BK_DIR, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(BK_DIR, 0o700)          # the set holds the admin file and the Reality key
+    except Exception:
+        pass
     stamp = time.strftime("%Y%m%d-%H%M%S")
     setdir = os.path.join(BK_DIR, f"set-{stamp}")
-    os.makedirs(setdir, exist_ok=True)
+    os.makedirs(setdir, mode=0o700, exist_ok=True)
     manifest = {"created": stamp, "files": {}}
     tmp = os.path.join(setdir, "db.sqlite3.tmp")
     src = sqlite3.connect(db, timeout=30)
     dst = sqlite3.connect(tmp)
+    ok = False
     try:
         src.backup(dst)
-        dst.execute("PRAGMA integrity_check").fetchone()
+        row = dst.execute("PRAGMA integrity_check").fetchone()
+        ok = bool(row) and str(row[0]).lower() == "ok"
     finally:
         dst.close()
         src.close()
+    if not ok:
+        # a set with a broken database must never take the place of a healthy one
+        import shutil as _sh
+        _sh.rmtree(setdir, ignore_errors=True)
+        raise RuntimeError("sqlite integrity_check did not return ok -> no set written")
     os.replace(tmp, os.path.join(setdir, "db.sqlite3"))
     for f in BK_FILES:
         p = os.path.join("/var/lib/marzban", f)
@@ -161,11 +172,28 @@ def daily_backup():
         fp = os.path.join(setdir, name)
         if os.path.isfile(fp) and name != "manifest.json":
             manifest["files"][name] = _sha(fp)
-    with open(os.path.join(setdir, "manifest.json"), "w", encoding="utf-8") as fh:
+    os.chmod(os.path.join(setdir, "db.sqlite3"), 0o600) if os.path.exists(os.path.join(setdir, "db.sqlite3")) else None
+    for f in manifest["files"]:
+        try:
+            os.chmod(os.path.join(setdir, f), 0o600)
+        except Exception:
+            pass
+    mf = os.path.join(setdir, "manifest.json")
+    fd = os.open(mf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
         _json.dump(manifest, fh, indent=1)
-    # newest BK_KEEP sets only
-    sets = sorted(n for n in os.listdir(BK_DIR) if n.startswith("set-"))
-    for n in sets[:-BK_KEEP]:
+    # Keep the newest BK_KEEP VERIFIED sets. A set that is still being written, or
+    # one whose manifest is missing, is not counted as a good one; only complete
+    # sets (db + manifest) are rotated, oldest first, so a broken run can never
+    # push a healthy set out of the window.
+    complete = []
+    for n in sorted(os.listdir(BK_DIR)):
+        if not n.startswith("set-"):
+            continue
+        d = os.path.join(BK_DIR, n)
+        if os.path.isfile(os.path.join(d, "manifest.json")) and os.path.isfile(os.path.join(d, "db.sqlite3")):
+            complete.append(n)
+    for n in complete[:-BK_KEEP]:
         shutil.rmtree(os.path.join(BK_DIR, n), ignore_errors=True)
     print(f"[doctor] backup set {stamp}: {len(manifest['files'])} files, verified", flush=True)
 

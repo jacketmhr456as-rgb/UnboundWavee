@@ -760,11 +760,22 @@ class TestComposeHardening(unittest.TestCase):
 
 
 class TestHealthcheck(unittest.TestCase):
-    def test_probe_checks_panel_not_just_the_port(self):
+    def test_probe_asks_a_real_service_and_fits_the_timeout(self):
         src = open(os.path.join(ROOT, "healthcheck.sh"), encoding="utf-8").read()
-        self.assertIn("wave_panel.txt", src)
+        # it asks the account service and the public listener, never just a port
         self.assertIn("8090/wave-api/health", src)
         self.assertIn("WAVE_INNER_PORT", src)
+        self.assertIn("__wave_404.html", src)
+        # the sum of the hard deadlines must fit inside the Docker HEALTHCHECK
+        # timeout (12s), with room to spare: the old 5+8+8 = 21s killed slow containers
+        import re
+        # the probe uses named deadline variables now; sum them from the Tn= lines
+        nums = [int(n) for n in re.findall(r"T\d+=(\d+)", src)]
+        self.assertTrue(nums, "no deadlines found")
+        self.assertLessEqual(sum(nums), 12, nums)
+        # and the probe is not delayed by the response jitter
+        acc = open(os.path.join(ROOT, "wave", "api", "server.py"), encoding="utf-8").read()
+        self.assertIn("_send_now", acc)
 
 
 class TestInstallerChain(unittest.TestCase):

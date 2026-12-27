@@ -90,6 +90,17 @@ class H(BaseHTTPRequestHandler):
             d += random.uniform(0.35, 2.4)
         time.sleep(d)
 
+    def _send_now(self, code, obj):
+        """same response shape as send(), without the timing jitter"""
+        b = json.dumps(obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
     def send(self, code, obj):
         self._jitter()
         b = json.dumps(obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
@@ -284,12 +295,15 @@ class H(BaseHTTPRequestHandler):
             if method == "GET" and p.endswith("/donate-config.js"):
                 return self.static_page(DONCFG_FILES, "application/javascript; charset=utf-8", b"/* donate config missing */")
             if method == "GET" and p.endswith("/healthz"):
-                # deploy healthcheck: 200 only when the real panel answers (never shows what the panel is)
+                # deploy healthcheck: 200 only when the real panel answers (never
+                # shows what the panel is). No artificial delay here: the probe has
+                # a hard deadline and a slow health line reads as a dead container.
                 try:
-                    ok = urllib.request.urlopen(PANEL + DASH, timeout=5).status == 200
+                    ok = urllib.request.urlopen(PANEL + DASH, timeout=2).status == 200
                 except Exception:
                     ok = False
-                return self.send(200 if ok else 503, {"status": "ok" if ok else "starting"})
+                self._send_now(200 if ok else 503, {"status": "ok" if ok else "starting"})
+                return
             if method == "GET" and p.endswith("/health"):
                 return self.send(200, {"ok": True})
             if method == "GET" and p.endswith("/qr"):

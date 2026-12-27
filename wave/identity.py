@@ -150,7 +150,12 @@ if cfg.get("tag") in (LEGACY_TAG, NEW_TAG):          # old brand names -> neutra
     changed = True
 # optional persona override from the environment (persona id or name)
 _pkey = (wave_env("PERSONA") or "").strip().lower()
-if _pkey in _PERSONA_KEYS and cfg.get("site") != _PERSONA_KEYS[_pkey]:
+if _pkey and _pkey not in _PERSONA_KEYS:
+    # a typo used to be dropped in silence, which looks exactly like "the override
+    # does not work"; say which value was ignored and what the valid ones are
+    print(f"[wave] WARNING: WAVE_PERSONA='{_pkey}' is not a known persona -> ignored "
+          f"(valid: {', '.join(sorted(_PERSONA_KEYS))})", file=sys.stderr)
+elif _pkey in _PERSONA_KEYS and cfg.get("site") != _PERSONA_KEYS[_pkey]:
     cfg["site"] = _PERSONA_KEYS[_pkey]
     changed = True
 if made or changed or not os.path.exists(F) or not os.path.exists(F + ".bak"):

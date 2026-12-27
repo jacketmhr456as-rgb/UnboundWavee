@@ -1,6 +1,52 @@
+# --- secrets and local state: never commit these ---------------------------------
 .env
+.env.*
+!.env.example
 *.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+db.sqlite3
+
+# the bundle is rebuilt from runtime/ in the Dockerfile; a committed copy would drift
+bundle.dat
+bundle.dat.*
+bundle.key
+*.key
+
+# files the container writes into the data volume
+wave_identity.json
+wave_identity.json.bak
+wave_identity.json.broken
+wave_resellers.json
+wave_resellers.json.bak
+wave_reality.json
+wave_admin.txt
+wave_panel.txt
+aizen*.json
+aizen*.txt
+aizen_path
+
+# backups (they contain the database, the admin file and the Reality key)
+wave_backups/
+*.tar.gz
+*.tgz
+*.pre-restore.*
+
+# runtime scratch
+run/
+logs/
+app.log
+
+# --- ordinary dev leftovers (already common, made explicit) ----------------------
 __pycache__/
 *.pyc
-bundle.dat
-bundle.key
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+node_modules/
+*.swp
+.DS_Store

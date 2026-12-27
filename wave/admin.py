@@ -35,10 +35,12 @@ def new_pw():
     return DEFAULT_PW
 def save_pw(user, pw):
     try:
-        tmp = PW_FILE + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(f"username: {user}\npassword: {pw}\n")
-        os.chmod(tmp, 0o600); os.replace(tmp, PW_FILE)
+        try:
+            from wave.crypto import write_private
+        except Exception:
+            def write_private(path, data, mode=0o600):
+                open(path, "w").write(data if isinstance(data, str) else data.decode()); os.chmod(path, mode)
+        write_private(PW_FILE, f"username: {user}\npassword: {pw}\n", 0o600)
     except Exception as e:
         print(f"[admin] WARNING: could not save the password file: {e}", flush=True)
 SHOW = []
@@ -138,9 +140,10 @@ for _u, _p in SHOW:
     save_pw(_u, _p)                    # private file only, never the log
 
 os.makedirs("/run/wave", exist_ok=True)
-_tmp = CRED + ".tmp"
-with open(_tmp, "w") as f:
-    json.dump({"username": SYSTEM, "password": sys_pw}, f); f.flush(); os.fsync(f.fileno())
-os.chmod(_tmp, 0o600)
-os.replace(_tmp, CRED)
+try:
+    from wave.crypto import write_private
+except Exception:
+    def write_private(path, data, mode=0o600):
+        open(path, "w").write(data if isinstance(data, str) else data.decode()); os.chmod(path, mode)
+write_private(CRED, json.dumps({"username": SYSTEM, "password": sys_pw}), 0o600)
 print("[admin] support bots credentials ready", flush=True)

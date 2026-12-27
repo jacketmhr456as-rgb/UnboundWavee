@@ -78,3 +78,37 @@ def decrypt(body, key, allow_legacy=None):
         return body
     raise ValueError("bundle is not in the authenticated ENC2 format "
                      "(legacy formats need BUNDLE_ALLOW_LEGACY=1)")
+
+def write_private(path, data, mode=0o600):
+    """Write a secret file so that it is never readable by anyone else, even for
+    the instant between creation and the final rename.
+
+    The old pattern was `open(path, "w")` then `chmod`: on a world-readable
+    directory that leaves a window where the file exists with the default mode
+    (0666 & ~umask). Here the temporary file is created with the final mode through
+    O_CREAT|O_EXCL, written, fsynced and renamed over the target.
+    """
+    import os as _os
+    p = str(path)
+    tmp = p + ".tmp"
+    d = _os.path.dirname(p) or "."
+    _os.makedirs(d, exist_ok=True)
+    try:
+        _os.unlink(tmp)
+    except OSError:
+        pass
+    fd = _os.open(tmp, _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL, mode)
+    try:
+        with _os.fdopen(fd, "wb") as f:
+            f.write(data if isinstance(data, bytes) else str(data).encode())
+            f.flush()
+            _os.fsync(f.fileno())
+        _os.chmod(tmp, mode)
+        _os.replace(tmp, p)
+    except Exception:
+        try:
+            _os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return p

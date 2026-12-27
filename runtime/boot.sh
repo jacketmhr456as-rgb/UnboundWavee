@@ -39,7 +39,17 @@ export UVICORN_HOST=127.0.0.1
 export UVICORN_PORT=8000
 export XRAY_JSON=/var/lib/marzban/runtime.json
 export SQLALCHEMY_DATABASE_URL=sqlite:////var/lib/marzban/db.sqlite3
-export JWT_ACCESS_TOKEN_EXPIRE_MINUTES="${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-10080}"
+# One container owns one SQLite file. Two replicas would open the same file and
+# silently corrupt it, so the image says so out loud instead of failing later:
+# scale this service to exactly one instance.
+if [ -n "${RAILWAY_REPLICA_COUNT:-}" ] && [ "${RAILWAY_REPLICA_COUNT}" -gt 1 ] 2>/dev/null; then
+  echo "[start] FATAL: ${RAILWAY_REPLICA_COUNT} replicas share one SQLite volume; run a single replica"
+  exit 1
+fi
+# The console keeps its token in localStorage (the panel's own admin UI does), so a
+# stolen token is a stolen session. Seven days was too generous: one day is enough
+# for a working session and cheap to replace. Override only if you really need more.
+export JWT_ACCESS_TOKEN_EXPIRE_MINUTES="${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}"
 export DOCS=False
 export CUSTOM_TEMPLATES_DIRECTORY=/opt/unboundwave/templates/
 export SUBSCRIPTION_PAGE_TEMPLATE=subscription/index.html

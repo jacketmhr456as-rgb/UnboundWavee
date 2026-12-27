@@ -77,8 +77,21 @@ server {
   error_page 500 502 503 504 /__wave_50x.html;
   location = /__wave_50x.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-store" always;  }
 
-  # deploy healthcheck: 200 when the real panel answers, body says nothing about what runs here
-  location = /healthz { access_log off; proxy_pass http://127.0.0.1:8090/wave-api/healthz; }
+  # deploy healthcheck: 200 when the real panel answers, body says nothing about what runs here.
+  # It must not queue behind slow work: a health line has a hard deadline, no client
+  # body, its own tiny buffers and it is exempt from the connection ceiling, so a
+  # busy site can never make a working container look dead (the false-unhealthy
+  # case that used to restart healthy stacks). nginx still answers it in microseconds
+  # through the account service, which is the only upstream it needs.
+  location = /healthz {
+    access_log off;
+    limit_conn wave_perip 0;
+    client_max_body_size 0;
+    proxy_buffering on;
+    proxy_read_timeout 5s;
+    proxy_connect_timeout 2s;
+    proxy_pass http://127.0.0.1:8090/wave-api/healthz;
+  }
 
   # small public API surface a website of this kind would plausibly have
   location = /api/v1/status  { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"status":"ok","version":"2.0.0"}'; }

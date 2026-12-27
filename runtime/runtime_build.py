@@ -3,7 +3,7 @@
 # no stale config from an old deploy, no corrupt JSON, and the locked inbound is always first.
 # ⚡ Fast transports are added ONLY when this image's Xray AND Marzban both support them,
 #    so a newer feature can never stop the core (all WS configs keep working no matter what).
-import hashlib, json, os, re, shutil, subprocess, time
+import hashlib, json, os, re, shutil, subprocess, sys, time
 DST = "/var/lib/marzban/runtime.json"
 base = json.load(open("/opt/runtime.json"))
 locked = json.load(open("/opt/anchor.json"))
@@ -66,6 +66,13 @@ import sys  # noqa: E402
 for _p in ("/opt", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+try:
+    from wave.crypto import write_private
+except Exception:                    # the helper is optional at runtime; a plain write still works
+    def write_private(path, data, mode=0o600):
+        open(path, "w").write(data if isinstance(data, str) else data.decode())
+        os.chmod(path, mode)
+        return path
 try:
     from wave.personas import PERSONAS, traffic_of
 except Exception:
@@ -167,10 +174,7 @@ def reality_keys():
             if kf.endswith("aizen_reality.json"):
                 try:
                     nk = "/var/lib/marzban/wave_reality.json"
-                    tmpk = nk + ".tmp"
-                    json.dump(k, open(tmpk, "w"))
-                    os.chmod(tmpk, 0o600)
-                    os.replace(tmpk, nk)
+                    write_private(nk, json.dumps(k), 0o600)
                 except Exception:
                     pass
             return k
@@ -181,7 +185,7 @@ def reality_keys():
         raise RuntimeError("xray x25519 gave no key")
     k = {"private": m.group(1), "sid": os.urandom(4).hex()}
     kf = "/var/lib/marzban/wave_reality.json"
-    tmpk = kf + ".tmp"; json.dump(k, open(tmpk, "w")); os.chmod(tmpk, 0o600); os.replace(tmpk, kf)   # same key forever = configs never break
+    write_private(kf, json.dumps(k), 0o600)   # 0600 from the first byte: same key forever = configs never break
     return k
 VPS = os.environ.get("WAVE_MODE") == "vps"
 try:

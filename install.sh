@@ -83,7 +83,7 @@ migrate_volume() {
     $SUDO docker volume ls --format '{{.Name}}' | grep -qx "$old" || continue
     say "migrating volume $old -> $new (one time)"
     $SUDO docker volume create "$new" >/dev/null || { say "WARNING: could not create $new"; return 0; }
-    if ! $SUDO docker run --rm -v "$old:/old" -v "$new:/new" busybox cp -a /old/. /new/ 2>/dev/null; then
+    if ! $SUDO docker run --rm -v "$old:/old" -v "$new:/new" "${WAVE_HELPER_IMAGE:-busybox:1.36.1}" cp -a /old/. /new/ 2>/dev/null; then
       say "WARNING: volume copy failed; your old data stays in $old"
     fi
     return 0
@@ -205,7 +205,7 @@ PY
     # the verified set is copied in through a scratch directory, then swapped into
     # place file by file: the live database is never half-written by a tar stream
     $SUDO docker run --rm -v unboundwave_unboundwave-data:/data \
-        -v "$sh/set:/staged:ro" "alpine:3.20" sh -c '
+        -v "$sh/set:/staged:ro" "${WAVE_HELPER_IMAGE_ALPINE:-alpine:3.20}" sh -c '
           set -e
           for f in db.sqlite3 wave_identity.json wave_identity.json.bak wave_resellers.json \
                    wave_reality.json wave_admin.txt manifest.json; do
@@ -251,8 +251,19 @@ if [ -z "$DOMAIN" ]; then
       HEROKU_APP_NAME) _dv="${_dv}.herokuapp.com" ;;
       RAILWAY_PUBLIC_DOMAIN|RENDER_EXTERNAL_HOSTNAME|APP_DOMAIN|PANEL_DOMAIN) ;;
     esac
+    # only a plain DNS name is accepted: a stale or wrong platform variable must
+    # never end up in a certificate request or in every share link
+    case "$_dv" in
+      .*|*..*|*[!A-Za-z0-9.-]*) say "ignoring $_pv='$_dv' (not a plain host name)"; continue ;;
+    esac
     case "$_dv" in *.*) DOMAIN="$_dv"; say "domain: $_dv (from $_pv)"; break ;; esac
   done
+fi
+if [ -n "$DOMAIN" ]; then
+  case "$DOMAIN" in
+    .*|*..*|*[!A-Za-z0-9.-]*) die "--domain is not a plain host name: '$DOMAIN'" ;;
+  esac
+  [ "${#DOMAIN}" -le 253 ] || die "--domain is longer than a host name can be"
 fi
 if [ "$MODE" = "edge" ] && [ -z "$DOMAIN" ]; then
   die "edge mode needs a domain: pass --domain, or set PANEL_DOMAIN in the environment"
@@ -302,7 +313,12 @@ TMP="$(mktemp)"
   echo "WAVE_INNER_PORT=$INNER"
   # the container reports the server's own timezone and locale, so a log line
   # or a Date header never stands out from the machine around it
-  echo "WAVE_TZ=${WAVE_TZ:-$(cat /etc/timezone 2>/dev/null || echo UTC)}"
+  # precedence: an explicit WAVE_TZ > the host's own zone > UTC.
+  # /etc/timezone is Debian-only; the symlink target of /etc/localtime covers the rest
+  _tz="${WAVE_TZ:-}"
+  if [ -z "$_tz" ] && [ -f /etc/timezone ]; then _tz="$(tr -d '[:space:]' < /etc/timezone)"; fi
+  if [ -z "$_tz" ] && [ -L /etc/localtime ]; then _tz="$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')"; fi
+  echo "WAVE_TZ=${_tz:-UTC}"
   [ -n "$DOMAIN" ] && echo "PANEL_DOMAIN=$DOMAIN"
   [ -n "$BRAND" ] && echo "WAVE_BRAND=$BRAND"
   [ -n "$CHANNEL" ] && echo "WAVE_CHANNEL=$CHANNEL"

@@ -55,17 +55,32 @@ RUN ( CADDY_VERSION="2.11.9"; ARCH="$(dpkg --print-architecture)"; \
       case "$ARCH" in \
         amd64) CARCH="amd64"; WANT="5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb";; \
         arm64) CARCH="arm64"; WANT="5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165";; \
-        armhf) CARCH="armv7"; WANT="";; \
+        armhf) CARCH="armv7"; WANT="";;   # no published sum: the guard below refuses it unless WAVE_CADDY_UNVERIFIED=1 \
         *) CARCH=""; WANT="";; \
       esac; \
       URL="https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${CARCH}.tar.gz"; \
+      if [ "${WAVE_VPS_CADDY:-1}" = "0" ]; then \
+        # edge-only image, asked for explicitly: no Caddy, and that is the expected state
+        echo "caddy skipped on purpose (WAVE_VPS_CADDY=0, edge mode only)"; exit 0; \
+      fi; \
       if [ -n "$CARCH" ]; then \
+        # A pinned checksum is not optional. A mismatch used to exit 0 and ship an
+        # image with no Caddy at all: VPS mode would then quietly fall back to a
+        # self-signed transport the operator never asked for. Here a mismatch (or a
+        # platform with no pinned sum, unless WAVE_CADDY_UNVERIFIED=1 says
+        # "accept the download unverified" explicitly) fails the build. \
         curl -fsSL --retry 3 --retry-delay 2 -o /tmp/caddy.tar.gz "$URL"; \
-        if [ -n "$WANT" ]; then echo "${WANT}  /tmp/caddy.tar.gz" | sha256sum -c - || { echo "caddy checksum MISMATCH -> skipped"; rm -f /tmp/caddy.tar.gz; exit 0; }; fi; \
+        if [ -n "$WANT" ]; then \
+          echo "${WANT}  /tmp/caddy.tar.gz" | sha256sum -c - || { echo "caddy checksum MISMATCH -> refusing to build"; rm -f /tmp/caddy.tar.gz; exit 1; }; \
+        elif [ "${WAVE_CADDY_UNVERIFIED:-0}" != "1" ]; then \
+          echo "no pinned caddy checksum for ${CARCH}: set WAVE_CADDY_UNVERIFIED=1 to accept an unverified binary, or build with WAVE_VPS_CADDY=0"; rm -f /tmp/caddy.tar.gz; exit 1; \
+        else \
+          echo "caddy downloaded UNVERIFIED for ${CARCH} (WAVE_CADDY_UNVERIFIED=1)"; \
+        fi; \
         tar -xzf /tmp/caddy.tar.gz -C /usr/local/bin caddy; \
       fi \
       && rm -f /tmp/caddy.tar.gz && chmod +x /usr/local/bin/caddy && caddy version ) \
-    || ( rm -f /usr/local/bin/caddy /tmp/caddy.tar.gz; echo "caddy download skipped: VPS mode will only offer the built-in transport" )
+    || ( rm -f /usr/local/bin/caddy /tmp/caddy.tar.gz; echo "FATAL: caddy download/verify failed: VPS mode would ship without TLS. Build with WAVE_VPS_CADDY=0 only if you really want edge-only."; exit 1 )
 
 # nginx site includes
 COPY nginx/upgrade.inc nginx/transport.inc nginx/api-forward.inc /etc/nginx/
@@ -105,11 +120,11 @@ ENV PORT=8080 \
     UVICORN_PORT=8000 \
     XRAY_JSON=/var/lib/marzban/runtime.json \
     SQLALCHEMY_DATABASE_URL=sqlite:////var/lib/marzban/db.sqlite3 \
-    JWT_ACCESS_TOKEN_EXPIRE_MINUTES=10080 \
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440 \
     CUSTOM_TEMPLATES_DIRECTORY=/opt/unboundwave/templates/ \
     SUBSCRIPTION_PAGE_TEMPLATE=subscription/index.html
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 CMD /healthcheck.sh
+HEALTHCHECK --interval=30s --timeout=12s --start-period=120s --retries=3 CMD /healthcheck.sh
 ENTRYPOINT ["/start.sh"]
 CMD []
 

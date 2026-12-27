@@ -26,7 +26,7 @@ services:
       PANEL_DOMAIN: ${PANEL_DOMAIN:-}
       # a container that reports the host's timezone and locale: a web server
       # that answers in the wrong locale is a small but real tell
-      TZ: ${WAVE_TZ:-UTC}
+      TZ: ${WAVE_TZ:-${TZ:-UTC}}
       LANG: ${WAVE_LANG:-C.UTF-8}
     ports:
       # vps: the public port maps to itself; edge: the public port maps to nginx's 8080.
@@ -37,6 +37,15 @@ services:
       # so the UDP port is only published when it is actually wanted.
     volumes:
       - unboundwave-data:/var/lib/marzban
+    # The image itself is immutable at run time: a compromised process cannot drop
+    # a file into /opt or /etc and have it survive a restart. Everything the stack
+    # really writes lives in the volume or in one of the tmpfs mounts below.
+    read_only: true
+    tmpfs:
+      - /run:size=16m,mode=0755
+      - /tmp:size=64m,mode=1777
+      - /var/log:size=16m,mode=0755
+      - /var/cache/nginx:size=32m,mode=0755
     # a bounded container: one website + one panel does not need unlimited threads,
     # processes or memory, and a runaway piece cannot starve the host
     pids_limit: 512
@@ -45,6 +54,12 @@ services:
     cpus: ${WAVE_CPUS:-2.0}
     # only the capabilities the stack really uses: bind low ports, set rlimits,
     # change file ownership inside the volume. Everything else is dropped.
+    # The stack (nginx master, Xray, Caddy, the panel, the account service)
+    # needs a few privileged operations: bind 443 inside a VPS container, drop to
+    # www-data/data users, and own the files inside the volume. DAC_OVERRIDE and
+    # FOWNER were root-equivalent on the whole filesystem, so they are gone: the
+    # entrypoint sets ownership once on the volume it can already write, and every
+    # process that runs as a different user does so through SETUID/SETGID.
     cap_drop:
       - ALL
     cap_add:
@@ -52,8 +67,6 @@ services:
       - SETUID
       - SETGID
       - CHOWN
-      - DAC_OVERRIDE
-      - FOWNER
     security_opt:
       - no-new-privileges:true
     ulimits:

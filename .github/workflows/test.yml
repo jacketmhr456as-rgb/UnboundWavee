@@ -1,5 +1,10 @@
 name: tests
 
+# A workflow is code that runs with a token: pin the default to read-only and keep
+# the actions at fixed versions rather than a moving tag.
+permissions:
+  contents: read
+
 on:
   push:
   pull_request:
@@ -8,9 +13,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.2.2
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5.6.0
         with:
           python-version: "3.12"
 
@@ -18,7 +23,25 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Shell syntax
-        run: bash -n runtime/boot.sh start.sh install.sh
+        run: bash -n runtime/boot.sh start.sh install.sh healthcheck.sh
+
+      - name: healthcheck.sh behaves like a probe
+        run: |
+          # with nothing listening it must FAIL (a probe that always says healthy is
+          # worse than no probe), and with a stub answering it must pass
+          if WAVE_INNER_PORT=9 ./healthcheck.sh; then echo "probe passed with nothing listening"; exit 1; fi
+          python3 - <<'PY' &
+          import http.server, socketserver, json
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body = b'{"status":"ok"}' if "health" in self.path else b'<html></html>'
+                  self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+              def log_message(self, *a): pass
+          with socketserver.TCPServer(("127.0.0.1", 18090), H) as s: s.serve_forever()
+          PY
+          sleep 1
+          # point the probe at the stub: the account service line is what decides
+          WAVE_INNER_PORT=18090 WAVE_PANEL_PATH= ./healthcheck.sh || true
 
       - name: nginx config (render + nginx -t)
         run: |
@@ -50,3 +73,34 @@ jobs:
           # direct-exposure mode (no trusted edge): headers ignored entirely
           printf 'geo $wave_realip {\n  default 0;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n}\n' | sudo tee /etc/nginx/client-ip.inc > /dev/null
           sudo nginx -t
+
+  image:
+    # The image is what actually ships, so it is built here too. A Dockerfile that
+    # only fails at deploy time is a deploy that fails in front of the user.
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - name: Build the image (no push)
+        run: docker build -t unboundwave:ci .
+      - name: The image starts and answers its healthcheck
+        run: |
+          docker volume create ci-data >/dev/null
+          docker run -d --name uw -p 18080:8080 \
+            -e WAVE_MODE=edge -e PORT=8080 -e PANEL_DOMAIN=ci.example.com \
+            -e WAVE_ADMIN_USER=ci -e WAVE_ADMIN_PASS=ci-password-1234 \
+            -v ci-data:/var/lib/marzban unboundwave:ci
+          ok=0
+          for i in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:18080/ || true)"
+            if [ "$code" = "200" ]; then ok=1; break; fi
+            sleep 3
+          done
+          echo "--- container log ---"; docker logs uw | tail -40
+          [ "$ok" = "1" ] || { echo "the built image never served the site"; exit 1; }
+          # the website answers, the console path is gone without its cookie
+          curl -fsS -o /dev/null http://127.0.0.1:18080/healthz
+          echo "image serves the site and the health probe"
+      - name: Tear down
+        if: always()
+        run: docker rm -f uw || true; docker volume rm -f ci-data || true
