@@ -569,6 +569,21 @@ def size_txt(b):
     return gb(b) + " GB"
 
 
+def _uname(path):
+    """The username segment of a /api/user/... path, decoded exactly as the panel
+    decodes it. The gate used to compare the RAW segment with the database: a
+    reseller could request a percent-encoded name that matched no row (so the
+    ownership check returned None = allowed) while the panel decoded it and
+    edited somebody else's account."""
+    seg = path.rstrip("/").rsplit("/", 1)[-1]
+    if seg in ("reset", "revoke_sub", "active-next"):
+        seg = path.rstrip("/").rsplit("/", 2)[-2]
+    try:
+        return urllib.parse.unquote(seg, errors="ignore")
+    except Exception:
+        return seg
+
+
 def reseller_of(auth):
     """(admin_name, meta) when the caller is a limited (non-sudo) admin, else None.
 
@@ -614,8 +629,10 @@ LOGIN_MAX, LOGIN_WINDOW = 10, 300
 # forged header only helps where no edge rebuilt it, but a botnet needs no forgery),
 # so the whole service also stops taking login attempts once this many failures
 # landed in the window. Legitimate visitors wait a moment; a spray gets nowhere.
-GLOBAL_LOGIN_MAX, GLOBAL_LOGIN_WINDOW = 200, 300
-_gfail, _gfl = [], threading.Lock()
+GLOBAL_LOGIN_MAX, GLOBAL_LOGIN_WINDOW = 400, 300
+# distinct source addresses (not attempts): one actor can never fill the window and
+# lock every other visitor out. A distributed spray still does.
+_gfail, _gfl = {}, threading.Lock()
 SERVICE_KEY = "service:all"
 
 
@@ -633,10 +650,11 @@ def login_wait(keys):
     global _gfail
     with _gfl:
         t = time.time()
-        _gfail = [x for x in _gfail if t - x < GLOBAL_LOGIN_WINDOW]
+        _gfail = {k: v for k, v in _gfail.items() if t - v < GLOBAL_LOGIN_WINDOW}
         gwait = 0
         if len(_gfail) >= GLOBAL_LOGIN_MAX:
-            gwait = _gfail[-GLOBAL_LOGIN_MAX] + GLOBAL_LOGIN_WINDOW - t
+            recent = sorted(_gfail.values())
+            gwait = recent[-GLOBAL_LOGIN_MAX] + GLOBAL_LOGIN_WINDOW - t
     with _lfl:
         t = time.time()
         wait = gwait
@@ -645,7 +663,10 @@ def login_wait(keys):
             if len(f) >= LOGIN_MAX:
                 wait = max(wait, f[-LOGIN_MAX] + LOGIN_WINDOW - t)
         if len(_lf) > 5000:
-            _lf.clear()
+            # drop only entries that are NOT locked right now (a spray of random
+            # names must never release a real, active lock)
+            for k in [x for x, v in _lf.items() if not v or t - v[-1] >= LOGIN_WINDOW]:
+                _lf.pop(k, None)
     return int(wait + 0.999)
 
 
@@ -662,11 +683,16 @@ def login_ok(keys):
                 _lf.pop(k, None)          # a correct password clears that account's counter
 
 
-def login_failed(keys):
+def login_failed(keys, ip=None):
+    global _gfail
     with _gfl:
-        _gfail.append(time.time())
-        if len(_gfail) > 20000:            # never grows without limit
-            del _gfail[:-5000]
+        now = time.time()
+        # keyed by address: repeated attempts from one place count once, so a
+        # single attacker cannot exhaust the service-wide budget
+        _gfail[ip or "?"] = now
+        if len(_gfail) > 50000:            # never grows without limit
+            cutoff = now - GLOBAL_LOGIN_WINDOW
+            _gfail = {k: v for k, v in _gfail.items() if v > cutoff}
     with _lfl:
         for k in keys:
             _lf.setdefault(k, []).append(time.time())
@@ -732,12 +758,15 @@ def gate_check(method, path, auth, body, want_ws=False):
             if isinstance(data.get("next_plan"), dict) and data["next_plan"]:
                 return 403, MSG["next_plan"]
     # every other write outside the modelled user routes is refused: a panel version
-    # with new endpoints can never grant capacity without passing this gate
+    # with new endpoints can never grant capacity without passing this gate.
+    # DELETE of one own user IS modelled (its used traffic stays charged via
+    # burn_before); bulk and /expired deletes stay refused above.
     if method != "GET" and not (path == "/api/user" and method == "POST") and not (
-            re.match(r"^/api/user/[^/]+$", path) and method == "PUT") and not (
+            re.match(r"^/api/user/[^/]+$", path) and method in ("PUT", "DELETE")) and not (
             re.match(r"^/api/user/[^/]+/(reset|revoke_sub|active-next)$", path) and method == "POST"):
         return 403, MSG["gated"]
-    if not (path == "/api/user" and method == "POST") and not (re.match(r"^/api/user/[^/]+$", path) and method == "PUT"):
+    if not (path == "/api/user" and method == "POST") and not (
+            re.match(r"^/api/user/[^/]+$", path) and method in ("PUT", "DELETE")):
         return None
     try:
         data = json.loads(body.decode("utf-8") or "{}")
@@ -755,8 +784,8 @@ def gate_check(method, path, auth, body, want_ws=False):
             return None
         u = usage_of(db, a)
         cur = None
-        if method == "PUT":
-            cur = db.query(User).filter(User.username == path.rsplit("/", 1)[1], User.admin_id == a.id).first()
+        if method in ("PUT", "DELETE"):
+            cur = db.query(User).filter(User.username == _uname(path), User.admin_id == a.id).first()
             if cur is None:
                 return None                           # not its user: the panel itself refuses
     if method == "POST" and m["max_users"] and u["users"] >= m["max_users"]:
@@ -789,7 +818,7 @@ def burn_before(method, path, auth):
     r = reseller_of(auth)
     if not r or not r[1]["quota"]:
         return None
-    uname = path.split("/")[3]
+    uname = _uname(path)
     GetDB, Admin, User = _db()
     with GetDB() as db:
         a = db.query(Admin).filter(Admin.username == r[0]).first()

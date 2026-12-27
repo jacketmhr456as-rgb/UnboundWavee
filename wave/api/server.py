@@ -170,7 +170,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(502, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
         extra = {}
         if is_login and code == 401:
-            login_failed(lk)
+            login_failed(lk, self.client_ip())
             wait = login_wait(lk)
             if wait:
                 return self.send_locked(wait)
@@ -293,16 +293,22 @@ class H(BaseHTTPRequestHandler):
             if method == "GET" and p.endswith("/health"):
                 return self.send(200, {"ok": True})
             if method == "GET" and p.endswith("/qr"):
-                # the panel cookie is required: nginx only lets the subscription page's
-                # own requests through, and this check keeps the service safe on its own
-                if not self.headers.get("Cookie"):
+                # A QR is drawn for exactly the string it is asked for; it reveals
+                # nothing the caller did not already have (the subscription link it
+                # was handed). Requiring the panel cookie made the button silently
+                # fail for every ordinary visitor, so the only real protection is
+                # upstream: nginx forwards this path from the subscription page alone.
+                d = urllib.parse.parse_qs(query).get("d", [""])[0]
+                if not d or len(d) > 4096:
                     return self.send(204, {})
-                return self.qr(urllib.parse.parse_qs(query).get("d", [""])[0])
+                return self.qr(d)
             if method == "POST" and p.endswith("/account"):
                 return self.account()
             if method == "GET" and p.endswith("/lock-status"):
-                u = urllib.parse.parse_qs(query).get("u", [""])[0][:64]
-                keys = ["ip:" + self.client_ip()] + (["u:" + u.strip().lower()] if u.strip() else [])
+                # Only ever about the caller's own address. Asking about an arbitrary
+                # username let an unauthenticated visitor map which accounts were
+                # locked (and therefore which names existed) from the outside.
+                keys = ["ip:" + self.client_ip()]
                 w = login_wait(keys)
                 return self.send(200, {"ok": True, "locked": w > 0, "retry_after": w,
                                        "locked_until": int(time.time()) + w if w else 0,

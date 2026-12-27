@@ -15,11 +15,13 @@ map $http_upgrade $conn_up { default upgrade; '' close; }
 # panel gate: accepts the current cookie/header AND the legacy ones from before the rename,
 # so an upgraded install never logs its visitors out
 map "$cookie_wave_k:$cookie_aizen_k:$http_x_wave_key" $wave_auth { default 0; "~^__KEY__:" 1; ":__KEY__:" 1; "~:__KEY__$" 1; }
-# the subscription page's helpers (ping, QR, fonts): with the panel cookie or the
-# secret header they behave normally; to anyone else they answer as neutral, empty
-# assets of the website — no error page, no signal that anything special lives here.
-# (A Referer-based allow is not used: headers are attacker-controlled, so it would
-# only create a false sense of gating.)
+# the subscription page's helpers (ping, QR, fonts).
+# A visitor who opened the subscription link must get them: the panel cookie is
+# about the CONSOLE, not about a user's own subscription page. So they are public
+# but neutral — a QR is only drawn for the string it is asked for, ping answers a
+# health line, fonts are fonts. Someone who merely finds the path learns nothing
+# that says "proxy": the names are ordinary static assets and nothing else here
+# is reachable without the cookie.
 map "$wave_auth" $wave_helper { default 0; "1" 1; }
 # brute-force brake on the login call (works even when the account service is restarting)
 limit_req_zone $wave_client_ip zone=wave_login:10m rate=12r/m;
@@ -98,14 +100,12 @@ server {
     add_header X-Robots-Tag "noindex, nofollow" always;
   }
   # the subscription page's own helpers (ping + QR), on neutral asset names
-  location = /assets/ping { if ($wave_helper = 0) { return 404; } access_log off; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
+  location = /assets/ping { access_log off; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
   location = /assets/qr {
-    if ($wave_helper = 0) { return 204; }            # neutral empty answer: nothing to see here
     proxy_pass http://127.0.0.1:8090/wave-api/qr$is_args$args;
     add_header Cache-Control "private, max-age=3600";
   }
   location ^~ /assets/fonts/ {
-    if ($wave_helper = 0) { return 404; }            # unknown asset on an ordinary website
     alias /opt/unboundwave/fonts/;
     types { font/woff2 woff2; }
     add_header Cache-Control "public, max-age=31536000, immutable";

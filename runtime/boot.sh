@@ -67,6 +67,20 @@ export WAVE_WS_BASE="$WAVE_P_CORE"          # kept for older helper code
 # the brand of this install matches the website persona it shows (wave/personas.py)
 export WAVE_BRAND="${WAVE_BRAND:-${WAVE_SITE_NAME:-Unbound Wave}}"
 export WAVE_BRAND_FA="${WAVE_BRAND_FA:-}"
+# The brand reaches the <title> of the panel, the subscription page and every
+# config name. Strip anything that could break out of an HTML attribute or a JSON
+# string before it is used (the renderer escapes again; this is the first line).
+WAVE_BRAND="$(printf '%s' "$WAVE_BRAND" | tr -cd 'A-Za-z0-9 ._-\x600-\x6ff' | cut -c1-32)"
+[ -n "$WAVE_BRAND" ] || WAVE_BRAND="Unbound Wave"
+export WAVE_BRAND
+WAVE_BRAND_FA="$(printf '%s' "$WAVE_BRAND_FA" | tr -d '<>"\x27\\\x600-\x6ff' | cut -c1-32)"
+export WAVE_BRAND_FA
+# the container's clock and locale come from the environment; a value that is not a
+# known zone would make every timestamp nonsense, so only a sane pattern is passed on
+case "${TZ:-}" in
+  ''|*[!A-Za-z0-9/_+-]*) : ;;
+  *) export TZ ;;
+esac
 # what apps see when they fetch the subscription: title, support link, auto-update every 6h
 export SUB_PROFILE_TITLE="$WAVE_BRAND"
 
@@ -110,6 +124,19 @@ fi
 
 PUBLIC_DOMAIN="${PANEL_DOMAIN:-${RAILWAY_PUBLIC_DOMAIN:-}}"
 PUBLIC_DOMAIN="$(printf '%s' "$PUBLIC_DOMAIN" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##' | tr 'A-Z' 'a-z')"
+# A host name is nearly always typed by a person (or copied from a platform panel),
+# but it lands, unquoted, inside a Caddy site block, an nginx server_name and every
+# share link. One stray space or brace and the generated config is broken or worse,
+# so anything that is not a plain DNS name is refused instead of used.
+case "$PUBLIC_DOMAIN" in
+  '') ;;
+  *)
+    if printf '%s' "$PUBLIC_DOMAIN" | grep -Eqv '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$' \
+       || [ "${#PUBLIC_DOMAIN}" -gt 253 ]; then
+      echo "[start] WARNING: PANEL_DOMAIN '$PUBLIC_DOMAIN' is not a valid host name -> ignored"
+      PUBLIC_DOMAIN=""
+    fi ;;
+esac
 export PANEL_DOMAIN="$PUBLIC_DOMAIN"
 PUBLIC_ORIGIN="https://$PUBLIC_DOMAIN"
 [ "$WAVE_MODE" = "vps" ] && [ "$WAVE_PUBLIC_PORT" != "443" ] && PUBLIC_ORIGIN="https://$PUBLIC_DOMAIN:$WAVE_PUBLIC_PORT"
@@ -352,9 +379,9 @@ server {
   error_page 500 502 503 504 /__wave_50x.html;
   location = /__wave_50x.html { internal; root /opt/unboundwave/site; }
   location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_hide_header Server; proxy_intercept_errors on; add_header Cache-Control "no-store" always; add_header Referrer-Policy same-origin always;  }
-  location = /assets/ping { if (\$wave_helper = 0) { return 404; } proxy_pass http://127.0.0.1:8090/wave-api/health; }
-  location = /assets/qr   { if (\$wave_helper = 0) { return 204; } proxy_pass http://127.0.0.1:8090/wave-api/qr\$is_args\$args; }
-  location ^~ /assets/fonts/ { if (\$wave_helper = 0) { return 404; } alias /opt/unboundwave/fonts/; }
+  location = /assets/ping { proxy_pass http://127.0.0.1:8090/wave-api/health; }
+  location = /assets/qr   { proxy_pass http://127.0.0.1:8090/wave-api/qr\$is_args\$args; }
+  location ^~ /assets/fonts/ { alias /opt/unboundwave/fonts/; }
   location / { root /opt/unboundwave/site; try_files \$uri \$uri/index.html =404; }
 }
 NGX

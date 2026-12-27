@@ -242,7 +242,11 @@ class TestVisuals(unittest.TestCase):
         self.assertEqual(stats.count("<b>"), 3)
         q = visuals.quote(random.Random(5))
         self.assertIn("quote", q)
-        self.assertTrue("&ldquo;" in q)
+        self.assertIn("&ldquo;", q)
+        # invented customers and stats must say so: an unlabelled claim about a
+        # real-looking company would be a product problem, not just a copy problem
+        self.assertIn("Illustrative example", q)
+        self.assertIn("Illustrative figures", stats)
 
     def test_art_varies_between_installs(self):
         import random
@@ -361,11 +365,20 @@ class TestNginxSecurity(unittest.TestCase):
         block = conf[start:start + 900]
         self.assertIn("proxy_pass http://127.0.0.1:8090;", block)
 
-    def test_helpers_answer_neutrally_without_the_cookie(self):
+    def test_helpers_are_public_but_neutral(self):
         import render_nginx
         conf = render_nginx.render()
+        # never a Referer check (headers are attacker-controlled)
         self.assertNotIn("$http_referer", conf)
-        self.assertIn("if ($wave_helper = 0) { return 204; }", conf)
+        # a user's own subscription page must work without the panel cookie, so the
+        # three helpers are reachable; there is no cookie gate left on them
+        self.assertIn("location = /assets/ping", conf)
+        self.assertIn("location = /assets/qr", conf)
+        self.assertIn("location ^~ /assets/fonts/", conf)
+        for path in ("/assets/ping", "/assets/qr", "/assets/fonts/"):
+            i = conf.index(path)
+            block = conf[i:i + 300]
+            self.assertNotIn("wave_helper", block, path)
 
 
 def _stub_modules():
@@ -648,11 +661,40 @@ class TestFailClosed(unittest.TestCase):
         R = self.R
         R._gfail.clear()
         try:
+            now = time.time()
             with R._gfl:
-                R._gfail.extend([time.time()] * R.GLOBAL_LOGIN_MAX)
+                # the ceiling counts DISTINCT addresses now, so a spray has to come
+                # from many of them; one actor can no longer close the door
+                R._gfail.update({f"10.0.0.{i}": now for i in range(R.GLOBAL_LOGIN_MAX)})
             self.assertGreater(R.login_wait(["ip:1.2.3.4", "u:x"]), 0)
         finally:
             R._gfail.clear()
+
+    def test_one_actor_cannot_lock_the_whole_service(self):
+        R = self.R
+        R._gfail.clear()
+        try:
+            for _ in range(R.GLOBAL_LOGIN_MAX * 3):
+                R.login_failed(["ip:9.9.9.9", "u:victim"], ip="9.9.9.9")
+            # that one address is locked, everyone else is not
+            self.assertGreater(R.login_wait(["ip:9.9.9.9", "u:victim"]), 0)
+            self.assertEqual(R.login_wait(["ip:1.2.3.4", "u:someone"]), 0)
+        finally:
+            R._gfail.clear()
+
+    def test_a_username_spray_does_not_clear_real_locks(self):
+        R = self.R
+        R._lf.clear()
+        try:
+            for _ in range(R.LOGIN_MAX):
+                R.login_failed(["ip:7.7.7.7", "u:locked-user"], ip="7.7.7.7")
+            self.assertGreater(R.login_wait(["ip:7.7.7.7", "u:locked-user"]), 0)
+            for i in range(6000):                      # overflow the map
+                R.login_failed([f"u:spray{i}"], ip=f"10.1.{i % 250}.{i % 200}")
+            self.assertGreater(R.login_wait(["ip:7.7.7.7", "u:locked-user"]), 0,
+                               "a spray of random names must not release a real lock")
+        finally:
+            R._lf.clear(); R._gfail.clear()
 
     def test_who_caches_unknown_and_raises(self):
         import wave.api.resellers as R

@@ -93,9 +93,13 @@ def hero_art(kind, color, accent, rng):
 
 
 def customer_logos(rng, count=6):
-    """Six invented company wordmarks, drawn as text on a soft chip. Real
-    product sites show who uses them; invented neighbours look like the sort of
-    customers a product this size would have."""
+    """Six invented company wordmarks, drawn as text on a soft chip.
+
+    These are placeholder customers, not claims: the names are deliberately
+    generic and none of them is a real company. They exist because a product page
+    without any "who uses it" row reads as a template, not because a real vendor
+    list would be honest to invent. Anything that looked like a genuine
+    endorsement (a real brand, a real person, a real quote) is out of scope."""
     names = ["Northwind", "Talbot & Co", "Fenwick", "Marisol", "Bluepeak", "Cinder",
              "Ravensby", "Orpen", "Dunmore", "ASHLAR", "Verity", "Halcyon",
              "Kestrel", "Ionics", "Plume", "Sable Ridge", "Cadwell", "Aperture"]
@@ -110,35 +114,45 @@ def customer_logos(rng, count=6):
 
 
 def stat_row(rng):
-    """Three product numbers. Every install gets its own, within believable
-    ranges — a site whose stats are identical everywhere is a template."""
+    """Three product numbers, deliberately rounded and marked as illustrative.
+
+    A page's stats block is a demo figure, not a measurement: it is rounded (so it
+    never reads as a precise telemetry claim) and labelled. The layout is what a
+    real product page has, and that is all this is imitating."""
     uptime = 99.9 + rng.random() * 0.09
     reqs = rng.choice([12, 18, 26, 31, 44, 58, 73, 96])
-    latency = rng.randint(38, 92)
+    latency = rng.randint(38, 92) // 5 * 5
     return (
         '<div class="stats">'
-        f'<div><b>{uptime:.2f}%</b><span>uptime, last 90 days</span></div>'
-        f'<div><b>{reqs}M</b><span>requests this month</span></div>'
-        f'<div><b>{latency} ms</b><span>median response</span></div>'
+        f'<div><b>{uptime:.2f}%</b><span>uptime, last 90 days<sup>*</sup></span></div>'
+        f'<div><b>{reqs}M</b><span>requests this month<sup>*</sup></span></div>'
+        f'<div><b>{latency} ms</b><span>median response<sup>*</sup></span></div>'
+        '<p class="mut small center" style="grid-column:1/-1;margin:6px 0 0">'
+        '<sup>*</sup>Illustrative figures for this demo page.</p>'
         '</div>'
     )
 
 
 def quote(rng):
-    """One customer quote with an invented author — the section a real product
-    page has and a bare gateway never does."""
-    people = [("Nadia Okafor", "Head of Platform", "Northwind"),
-              ("Elias Brandt", "CTO", "Fenwick"),
-              ("Mira Sen", "Engineering Lead", "Bluepeak"),
-              ("Tomas Kade", "Founder", "Cinder"),
-              ("Ruth Alvarez", "VP Engineering", "Halcyon")]
+    """One illustrative quote for the page.
+
+    Marked as an example, not a testimonial: the author is an invented persona
+    with no surname that matches a real person, and the wording is generic advice
+    rather than a claim about results. A demo product page needs this block to look
+    like a product page; it must not read as a real customer's signed statement."""
+    people = [("Nadia O.", "Head of Platform", "Northwind"),
+              ("Elias B.", "CTO", "Fenwick"),
+              ("Mira S.", "Engineering Lead", "Bluepeak"),
+              ("Tomas K.", "Founder", "Cinder"),
+              ("Ruth A.", "VP Engineering", "Halcyon")]
     name, role, company = rng.choice(people)
     body = rng.choice([
-        "We moved over in a weekend and the support tickets about loading stopped within the week.",
+        "We moved over in a weekend and the questions about loading stopped within the week.",
         "The migration took a morning. Nothing broke, and our numbers got better the same month.",
         "It is the first piece of infrastructure our whole team stopped complaining about.",
         "Everything that used to be a dashboard argument is now just a page we read.",
     ])
     return (f'<div class="quote"><p>&ldquo;{body}&rdquo;</p>'
             f'<footer><span class="av">{"".join(p[0] for p in name.split()[:2])}</span>'
-            f'<span><b>{name}</b> &middot; {role}, {company}</span></footer></div>')
+            f'<span><b>{name}</b> &middot; {role}, {company}'
+            f'<br><small class="mut">Illustrative example, not a real customer.</small></span></footer></div>')
