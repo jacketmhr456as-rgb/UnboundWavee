@@ -309,3 +309,7 @@ while True:
     except Exception as e:
         print("[guard] waiting for panel:", e, flush=True)
     time.sleep(20)
+
+
+if __name__ == "__main__":
+    guard()

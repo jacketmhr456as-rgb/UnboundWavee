@@ -49,16 +49,20 @@ RUN sed -i 's/json\.dumps(extra)/json.dumps(extra, separators=(",", ":"))/g' /co
 # one-port VPS mode: nginx stream (SNI routing) is loaded from the main config; empty in edge mode
 RUN echo 'include /etc/nginx/edge-stream.conf;' >> /etc/nginx/nginx.conf && touch /etc/nginx/edge-stream.conf /etc/nginx/client-ip.inc /etc/nginx/forward.inc /etc/nginx/legacy-routes.inc /etc/nginx/listen-extra.inc
 # Caddy: automatic HTTPS for VPS mode (real certificate on port 443, self-signed on any other port).
-# Version-pinned download from the GitHub release; the binary must run or the stage fails loudly.
+# Version-pinned download from the GitHub release, verified against a pinned SHA-256
+# before it is used; the binary must run or the stage fails loudly.
 RUN ( CADDY_VERSION="2.11.9"; ARCH="$(dpkg --print-architecture)"; \
-      case "$ARCH" in amd64|arm64) CARCH="$ARCH";; armhf) CARCH="armv7";; *) CARCH="";; esac; \
+      case "$ARCH" in \
+        amd64) CARCH="amd64"; WANT="5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb";; \
+        arm64) CARCH="arm64"; WANT="5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165";; \
+        armhf) CARCH="armv7"; WANT="";; \
+        *) CARCH=""; WANT="";; \
+      esac; \
+      URL="https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${CARCH}.tar.gz"; \
       if [ -n "$CARCH" ]; then \
-        curl -fsSL --retry 3 --retry-delay 2 -o /tmp/caddy.tar.gz \
-          "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${CARCH}.tar.gz" \
-        && tar -xzf /tmp/caddy.tar.gz -C /usr/local/bin caddy; \
-      else \
-        curl -fsSL --retry 3 --retry-delay 2 -o /usr/local/bin/caddy \
-          "https://caddyserver.com/api/download?os=linux&arch=$ARCH"; \
+        curl -fsSL --retry 3 --retry-delay 2 -o /tmp/caddy.tar.gz "$URL"; \
+        if [ -n "$WANT" ]; then echo "${WANT}  /tmp/caddy.tar.gz" | sha256sum -c - || { echo "caddy checksum MISMATCH -> skipped"; rm -f /tmp/caddy.tar.gz; exit 0; }; fi; \
+        tar -xzf /tmp/caddy.tar.gz -C /usr/local/bin caddy; \
       fi \
       && rm -f /tmp/caddy.tar.gz && chmod +x /usr/local/bin/caddy && caddy version ) \
     || ( rm -f /usr/local/bin/caddy /tmp/caddy.tar.gz; echo "caddy download skipped: VPS mode will only offer the built-in transport" )
@@ -80,12 +84,14 @@ RUN mkdir -p /opt/unboundwave/templates/subscription \
 # QR codes for the subscription page are made on our own server (no external site). Never fails the build.
 RUN pip install --no-cache-dir segno==1.6.6 || echo "segno install skipped, QR button will hide itself"
 
-# Persian font bundled inside the image (works even when Google Fonts is blocked). Never fails the build.
+# Persian font bundled inside the image (works even when Google Fonts is blocked).
+# Pinned release with a pinned SHA-256; a mismatch leaves the system font in place.
 RUN mkdir -p /opt/unboundwave/fonts /opt/unboundwave/site \
  && ( curl -fsSL -o /tmp/vz.zip https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip \
+      && echo "0a9afd41967e6f57096a56a181a23f81a2b999b62f1f2a4e4b26736580854fdb  /tmp/vz.zip" | sha256sum -c - \
       && mkdir -p /tmp/vz && cd /tmp/vz && python -c "import zipfile; zipfile.ZipFile('/tmp/vz.zip').extractall('.')" \
       && for w in Regular Medium Bold; do f=$(find /tmp/vz -name "Vazirmatn-$w.woff2" | head -1); [ -n "$f" ] && cp "$f" /opt/unboundwave/fonts/; done \
-      ; rm -rf /tmp/vz /tmp/vz.zip ) || echo "font download skipped, using system font"
+      ; rm -rf /tmp/vz /tmp/vz.zip ) || echo "font download skipped or checksum mismatch, using system font"
 COPY start.sh /start.sh
 
 # fix Windows line endings, just in case

@@ -10,14 +10,22 @@ map $http_upgrade $conn_up { default upgrade; '' close; }
 # panel gate: accepts the current cookie/header AND the legacy ones from before the rename,
 # so an upgraded install never logs its visitors out
 map "$cookie_wave_k:$cookie_aizen_k:$http_x_wave_key" $wave_auth { default 0; "~^__KEY__:" 1; ":__KEY__:" 1; "~:__KEY__$" 1; }
-# the subscription page's helpers (ping, QR, fonts) answer only to that page itself or to the panel; to anyone else they do not exist
-map "$wave_auth:$http_referer" $wave_helper { default 0; "~^1:" 1; "~^0:https?://[^/]+/__SUB__/" 1; }
+# the subscription page's helpers (ping, QR, fonts): with the panel cookie or the
+# secret header they behave normally; to anyone else they answer as neutral, empty
+# assets of the website — no error page, no signal that anything special lives here.
+# (A Referer-based allow is not used: headers are attacker-controlled, so it would
+# only create a false sense of gating.)
+map "$wave_auth" $wave_helper { default 0; "1" 1; }
 # brute-force brake on the login call (works even when the account service is restarting)
-limit_req_zone $binary_remote_addr zone=wave_login:10m rate=12r/m;
+limit_req_zone $wave_client_ip zone=wave_login:10m rate=12r/m;
 limit_req_status 429;
 # per-persona ceiling on simultaneous connections from one IP (generous but finite:
-# a website can have many connections, one visitor does not open 200 of them)
-limit_conn_zone $binary_remote_addr zone=wave_perip:10m;
+# a website can have many connections, one visitor does not open 200 of them).
+# $wave_client_ip = the real visitor address: it is rebuilt by /etc/nginx/client-ip.inc
+# (only when this container really sits behind a trusted edge), never taken from a
+# header a visitor could set. The include is http-level (geo/set_real_ip_from live there).
+limit_conn_zone $wave_client_ip zone=wave_perip:10m;
+include /etc/nginx/client-ip.inc;
 # relay: optional ceiling on simultaneous forwarded streams (idea from avaco-railway MAX_INFLIGHT); zone always declared
 limit_conn_zone $server_name zone=wave_relay_conn:1m;
 # ⚡ encrypted realtime transport: keep warm connections to the core instead of opening a new one each request
@@ -28,7 +36,7 @@ server {
   # network namespaces / nginx 1.22). http2 stays: XHTTP inbound needs it, WebSocket does not.
   listen 8080 http2 default_server;
   include /etc/nginx/listen-extra.inc;
-  include /etc/nginx/client-ip.inc;
+
   server_name _;
   server_tokens off;
   tcp_nodelay on;
@@ -73,8 +81,17 @@ server {
   }
   # the subscription page's own helpers (ping + QR), on neutral asset names
   location = /assets/ping { if ($wave_helper = 0) { return 404; } access_log off; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
-  location = /assets/qr   { if ($wave_helper = 0) { return 404; } proxy_pass http://127.0.0.1:8090/wave-api/qr$is_args$args; }
-  location ^~ /assets/fonts/ { if ($wave_helper = 0) { return 404; } alias /opt/unboundwave/fonts/; types { font/woff2 woff2; } add_header Cache-Control "public, max-age=31536000, immutable"; }
+  location = /assets/qr {
+    if ($wave_helper = 0) { return 204; }            # neutral empty answer: nothing to see here
+    proxy_pass http://127.0.0.1:8090/wave-api/qr$is_args$args;
+    add_header Cache-Control "private, max-age=3600";
+  }
+  location ^~ /assets/fonts/ {
+    if ($wave_helper = 0) { return 404; }            # unknown asset on an ordinary website
+    alias /opt/unboundwave/fonts/;
+    types { font/woff2 woff2; }
+    add_header Cache-Control "public, max-age=31536000, immutable";
+  }
 
   # ---------------------------------------------------------------- config paths
   # WebSocket / HTTPUpgrade: only a real upgrade request reaches Xray; a browser or a scanner gets the website's 404
@@ -193,9 +210,9 @@ server {
   location /wave-api/ {
     if ($wave_auth = 0) { return 404; }
     proxy_pass http://127.0.0.1:8090;
-    proxy_set_header X-Wave-Remote $remote_addr;
-    proxy_set_header X-Wave-Real $http_x_real_ip;
-    proxy_set_header X-Wave-XFF $http_x_forwarded_for;
+    proxy_set_header X-Wave-Remote $wave_client_ip;
+    proxy_set_header X-Wave-Real "";
+    proxy_set_header X-Wave-XFF "";
     client_max_body_size 8k;
     add_header Cache-Control "no-store" always;
   }
@@ -242,7 +259,12 @@ server {
 
   location /api/ {
     if ($wave_auth = 0) { return 404; }
-    proxy_pass http://127.0.0.1:8000;
+    # Everything that did not match a gated route above still passes the account
+    # service first: a reseller's writes are held to its limits there, and a panel
+    # version that grows new routes can never slip past the gate by accident.
+    # Sudo callers are recognised from their token (read-only look-up); anyone
+    # else is forwarded verbatim after the check. Websockets keep the panel path.
+    proxy_pass http://127.0.0.1:8090;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;      # dashboard live logs (websocket)
     proxy_set_header Connection $conn_up;
@@ -250,7 +272,9 @@ server {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Wave-Remote $wave_client_ip;
     proxy_hide_header Server;
+    error_page 502 504 = @panel_direct;
   }
   # Marzban's interactive docs / schema never exist from the outside
   location = /openapi.json { return 404; }

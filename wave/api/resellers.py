@@ -148,9 +148,19 @@ def rs_list(caller):
     out = []
     with rs_lock, GetDB() as db:
         d = rs_load()
+        dirty = False
         for a in db.query(Admin).filter(Admin.is_sudo == False).all():  # noqa: E712
             if a.username == SYSTEM:
                 continue
+            if a.username not in d:
+                # an admin created by a panel route the gate did not charge: adopt it so
+                # the limits apply from now on instead of leaving an invisible account
+                d[a.username] = {"enabled": True, "burned": 0,
+                                 "created": int(a.created_at.timestamp()) if getattr(a, "created_at", None) else int(time.time()),
+                                 "by": caller.get("username"), "killed": False, "adopted": True}
+                rs_log(d, a.username, caller.get("username") or "system", "adopt-unmetered")
+                dirty = True
+                print(f"[reseller] adopted unmetered admin '{a.username}'", flush=True)
             m = rs_meta(d, a.username)
             u = usage_of(db, a)
             out.append({"username": a.username, "title": str((d.get(a.username) or {}).get("title") or ""),
@@ -158,6 +168,8 @@ def rs_list(caller):
                         "expire": m["expire"], "note": m["note"], "domain": m["domain"], "users": u["users"],
                         "used": u["used"], "charge": u["charge"] + m["burned"],
                         "created": m["created"] or int(a.created_at.timestamp()) if getattr(a, "created_at", None) else m["created"]})
+        if dirty:
+            rs_save(d)
     out.sort(key=lambda x: x["username"].lower())
     from wave.api.account import panel_domains
     return 200, {"ok": True, "resellers": out, "now": int(time.time()), "domains": panel_domains()}
@@ -512,6 +524,7 @@ MSG = {"disabled": "پنل نمایندگی شما غیرفعال است. با �
        "unlimited": "در پنل نمایندگی، ساخت کاربر با حجم نامحدود مجاز نیست. حجم کاربر را مشخص کنید.",
        "quota": "حجم باقی‌مانده‌ی پنل نمایندگی شما کافی نیست. باقی‌مانده: {left}",
        "bulk": "در پنل نمایندگی، کاربران منقضی را یکی‌یکی حذف کنید.",
+       "gated": "این عملیات در پنل نمایندگی مجاز نیست. از مسیرهای عادی پنل استفاده کنید.",
        "next_plan": "در پنل نمایندگی با سقف حجم، «پلن بعدی» مجاز نیست. بعد از اتمام، کاربر را ویرایش یا شارژ کنید."}
 
 
@@ -592,8 +605,13 @@ def login_failed(keys):
                 notify(("🔐 10 رمز اشتباه پشت سر هم برای نام کاربری «%s». ورود 5 دقیقه بسته شد." if k.startswith("u:") else "🔐 10 تلاش ورود ناموفق از IP %s. ورود 5 دقیقه بسته شد.") % who_)
 
 
-def gate_check(method, path, auth, body):
-    """None = allowed; otherwise (status, detail) shown by the panel as its normal error toast"""
+def gate_check(method, path, auth, body, want_ws=False):
+    """None = allowed; otherwise (status, detail) shown by the panel as its normal error toast
+
+    want_ws: the caller asked for a websocket upgrade — GET dashboard streams are
+    forwarded untouched (the limits are about writes and logins)."""
+    if want_ws:
+        return None
     if path == "/api/admin/token" and method == "POST":
         try:
             name = urllib.parse.parse_qs(body.decode("utf-8", "ignore")).get("username", [""])[0]
@@ -609,12 +627,29 @@ def gate_check(method, path, auth, body):
     if not r:
         return None
     name, m = r
+    # a disabled or expired reseller cannot write anything, on any current or future route
     st = rs_state(m)
     if st != "active" and method != "GET":
         return 403, MSG[st]
-    # bulk "delete expired users" would drop users without charging their traffic -> one by one only
-    if method == "DELETE" and path == "/api/users/expired" and m["quota"]:
+    # Bulk and "next plan" shortcuts would hand out capacity without charging it;
+    # any user creation or edit that reaches here (not one of the explicitly gated
+    # routes above) is judged by the same limits instead of slipping through.
+    if method == "DELETE" and path in ("/api/users/expired", "/api/users"):
         return 403, MSG["bulk"]
+    if method in ("POST", "PUT") and re.match(r"^/api/(user|users)(/|$)", path):
+        try:
+            data = json.loads(body.decode("utf-8") or "{}")
+        except Exception:
+            data = {}
+        if isinstance(data, dict) and m["quota"]:
+            if isinstance(data.get("next_plan"), dict) and data["next_plan"]:
+                return 403, MSG["next_plan"]
+    # every other write outside the modelled user routes is refused: a panel version
+    # with new endpoints can never grant capacity without passing this gate
+    if method != "GET" and not (path == "/api/user" and method == "POST") and not (
+            re.match(r"^/api/user/[^/]+$", path) and method == "PUT") and not (
+            re.match(r"^/api/user/[^/]+/(reset|revoke_sub|active-next)$", path) and method == "POST"):
+        return 403, MSG["gated"]
     if not (path == "/api/user" and method == "POST") and not (re.match(r"^/api/user/[^/]+$", path) and method == "PUT"):
         return None
     try:

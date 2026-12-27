@@ -173,12 +173,16 @@ def memory():
     return used, limit
 
 def xray_pids():
+    """the core runs with a neutral process name (boot.sh copies it to
+    telemetry-worker), so match every name the binary can carry"""
+    names = {"xray", "telemetry-worker", os.path.basename(os.environ.get("XRAY_EXECUTABLE_PATH") or "")}
+    names.discard("")
     out = []
     for d in os.listdir("/proc"):
         if d.isdigit():
             try:
                 cmd = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")[0].decode(errors="ignore")
-                if os.path.basename(cmd) == "xray":
+                if os.path.basename(cmd) in names:
                     out.append(int(d))
             except Exception:
                 pass
@@ -286,3 +290,7 @@ while True:
         parts[n] = n not in down
     write_status(parts)
     time.sleep(15)
+
+
+if __name__ == "__main__":
+    watch()

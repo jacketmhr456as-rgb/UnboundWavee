@@ -185,7 +185,12 @@ say "waiting for the panel"
 c=""
 for i in $(seq 1 90); do
   c="$(cn)"
-  if $SUDO docker logs "${c:-unboundwave}" 2>&1 | grep -q 'panel:  https://'; then break; fi
+  # a fresh install writes the console address to a private file once the panel
+  # answers; with quiet logging the docker log never carries it, so check both,
+  # plus the deploy healthcheck (200 only when the real panel responds)
+  if $SUDO docker exec "${c:-unboundwave}" test -s /var/lib/marzban/wave_panel.txt 2>/dev/null \
+     || $SUDO docker logs "${c:-unboundwave}" 2>&1 | grep -q 'panel:  https://'; then break; fi
+  if [ "$i" = "15" ] && $SUDO docker exec "${c:-unboundwave}" curl -fsS -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; then break; fi
   sleep 4
 done
 sleep 5

@@ -82,13 +82,17 @@ def panel_login(username, password):
 
 
 def client_ip(headers, peer):
-    """real visitor ip. nginx overwrites every X-Wave-* header, so a browser can't fake them:
-       via a web edge -> X-Real-IP (set by the edge),
-       else the first X-Forwarded-For entry (the edge rebuilds that header, the visitor is leftmost)"""
-    remote = (headers.get("X-Wave-Remote") or peer or "").strip()
-    real = (headers.get("X-Wave-Real") or "").strip()
-    xff = [x.strip() for x in (headers.get("X-Wave-XFF") or "").split(",") if x.strip()]
-    return real or (xff[0] if xff else "") or remote or "?"
+    """The real visitor address.
+
+    nginx rebuilds it (see /etc/nginx/client-ip.inc): X-Wave-Remote carries the
+    address resolved from the trusted edge ranges, or the peer that really
+    connected when no edge is in front. Inbound X-Forwarded-For / X-Real-IP are
+    never read here — a visitor must not be able to fake an identity and dodge
+    the per-IP login lock. The old header names are honoured only when the
+    rebuilt value is absent (an install upgraded in the middle of a request).
+    """
+    remote = (headers.get("X-Wave-Remote") or headers.get("X-Aizen-Remote") or "").strip()
+    return remote or (peer or "?").strip() or "?"
 
 
 # --- brute-force protection for the account endpoint ---

@@ -250,5 +250,182 @@ class TestSiteTimestamps(unittest.TestCase):
             self.assertLess(ico, time.time())
 
 
+class TestNginxSecurity(unittest.TestCase):
+    def test_limits_use_the_rebuilt_client_ip(self):
+        import render_nginx
+        conf = render_nginx.render()
+        # limits and the downstream header use the rebuilt address, never a raw
+        # inbound header (a visitor could fake those)
+        self.assertIn("limit_conn_zone $wave_client_ip", conf)
+        self.assertIn("limit_req_zone $wave_client_ip", conf)
+        self.assertNotIn("binary_remote_addr", conf)
+        self.assertIn("proxy_set_header X-Wave-Remote $wave_client_ip;", conf)
+        self.assertIn('proxy_set_header X-Wave-Real "";', conf)
+        self.assertNotIn("$http_x_real_ip", conf)
+
+    def test_catch_all_api_goes_through_the_gate(self):
+        import render_nginx
+        conf = render_nginx.render()
+        start = conf.index("location /api/ {")
+        block = conf[start:start + 900]
+        self.assertIn("proxy_pass http://127.0.0.1:8090;", block)
+
+    def test_helpers_answer_neutrally_without_the_cookie(self):
+        import render_nginx
+        conf = render_nginx.render()
+        self.assertNotIn("$http_referer", conf)
+        self.assertIn("if ($wave_helper = 0) { return 204; }", conf)
+
+
+def _stub_modules():
+    """Minimal stand-ins for the container-only dependencies, so the pure logic of
+    the account service and the reseller gate can be imported and exercised."""
+    import types
+    saved = {n: sys.modules.get(n) for n in ("passlib", "passlib.context", "app", "app.db", "app.db.models")}
+    plc = types.ModuleType("passlib.context")
+
+    class CryptContext:
+        def __init__(self, **kw):
+            pass
+
+        def hash(self, p):
+            return "h:" + p
+
+        def verify(self, p, h):
+            return h == "h:" + p
+    plc.CryptContext = CryptContext
+    sys.modules["passlib"] = types.ModuleType("passlib")
+    sys.modules["passlib.context"] = plc
+    db = types.ModuleType("app.db")
+    models = types.ModuleType("app.db.models")
+
+    class GetDB:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class Admin:
+        pass
+
+    class User:
+        pass
+    db.GetDB = GetDB
+    db.models = models
+    models.Admin = Admin
+    models.User = User
+    sys.modules["app"] = types.ModuleType("app")
+    sys.modules["app.db"] = db
+    sys.modules["app.db.models"] = models
+    return saved
+
+
+def _restore(saved):
+    for name, mod in saved.items():
+        if mod is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = mod
+    sys.modules.pop("wave.api.account", None)
+    sys.modules.pop("wave.api.resellers", None)
+
+
+class TestClientIp(unittest.TestCase):
+    """The account service must not believe inbound IP headers."""
+
+    def setUp(self):
+        self.saved = _stub_modules()
+
+    def tearDown(self):
+        _restore(self.saved)
+
+    def test_forged_headers_are_ignored(self):
+        from wave.api.account import client_ip
+        forged = {"X-Forwarded-For": "6.6.6.6", "X-Real-IP": "7.7.7.7",
+                  "X-Wave-Real": "8.8.8.8", "X-Wave-XFF": "9.9.9.9"}
+        self.assertEqual(client_ip(forged, "203.0.113.9"), "203.0.113.9")
+
+    def test_rebuilt_header_wins(self):
+        from wave.api.account import client_ip
+        self.assertEqual(client_ip({"X-Wave-Remote": "198.51.100.7",
+                                    "X-Forwarded-For": "6.6.6.6"}, "127.0.0.1"), "198.51.100.7")
+
+    def test_legacy_header_still_accepted(self):
+        from wave.api.account import client_ip
+        self.assertEqual(client_ip({"X-Aizen-Remote": "198.51.100.8"}, "127.0.0.1"), "198.51.100.8")
+
+
+class TestResellerGate(unittest.TestCase):
+    """The limit gate — checks that need no database rows."""
+
+    def setUp(self):
+        self.saved = _stub_modules()
+        import wave.api.resellers as R
+        self.R = R
+        self._orig = R.reseller_of
+
+    def tearDown(self):
+        self.R.reseller_of = self._orig
+        _restore(self.saved)
+
+    def _meta(self, **over):
+        m = {"title": "", "max_users": 50, "quota": 1000 * 1000 * 1000, "expire": 0, "enabled": True,
+             "note": "", "burned": 0, "created": 0, "killed": False, "domain": ""}
+        m.update(over)
+        return m
+
+    def _res(self, **over):
+        m = self._meta(**over)
+        self.R.reseller_of = lambda auth: ("agency", m)
+        return self.R
+
+    def test_websocket_streams_pass_through(self):
+        R = self._res()
+        self.assertIsNone(R.gate_check("GET", "/api/stream", "Bearer t", b"", want_ws=True))
+
+    def test_disabled_reseller_cannot_write(self):
+        R = self._res(enabled=False)
+        self.assertEqual(R.gate_check("POST", "/api/user", "Bearer t", b"{}")[0], 403)
+
+    def test_expired_reseller_cannot_write(self):
+        R = self._res(expire=1)
+        self.assertEqual(R.gate_check("PUT", "/api/user/x", "Bearer t", b'{"data_limit": 1}')[0], 403)
+
+    def test_unmodelled_write_is_refused_not_slipped(self):
+        R = self._res()
+        code, msg = R.gate_check("POST", "/api/admin/set-owner", "Bearer t", b"{}")
+        self.assertEqual((code, msg), (403, R.MSG["gated"]))
+
+    def test_bulk_delete_refused(self):
+        R = self._res()
+        code, msg = R.gate_check("DELETE", "/api/users/expired", "Bearer t", b"")
+        self.assertEqual((code, msg), (403, R.MSG["bulk"]))
+
+
+class TestHardeningGuards(unittest.TestCase):
+    def test_watchdog_finds_the_neutral_core_name(self):
+        src = open(os.path.join(ROOT, "runtime", "watchdog.py"), encoding="utf-8").read()
+        self.assertIn('"telemetry-worker"', src)
+        self.assertIn('os.environ.get("XRAY_EXECUTABLE_PATH")', src)
+
+    def test_no_default_admin_password_fallback(self):
+        src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertNotIn('P0="${WAVE_ADMIN_PASS:-admin}"', src)
+        self.assertIn("head -c 24 /dev/urandom", src)
+
+    def test_edge_trust_switch_and_rebuilt_ip(self):
+        src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        for needle in ("WAVE_EDGE_TRUST", "real_ip_recursive on;", "map $wave_realip $wave_client_ip",
+                       "RAILWAY_ENVIRONMENT"):
+            self.assertIn(needle, src)
+
+    def test_dockerfile_pins_and_checksums(self):
+        src = open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8").read()
+        self.assertRegex(src, r"ARG BASE_IMAGE=gozargah/marzban:v[\d.]+@sha256:[a-f0-9]{64}")
+        self.assertIn("sha256sum -c -", src)
+        self.assertIn('CADDY_VERSION="2.11.9"', src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

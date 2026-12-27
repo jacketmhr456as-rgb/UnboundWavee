@@ -117,8 +117,9 @@ class H(BaseHTTPRequestHandler):
                 guard.release()
 
     def _gate(self, method, path, raw, auth, is_login, lk):
+        want_ws = "websocket" in (self.headers.get("Upgrade") or "").lower()
         try:
-            deny = gate_check(method, path, auth, raw)
+            deny = gate_check(method, path, auth, raw, want_ws=want_ws)
         except StoreBroken:
             deny = (503, "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید.") if not is_login else None
         except Exception as e:

@@ -334,7 +334,7 @@ server {
   location = /__wave_50x.html { internal; root /opt/unboundwave/site; }
   location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_hide_header Server; proxy_intercept_errors on; add_header Cache-Control "no-store" always; add_header Referrer-Policy same-origin always;  }
   location = /assets/ping { if (\$wave_helper = 0) { return 404; } proxy_pass http://127.0.0.1:8090/wave-api/health; }
-  location = /assets/qr   { if (\$wave_helper = 0) { return 404; } proxy_pass http://127.0.0.1:8090/wave-api/qr\$is_args\$args; }
+  location = /assets/qr   { if (\$wave_helper = 0) { return 204; } proxy_pass http://127.0.0.1:8090/wave-api/qr\$is_args\$args; }
   location ^~ /assets/fonts/ { if (\$wave_helper = 0) { return 404; } alias /opt/unboundwave/fonts/; }
   location / { root /opt/unboundwave/site; try_files \$uri \$uri/index.html =404; }
 }
@@ -362,7 +362,7 @@ ${RMAP}
 }
 NGX
   # behind Caddy: trust the address Caddy passes on (only from inside the container)
-  printf 'set_real_ip_from 127.0.0.1;\nreal_ip_header X-Forwarded-For;\nreal_ip_recursive on;\n' > /etc/nginx/client-ip.inc
+  printf 'set_real_ip_from 127.0.0.1;\nset_real_ip_from ::1;\nset_real_ip_from unix:;\nreal_ip_header X-Forwarded-For;\nreal_ip_recursive on;\ngeo $wave_realip {\n  default 1;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n  1      $realip_remote_addr;\n}\n' > /etc/nginx/client-ip.inc
   if [ "$WAVE_TLS_SELF" = "1" ]; then TLS_LINE="tls internal"; else TLS_LINE="tls {
       issuer acme {
         disable_http_challenge
@@ -421,7 +421,43 @@ ${PANEL_DOMAIN} {
 CAD
 else
   : > /etc/nginx/edge-stream.conf
-  : > /etc/nginx/client-ip.inc
+  # edge mode: the platform's load balancer sits in front of this container.
+  #  WAVE_EDGE_TRUST=1 (default when a platform variable is present): trust the edge
+  #    ranges only, rebuild the visitor address from X-Forwarded-For, and use it for
+  #    the per-IP limits — a single visitor can no longer trip the whole service.
+  #  WAVE_EDGE_TRUST=0: pure direct-exposure mode; every header is ignored and the
+  #    peer that really connected drives the limits.
+  # Header values from anywhere else are never trusted: real_ip_header is only honoured
+  # for set_real_ip_from peers, and the account service receives just the rebuilt value.
+  _EDGE_DEFAULT=0
+  [ -n "${RAILWAY_ENVIRONMENT:-}${RAILWAY_PROJECT_ID:-}${RAILWAY_PUBLIC_DOMAIN:-}${FLY_APP_NAME:-}${RENDER:-}${HEROKU_APP_NAME:-}" ] && _EDGE_DEFAULT=1
+  if [ "${WAVE_EDGE_TRUST:-$_EDGE_DEFAULT}" = "1" ]; then
+    _RANGES="127.0.0.1/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 ::1/128 fc00::/7 fe80::/10"
+    {
+      echo "geo \$wave_realip {"
+      echo "  default 0;"
+      for r in $_RANGES; do echo "  $r 1;"; done
+      echo "}"
+      echo "set_real_ip_from 127.0.0.1;"
+      echo "set_real_ip_from ::1;"
+      echo "set_real_ip_from unix:;"
+      for r in $_RANGES; do echo "set_real_ip_from $r;"; done
+      echo "real_ip_header X-Forwarded-For;"
+      echo "real_ip_recursive on;"
+      # the rebuilt visitor address when the peer is a trusted edge; otherwise the peer
+      echo 'map $wave_realip $wave_client_ip {'
+      echo '  default $remote_addr;'
+      echo '  1      $realip_remote_addr;'
+      echo "}"
+    } > /etc/nginx/client-ip.inc
+    echo "[start] edge mode: real visitor IP restored from the platform edge (per-IP limits are per visitor)"
+  else
+    # direct exposure: every inbound header is ignored. The variable still has to
+    # exist for the limits and the downstream header, and it is exactly the peer
+    # that connected — nothing a visitor can influence.
+    printf 'geo $wave_realip {\n  default 0;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n}\n' > /etc/nginx/client-ip.inc
+    echo "[start] edge mode without trust: per-IP limits follow the connecting peer"
+  fi
 fi
 if ! nginx -t; then
   # safety net: never a dead deploy because of the web config -> panel on its secret path only, everything else 404
