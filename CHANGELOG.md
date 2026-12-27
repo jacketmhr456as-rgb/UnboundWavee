@@ -6,6 +6,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- four more personas (music, fitness, travel, finance) — twelve products in the pool
+- `wave/visuals.py`: generated vector artwork per persona (hero panel, feature marks,
+  invented customer logos, stats band, customer quote) — no stock asset, no placeholder
+- `WAVE_TZ` — the container reports the host timezone, so log lines and headers do not
+  stand out from the machine around it
+- automatic domain discovery in `install.sh` for Railway, Render, Fly and Heroku
+
+### Changed
+- HTTP/2 origin shape on the nginx 1.22 the image ships (128 streams, 16k large-client
+  header buffers) plus real range, body and timeout limits
+- realtime API paths answer with a same-origin `fetch()` header set: `Vary`,
+  `Access-Control-Allow-*`, `Timing-Allow-Origin`, `X-Request-Id`
+- website assets send `Accept-Ranges` and `Vary` next to their cache policy
+- personas carry a request mix (small / medium / large share and a quiet window); the
+  XHTTP concurrency range and the account-service jitter both follow it, so a session
+  looks like page loads with pauses instead of a tunnel
+- every Nth account answer gets a browser-like pause
+- home page rebuilt: split hero with illustration, stats band, feature grid with art,
+  quote and customer row
+- compose passes `TZ`/`LANG`, labels the container `com.unboundwave.role=web`
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

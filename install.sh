@@ -142,6 +142,25 @@ esac
 
 # ---------------------------------------------------------------- install
 say "mode: $MODE | port: $PORT | domain: ${DOMAIN:-auto, an sslip.io name from this server IP}"
+# A platform that already terminates HTTPS hands us its own name. When the
+# operator did not pass --domain, take the one the platform advertises, so
+# edge mode never has to be told twice.
+if [ -z "$DOMAIN" ]; then
+  for _pv in PANEL_DOMAIN RAILWAY_PUBLIC_DOMAIN FLY_APP_NAME RENDER_EXTERNAL_HOSTNAME HEROKU_APP_NAME APP_DOMAIN
+  do
+    _dv="$(printenv "$_pv" 2>/dev/null || true)"
+    [ -n "$_dv" ] || continue
+    case "$_pv" in
+      FLY_APP_NAME)   _dv="${_dv}.fly.dev" ;;
+      HEROKU_APP_NAME) _dv="${_dv}.herokuapp.com" ;;
+      RAILWAY_PUBLIC_DOMAIN|RENDER_EXTERNAL_HOSTNAME|APP_DOMAIN|PANEL_DOMAIN) ;;
+    esac
+    case "$_dv" in *.*) DOMAIN="$_dv"; say "domain: $_dv (from $_pv)"; break ;; esac
+  done
+fi
+if [ "$MODE" = "edge" ] && [ -z "$DOMAIN" ]; then
+  die "edge mode needs a domain: pass --domain, or set PANEL_DOMAIN in the environment"
+fi
 if ! command -v docker >/dev/null 2>&1; then
   # Installing Docker means running a script as root. The official convenience script
   # is fetched first, its SHA-256 printed, and the operator may pin it with
@@ -185,6 +204,9 @@ TMP="$(mktemp)"
   echo "WAVE_MODE=$MODE"
   echo "WAVE_PUBLIC_PORT=$PORT"
   echo "WAVE_INNER_PORT=$INNER"
+  # the container reports the server's own timezone and locale, so a log line
+  # or a Date header never stands out from the machine around it
+  echo "WAVE_TZ=${WAVE_TZ:-$(cat /etc/timezone 2>/dev/null || echo UTC)}"
   [ -n "$DOMAIN" ] && echo "PANEL_DOMAIN=$DOMAIN"
   [ -n "$BRAND" ] && echo "WAVE_BRAND=$BRAND"
   [ -n "$CHANNEL" ] && echo "WAVE_CHANNEL=$CHANNEL"
@@ -194,7 +216,7 @@ TMP="$(mktemp)"
   [ -n "$ADMIN_PASS" ] && echo "WAVE_ADMIN_PASS=$ADMIN_PASS"
   [ -n "$HTTP3" ] && echo "WAVE_HTTP3=$HTTP3"
   # keep any extra settings the user added by hand (old and new names both)
-  [ -f "$DIR/.env" ] && grep -vE '^(WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|AIZEN_MODE|AIZEN_PUBLIC_PORT|AIZEN_INNER_PORT|AIZEN_BRAND|AIZEN_CHANNEL|AIZEN_REALITY_SNI|AIZEN_PANEL_PATH|AIZEN_ADMIN_USER|AIZEN_ADMIN_PASS' "$DIR/.env" || true
+  [ -f "$DIR/.env" ] && grep -vE '^(WAVE_TZ|WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|AIZEN_MODE|AIZEN_PUBLIC_PORT|AIZEN_INNER_PORT|AIZEN_BRAND|AIZEN_CHANNEL|AIZEN_REALITY_SNI|AIZEN_PANEL_PATH|AIZEN_ADMIN_USER|AIZEN_ADMIN_PASS' "$DIR/.env" || true
 } > "$TMP"
 $SUDO install -m 600 "$TMP" "$DIR/.env"; rm -f "$TMP"
 

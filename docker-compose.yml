@@ -24,6 +24,10 @@ services:
       WAVE_MODE: ${WAVE_MODE:-${AIZEN_MODE:-vps}}
       WAVE_PUBLIC_PORT: ${WAVE_PUBLIC_PORT:-${AIZEN_PUBLIC_PORT:-443}}
       PANEL_DOMAIN: ${PANEL_DOMAIN:-}
+      # a container that reports the host's timezone and locale: a web server
+      # that answers in the wrong locale is a small but real tell
+      TZ: ${WAVE_TZ:-UTC}
+      LANG: ${WAVE_LANG:-C.UTF-8}
     ports:
       # vps: the public port maps to itself; edge: the public port maps to nginx's 8080.
       # The inner port defaults to the public port so both documented one-liners work
@@ -62,5 +66,9 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+    # the log line the platform and `docker inspect` show. A web gateway, not a
+    # proxy: the image title alone normally says more than this, so keep it plain.
+    labels:
+      com.unboundwave.role: "web"
 volumes:
   unboundwave-data:

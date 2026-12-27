@@ -14,10 +14,11 @@ so no two deployments look alike.
 
 | Layer | Details |
 |---|---|
-| **Website** | static product site — home, pricing, docs, blog, changelog, status — served by nginx with SEO basics and security headers |
+| **Website** | static product site — home, pricing, docs, blog, changelog, status — with generated illustrations, a stats band, a customer quote and invented logos, served by nginx with SEO basics and security headers |
 | **Realtime API** | WebSocket and HTTP/2 (XHTTP) endpoints for live data |
 | **Admin console** | private, on a secret per-install path, cookie-gated, rate-limited, no default credentials |
-| **Persona engine** | `wave/personas.py` — one choice drives site content, transport shape, caching and headers |
+| **Persona engine** | `wave/personas.py` — twelve coherent products; one choice drives site content, artwork, transport shape, caching and headers |
+| **Visual engine** | `wave/visuals.py` — vector artwork drawn from the persona, so every install carries its own illustrations, never a placeholder |
 | **Self-healing** | watchdog restarts frozen parts, daily SQLite backups, platform healthchecks |
 
 ## Deploy
@@ -50,6 +51,10 @@ Installs Docker if needed, opens the firewall, gets a certificate for your domai
 `--port`, `--domain`, `--mode edge`, `--brand`, `--panel-path`, `--admin-user`,
 `--admin-pass`, `--http3`, `--branch v1.0.0` (pin to a release tag).
 
+On a hosted platform the domain is picked up automatically (`RAILWAY_PUBLIC_DOMAIN`,
+`RENDER_EXTERNAL_HOSTNAME`, `FLY_APP_NAME`, `HEROKU_APP_NAME`, `APP_DOMAIN`), so
+`--domain` is only needed when the platform does not advertise one.
+
 ### Plain Docker Compose
 
 ```bash
@@ -78,6 +83,9 @@ both are set.
 | `WAVE_HTTP3` | `0` | `1`: advertise HTTP/3 (QUIC) in VPS mode |
 | `WAVE_QUIET` | `1` | `0`: full logs go to the platform instead of the volume |
 | `WAVE_CHANNEL` | — | Support link shown on the subscription page |
+| `WAVE_TZ` | host | Timezone the container reports (compose passes it from `.env`) |
+| `WAVE_MEM_LIMIT` / `WAVE_CPUS` | `1g` / `2.0` | Container ceiling set in compose |
+| `WAVE_PERSONA` | random | Pin a persona by id or name (`cdn`, `music`, …) — useful for previews |
 
 ## How it fits together
 
@@ -94,10 +102,11 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 
 - **Single replica.** The data store is SQLite on a volume; run one container.
 - **Persona-driven.** Every install is one coherent web product: site content,
-  transport shape, caching and headers all come from a single choice.
+  artwork, transport shape, caching and headers all come from a single choice.
 - **Ordinary-web behaviour.** Warm connections, realistic body sizes, stable ETags
   and sensible cache policies — the site and its traffic answer like a normal
-  production website on every axis.
+  production website on every axis. Sessions carry a page-load rhythm (a burst of
+  requests, then quiet) rather than a flat stream, and a real HTTP/2 origin shape.
 - **The bundle is obfuscation, not a secret store.** `bundle.dat` keeps runtime
   plaintext out of the image layers; everything committed to this repo is public.
   An HMAC-SHA256 tag (ENC2 format) refuses a corrupted or edited bundle, and only

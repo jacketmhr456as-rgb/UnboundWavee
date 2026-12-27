@@ -17,7 +17,9 @@ everything is derived from it:
 | Consumer | What it takes from the persona |
 |---|---|
 | `wave/site.py` | website content, favicon / OG card, asset cache policy |
+| `wave/visuals.py` | the illustrations: hero composition, feature marks, customer logos, stats, quote |
 | `runtime/runtime_build.py` | XHTTP multiplexing (`xmux`), padding, WS heartbeat, TCP keepalive |
+| `wave/api/server.py` | the pause rhythm between answers (the burst window) |
 | `runtime/nginx.tpl` (via `boot.sh`) | server keepalive timeout, per-IP connection ceiling |
 | `runtime/route_sync.py` | config remark prefix (the brand) |
 
@@ -62,7 +64,32 @@ never share the same fingerprint (different persona, different random paths).
 
 ### Timing
 - a small random jitter (30-120 ms) on the account service's JSON responses — real apps do not answer at machine-precise intervals
+- a log-normal tail, so a latency histogram shows the occasional slow answer a real
+  service has instead of a flat floor
+- every sixth answer carries a longer pause: a live product page answers in a burst and
+  then goes quiet while the reader looks at it. An even answer rate is the one pattern a
+  real site never produces.
 - per-boot jitter: a small random pause before the stack starts, so the startup moment is not perfectly deterministic
+
+### Session shape
+- each persona carries a request mix: what share of a session is small (headers, icons),
+  medium (pages, API calls) and large (documents, media chunks), plus the idle window a
+  browser leaves between page loads
+- the XHTTP concurrency range follows that mix, so a heavy product (video, CDN, music)
+  opens more streams at once and a light one (messaging, fitness) opens fewer
+- TCP keepalive idle/interval are derived from the same bias, so heavy products keep
+  sockets warmer and chat-like ones drop them sooner — two unrelated installs never show
+  the same connection lifecycle
+
+### HTTP/2 origin shape
+- 128 concurrent streams and a 16k large-client header buffer: the budget a real web
+  origin gives a browser, not nginx's small default
+- real range support (`Accept-Ranges: bytes` on static assets), a 50 MB body ceiling and
+  sensible client/keepalive timeouts — a proxy endpoint that refuses ranges or a payload
+  limit is the first thing an edge probe notices
+- a stock MIME table and charset mapping, so no extension answers with a missing type
+- realtime API responses carry the header set a same-origin `fetch()` sees: `Vary`,
+  `Access-Control-Allow-Origin`/`-Methods`, `Timing-Allow-Origin`, `X-Request-Id`
 
 ### Privacy
 - `bundle.dat` is an **ENC2** body: SHA-256 stream cipher (16-byte nonce) around gzip(JSON),

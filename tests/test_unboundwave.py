@@ -134,8 +134,8 @@ class TestIdentity(unittest.TestCase):
             exports = dict(re.findall(r"export (WAVE_\w+)='?([^'\s]+)'?", p.stdout))
             self.assertRegex(exports["WAVE_PANEL"], r"^/[A-Za-z0-9/_-]{3,120}$")
             self.assertRegex(exports["WAVE_KEY"], r"^[a-f0-9]{32,64}$")
-            self.assertIn(exports["WAVE_SITE_NAME"],
-                          ["Lumora", "Signalbox", "Solstice", "Orchard", "Northbeam", "Harbor", "Tidepool", "Parcelwave"])
+            from wave.personas import PERSONAS
+            self.assertIn(exports["WAVE_SITE_NAME"], [p["name"] for p in PERSONAS])
             self.assertTrue(os.path.exists(os.path.join(d, "wave_identity.json")))
             self.assertTrue(os.path.exists(os.path.join(d, "wave_identity.json.bak")))
             self.assertTrue(os.path.exists(os.path.join(r, "identity.json")))
