@@ -293,9 +293,22 @@ rep["__BROTLI__"] = _brotli
 # domain (an edge that did not tell us one) the block stays empty and the first
 # server keeps serving, exactly as a server with no configured vhost does.
 _dom = (os.environ.get("PANEL_DOMAIN") or "").strip().lower()
+# The redirect must never get in the way of the things that legitimately arrive
+# with another Host:
+#   * the platform health probe (Railway asks 127.0.0.1:PORT with no or an IP Host)
+#   * a direct IP visit, which a real origin answers rather than redirecting
+#   * the config paths themselves, whose clients (Xray WebSocket / XHTTP) send
+#     whatever Host the app chose; a 301 there would break every existing config
 if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", _dom):
     rep["__HOST_REDIRECT__"] = (
-        "if ($host != \"" + _dom + "\") {\n"
+        "set $wave_bad_host 0;\n"
+        "  if ($host != \"" + _dom + "\") { set $wave_bad_host 1; }\n"
+        "  if ($host ~* \"^[0-9.]+$\") { set $wave_bad_host 0; }\n"
+        "  if ($host = \"\") { set $wave_bad_host 0; }\n"
+        "  set $wave_keep 0;\n"
+        "  if ($request_uri ~* \"^(/healthz|/assets/|/api/|/wave-api/|/statics/)\") { set $wave_keep 1; }\n"
+        "  if ($wave_keep = 1) { set $wave_bad_host 0; }\n"
+        "  if ($wave_bad_host = 1) {\n"
         "    return 301 $scheme://" + _dom + "$request_uri;\n"
         "  }")
 else:
@@ -436,7 +449,7 @@ ${RMAP}
 }
 NGX
   # behind Caddy: trust the address Caddy passes on (only from inside the container)
-  printf 'set_real_ip_from 127.0.0.1;\nset_real_ip_from ::1;\nset_real_ip_from unix:;\nreal_ip_header X-Forwarded-For;\nreal_ip_recursive on;\ngeo $wave_realip {\n  default 1;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n  1      $realip_remote_addr;\n}\n' > /etc/nginx/client-ip.inc
+  printf 'set_real_ip_from 127.0.0.1;\nset_real_ip_from ::1;\nset_real_ip_from unix:;\nreal_ip_header X-Forwarded-For;\nreal_ip_recursive on;\ngeo $wave_realip {\n  default 1;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n  1      $remote_addr;\n}\n' > /etc/nginx/client-ip.inc
   if [ "$WAVE_TLS_SELF" = "1" ]; then TLS_LINE="tls internal"; else TLS_LINE="tls {
       issuer acme {
         disable_http_challenge
@@ -521,7 +534,7 @@ else
       # the rebuilt visitor address when the peer is a trusted edge; otherwise the peer
       echo 'map $wave_realip $wave_client_ip {'
       echo '  default $remote_addr;'
-      echo '  1      $realip_remote_addr;'
+      echo '  1      $remote_addr;'
       echo "}"
     } > /etc/nginx/client-ip.inc
     echo "[start] edge mode: real visitor IP restored from the platform edge (per-IP limits are per visitor)"

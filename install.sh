@@ -119,14 +119,16 @@ case "$CMD" in
   uninstall)
     # the directory comes from the environment (WAVE_DIR), so it is checked before
     # anything is deleted: an empty, "/" or "~" value would remove the wrong tree
+    # Guard rails that still allow a real install: refine WAVE_DIR must be absolute,
+    # must not contain "..", must be deeper than a top-level directory, and must
+    # actually contain this project. Any prefix under which a person legitimately
+    # installed (or cloned the repo into) is accepted, not only /opt.
     case "$DIR" in
-      ""|"/"|"."|"~"|"~/"|"/*"|*..*)
-        die "refusing to remove a suspicious directory: '$DIR' (WAVE_DIR must be an absolute path under /opt or /srv)" ;;
+      ""|"/"|"."|"~"|"~/") die "refusing to remove a suspicious directory: '$DIR'" ;;
     esac
-    [ "${#DIR}" -ge 8 ] || die "refusing to remove a very short path: '$DIR'"
-    case "$DIR" in /opt/*|/srv/*|/usr/local/*) ;; *)
-        die "refusing to remove '$DIR': only /opt, /srv or /usr/local installs are supported" ;;
-    esac
+    case "$DIR" in /*) ;; *) die "WAVE_DIR must be an absolute path: '$DIR'" ;; esac
+    case "$DIR" in *..*) die "refusing to remove a path containing '..': '$DIR'" ;; esac
+    case "$(printf '%s' "$DIR" | tr -cd '/' )" in "//") die "refusing to remove a top-level directory: '$DIR'" ;; esac
     [ -d "$DIR" ] && [ -f "$DIR/docker-compose.yml" ] \
       || die "refusing to remove '$DIR': it does not look like an UnboundWavee install (no docker-compose.yml)"
     read -r -p "Remove UnboundWavee and ALL its data (users, configs)? type YES: " a
@@ -166,12 +168,26 @@ case "$CMD" in
     fi
     bad="$(grep -Ev '(^\./$|^\./[A-Za-z0-9._/-]+$)' "$sh/list.txt" | head -3)"
     [ -z "$bad" ] || die "archive contains unsupported entries: $bad"
-    # extract into a scratch directory first; never straight onto the volume
-    $SUDO tar -xzf "$src" -C "$sh/set" --no-same-owner --no-same-permissions 2>/dev/null \
-      || die "archive could not be extracted"
-    # reject anything that is not a plain file or directory now that it is on disk
-    if find "$sh/set" \( -type l -o -type b -o -type c -o -type p -o -type s \) | head -1 | grep -q .; then
-      die "archive contains links or device files — refusing"
+
+    # Reject links and devices from the ARCHIVE LIST, before a single byte is
+    # written. The previous order extracted first and checked after, so a symlink
+    # in the archive could already have redirected a later member outside the
+    # scratch directory (`tar -x` refuses to follow a symlink on the same path it
+    # just created, but the check-then-extract race is exactly what a crafted set
+    # is built to win). `tar -tvzf` prints one line per member, with the type in
+    # the first character: 'l' link, 'h'/'b'/'c'/'p'/'s' device or fifo.
+    $SUDO tar -tvzf "$src" > "$sh/verbose.txt" 2>/dev/null \
+      || die "archive could not be listed"
+    if awk '{ t = substr($1, 1, 1); if (t == "l" || t == "h" || t == "b" || t == "c" || t == "p" || t == "s") { print; found = 1 } } END { exit found ? 0 : 1 }' "$sh/verbose.txt" > "$sh/links.txt"; then
+      die "archive contains links or device files — refusing: $(head -2 "$sh/links.txt" | tr '\n' ' ')"
+    fi
+    # extract into a scratch directory; --no-same-owner/--no-same-permissions keep the
+    # container's own uid/gid mapping, and --no-overwrite-dir makes a repeated run safe
+    $SUDO tar -xzf "$src" -C "$sh/set" --no-same-owner --no-same-permissions --no-overwrite-dir 2>/dev/null \
+      || { rm -rf "$sh/set"; mkdir -p "$sh/set"; die "archive could not be extracted"; }
+    # defence in depth: even if tar's listing lied, nothing in the tree may be a link
+    if find "$sh/set" -type l | head -1 | grep -q .; then
+      die "archive produced a symbolic link — refusing"
     fi
     [ -f "$sh/set/manifest.json" ] || die "archive has no manifest.json — refusing (not a verified backup set)"
     python3 - "$sh/set" <<'PY' || die "backup set failed verification (manifest mismatch) — nothing was changed"
@@ -284,8 +300,17 @@ if ! command -v docker >/dev/null 2>&1; then
       echo "${WAVE_DOCKER_SHA256}  $_dk" | sha256sum -c - >/dev/null 2>&1 \
         || die "Docker install script does not match WAVE_DOCKER_SHA256 -> refusing to run it"
       say "docker script matches WAVE_DOCKER_SHA256"
+    elif [ "${WAVE_DOCKER_TRUST:-}" = "1" ]; then
+      # explicit trust-on-first-use: the operator read the hash and chose this
+      say "running the Docker script unverified (WAVE_DOCKER_TRUST=1), sha256=$_sum"
     else
-      say "tip: pass WAVE_DOCKER_SHA256=$_sum on the next run to pin it"
+      # Running a remote script as root is the single most dangerous step of an
+      # install. Pinning the hash is now required: pass the one printed below (from
+      # the official get.docker.com page you inspected) or set WAVE_DOCKER_TRUST=1.
+      die "refusing to run an unpinned remote script as root.
+  The script's sha256 is $_sum
+  Re-run with:  WAVE_DOCKER_SHA256=$_sum bash install.sh ...
+  or, if you inspected it yourself:  WAVE_DOCKER_TRUST=1 bash install.sh ..."
     fi
   fi
   $SUDO sh "$_dk" || die "Docker install failed; install Docker yourself and re-run"

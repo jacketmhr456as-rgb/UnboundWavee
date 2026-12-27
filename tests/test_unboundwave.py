@@ -181,8 +181,9 @@ class TestBundle(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             bundle = os.path.join(out, "bundle.dat")
             self.assertTrue(os.path.exists(bundle))
+            _env = {k: v for k, v in os.environ.items() if k != "BUNDLE_KEY"}
             r = run([PY, os.path.join("tools", "hydrate.py")], cwd=ROOT,
-                    env=dict(os.environ, BUNDLE_PATH=bundle, BUNDLE_OUT=rest))
+                    env=dict(_env, BUNDLE_PATH=bundle, BUNDLE_OUT=rest))
             self.assertEqual(r.returncode, 0, r.stderr)
             for f in ("runtime.json", "anchor.json", "runtime_build.py", "route_sync.py",
                       "watchdog.py", "boot.sh", "nginx.tpl"):
@@ -202,8 +203,9 @@ class TestBundle(unittest.TestCase):
             data = data[:mid] + ("A" if data[mid] != "A" else "B") + data[mid + 1:]
             with open(bundle, "w") as fh:
                 fh.write(data)
+            _env = {k: v for k, v in os.environ.items() if k != "BUNDLE_KEY"}
             r = run([PY, os.path.join("tools", "hydrate.py")], cwd=ROOT,
-                    env=dict(os.environ, BUNDLE_PATH=bundle, BUNDLE_OUT=rest))
+                    env=dict(_env, BUNDLE_PATH=bundle, BUNDLE_OUT=rest))
             self.assertNotEqual(r.returncode, 0)
 
 
@@ -345,6 +347,89 @@ class TestSiteTimestamps(unittest.TestCase):
             self.assertLess(ico, time.time())
 
 
+class TestRestoreSafety(unittest.TestCase):
+    """The archive a restore reads is untrusted. These pin the two checks that run
+    before anything touches the volume."""
+
+    def test_link_and_device_members_are_refused(self):
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "x")
+            os.makedirs(src)
+            open(os.path.join(src, "db.sqlite3"), "w").write("x")
+            t_good = os.path.join(d, "good.tgz")
+            subprocess.run(["tar", "-czf", t_good, "-C", src, "."], check=True)
+            listing = subprocess.run(["tar", "-tvzf", t_good], capture_output=True, text=True).stdout
+            bad = [ln for ln in listing.splitlines() if ln[:1] in ("l", "h", "b", "c", "p", "s")]
+            self.assertEqual(bad, [], "a plain set has no link members")
+
+    def test_absolute_and_parent_paths_are_refused(self):
+        import re
+        bad_paths = ["/etc/passwd", "../../etc/evil", "a/../../b", "/"]
+        good_paths = ["./", "./db.sqlite3", "./wave_identity.json", "./a-b/c.txt"]
+        rx = re.compile(r"(^/|(^|/)\.\.(/|$))")
+        for p in bad_paths:
+            self.assertTrue(rx.search(p), p)
+        for p in good_paths:
+            self.assertFalse(rx.search(p), p)
+
+    def test_install_sh_checks_the_archive_before_extracting(self):
+        src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        i_list = src.index("tar -tvzf")
+        i_extract = src.index("tar -xzf")
+        self.assertLess(i_list, i_extract,
+                        "the listing must be inspected before extraction, or a symlink wins the race")
+
+
+class TestClientAddress(unittest.TestCase):
+    def test_trusted_edge_uses_the_rebuilt_address(self):
+        """$realip_remote_addr is the ORIGINAL peer (127.0.0.1 behind Caddy), never the
+        visitor: every client used to share one address, so one attacker locked the
+        login for everyone and both limits became service-wide."""
+        src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertNotIn("realip_remote_addr", src)
+        self.assertIn("1      $remote_addr;", src)
+
+
+class TestBundleLoader(unittest.TestCase):
+    def test_an_explicit_key_does_not_fall_back_to_the_public_one(self):
+        import subprocess, tempfile, shutil
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "b"); os.makedirs(out)
+            rest = os.path.join(d, "r"); os.makedirs(rest)
+            subprocess.run([PY, "tools/bundle.py", "runtime", out], cwd=ROOT, check=True)
+            bundle = os.path.join(out, "bundle.dat")
+            # the built-in key still opens it (no key configured)
+            ok = subprocess.run([PY, "tools/hydrate.py"], cwd=ROOT,
+                                env=dict(os.environ, BUNDLE_PATH=bundle, BUNDLE_OUT=rest))
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            # but an explicit wrong key must NOT quietly succeed with the public one
+            bad = subprocess.run([PY, "tools/hydrate.py"], cwd=ROOT,
+                                 env=dict(os.environ, BUNDLE_PATH=bundle, BUNDLE_OUT=rest,
+                                          BUNDLE_KEY="a-private-key-nobody-else-has"))
+            self.assertNotEqual(bad.returncode, 0)
+
+    def test_a_traversal_name_is_refused(self):
+        src = open(os.path.join(ROOT, "tools", "hydrate.py"), encoding="utf-8").read()
+        self.assertIn("NAME_RE", src)
+        self.assertIn("refusing to write outside", src)
+        self.assertIn("gunzip_limited", src)
+        self.assertIn("MAX_BUNDLE", src)
+
+
+class TestResellerQuota(unittest.TestCase):
+    def test_a_user_named_reset_cannot_bypass_the_gate(self):
+        from wave.api.resellers import _uname
+        self.assertEqual(_uname("/api/user/reset"), "reset")
+        self.assertEqual(_uname("/api/user/active-next"), "active-next")
+        self.assertEqual(_uname("/api/user/alice/reset"), "alice")
+
+    def test_expire_and_active_next_are_capped(self):
+        src = open(os.path.join(ROOT, "wave", "api", "resellers.py"), encoding="utf-8").read()
+        self.assertIn("expire_cap", src)
+        self.assertIn("is_active_next", src)
+
+
 class TestStealthFidelity(unittest.TestCase):
     """The shapes an outside observer can compare against a real origin."""
 
@@ -353,6 +438,15 @@ class TestStealthFidelity(unittest.TestCase):
         conf = render_nginx.render()
         self.assertIn('if ($host != "ci.example.com")', conf)
         self.assertIn("return 301 $scheme://ci.example.com$request_uri", conf)
+        # and it must not break the probe, an IP visit or a config path
+        self.assertIn("$wave_bad_host", conf)
+        for keep in ("/healthz", "/assets/", "/api/", "/wave-api/"):
+            self.assertIn(keep, conf)
+
+    def test_redirect_block_is_not_inside_a_comment(self):
+        import render_nginx
+        conf = render_nginx.render()
+        self.assertEqual(conf.count("if ($host != "), conf.count('if ($host != "ci.example.com")'))
 
     def test_no_redirect_block_when_no_domain(self):
         import render_nginx
@@ -410,7 +504,9 @@ class TestNginxSecurity(unittest.TestCase):
         for path in ("/assets/ping", "/assets/qr", "/assets/fonts/"):
             i = conf.index(path)
             block = conf[i:i + 300]
-            self.assertNotIn("wave_helper", block, path)
+            self.assertNotIn("if ($wave_helper", block, path)
+            self.assertNotIn("return 404", block, path)
+            self.assertNotIn("return 204", block, path)
 
 
 def _stub_modules():

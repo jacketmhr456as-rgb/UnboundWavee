@@ -25,6 +25,9 @@ map "$cookie_wave_k:$cookie_aizen_k:$http_x_wave_key" $wave_auth { default 0; "~
 map "$wave_auth" $wave_helper { default 0; "1" 1; }
 # brute-force brake on the login call (works even when the account service is restarting)
 limit_req_zone $wave_client_ip zone=wave_login:10m rate=12r/m;
+# QR rendering and the health line are cheap per call but not free; a modest
+# per-address ceiling keeps one client from spending the box on either
+limit_req_zone $wave_client_ip zone=wave_helper:10m rate=60r/m;
 limit_req_status 429;
 # per-persona ceiling on simultaneous connections from one IP (generous but finite:
 # a website can have many connections, one visitor does not open 200 of them).
@@ -60,9 +63,9 @@ server {
   # A real origin answers a request for a host name it does not serve with a
   # redirect to the one it does, not with its home page. A scanner that cycles
   # Host or SNI values therefore sees ordinary vhost behaviour here, and the site
-  # stays bound to the name it was installed for. __HOST_REDIRECT__ is the whole
-  # block: the renderer leaves it empty when no domain is known, so an install
-  # without a name keeps serving on the first server instead of redirecting to "".
+  # stays bound to the name it was installed for.
+  # (The renderer leaves the block below empty when no domain is known, so an
+  # install without a name keeps serving on its first server.)
   __HOST_REDIRECT__
   # HTTP/2 shape of a real web origin: many streams per connection and a header
   # budget that matches what browsers actually send. Written with directives that
@@ -99,7 +102,12 @@ server {
   # through the account service, which is the only upstream it needs.
   location = /healthz {
     access_log off;
-    limit_conn wave_perip 0;
+    # limit_conn cannot be "0" (nginx refuses to start); a health line does not
+    # need the visitor ceiling removed, it needs to not queue behind it, so it is
+    # given its own small allowance instead
+    limit_conn wave_perip 4;
+    limit_req zone=wave_helper burst=20 nodelay;
+    limit_req_status 429;
     client_max_body_size 0;
     proxy_buffering on;
     proxy_read_timeout 5s;
@@ -129,6 +137,8 @@ server {
   # the subscription page's own helpers (ping + QR), on neutral asset names
   location = /assets/ping { access_log off; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
   location = /assets/qr {
+    limit_req zone=wave_helper burst=12 nodelay;
+    limit_req_status 429;
     proxy_pass http://127.0.0.1:8090/wave-api/qr$is_args$args;
     add_header Cache-Control "private, max-age=3600";
   }
@@ -299,7 +309,12 @@ server {
     if ($wave_auth = 0) { return 404; }
     limit_req zone=wave_login burst=10 nodelay;
     proxy_pass http://127.0.0.1:8090; include /etc/nginx/api-forward.inc;
-    error_page 502 504 = @panel_direct; error_page 404 /__wave_404.html;
+    # The login used to fall through to the panel when the gate was down. That
+    # skipped two checks the gate makes on it: a disabled/expired reseller must not
+    # be able to sign in, and the per-account lock counters must apply. A dead gate
+    # now answers with the site's own "starting again" line and the panel itself
+    # stays reachable through the console path for the owner.
+    error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
   }
   location = /api/user {
     if ($wave_auth = 0) { return 404; }
@@ -317,12 +332,6 @@ server {
     error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
   }
   location @gate_down { default_type application/json; add_header Retry-After 3 always; return 503 '{"detail":"سرویس در حال راه‌اندازی دوباره است. چند ثانیه دیگر دوباره امتحان کنید."}'; }
-  location @panel_direct {
-    proxy_pass http://127.0.0.1:8000;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto https;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-  }
 
   # Core config is read-only from the panel (protects the locked inbound)
   location = /api/core/config {

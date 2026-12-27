@@ -180,12 +180,20 @@ pan_env = (wave_env("PANEL_PATH") or "").rstrip("/")
 if pan_env and PANEL_RE.match(pan_env):
     cfg["panel"] = pan_env
 
-os.makedirs(RUN_DIR, exist_ok=True)
-tmp = RUN + ".tmp"
-with open(tmp, "w") as f:
-    json.dump(cfg, f, ensure_ascii=False)
-os.chmod(tmp, 0o600)
-os.replace(tmp, RUN)
+# The runtime copy is a convenience for the helpers; it must not be a requirement.
+# Importing this module (a test, a tool, a read-only checkout) should never fail or
+# leave a file behind just because /run is not writable.
+try:
+    os.makedirs(RUN_DIR, exist_ok=True)
+    tmp = RUN + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, RUN)
+except Exception as e:                       # noqa: BLE001 - the exports below still work
+    print(f"[wave] note: runtime copy not written ({e})", file=sys.stderr)
 
 # --- shell exports for boot.sh ---
 persona = PERSONAS[cfg["site"] % SITES]

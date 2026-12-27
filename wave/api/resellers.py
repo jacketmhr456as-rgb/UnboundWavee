@@ -551,7 +551,8 @@ MSG = {"disabled": "پنل نمایندگی شما غیرفعال است. با �
        "bulk": "در پنل نمایندگی، کاربران منقضی را یکی‌یکی حذف کنید.",
        "gated": "این عملیات در پنل نمایندگی مجاز نیست. از مسیرهای عادی پنل استفاده کنید.",
        "unknown": "در حال حاضر امکان بررسی دسترسی وجود ندارد. چند لحظه دیگر دوباره امتحان کنید.",
-       "next_plan": "در پنل نمایندگی با سقف حجم، «پلن بعدی» مجاز نیست. بعد از اتمام، کاربر را ویرایش یا شارژ کنید."}
+       "next_plan": "در پنل نمایندگی با سقف حجم، «پلن بعدی» مجاز نیست. بعد از اتمام، کاربر را ویرایش یا شارژ کنید.",
+       "expire_cap": "تاریخ انقضای کاربر نمی‌تواند از اعتبار پنل نمایندگی ({t}) جلوتر باشد."}
 
 
 def gb(b):
@@ -571,13 +572,25 @@ def size_txt(b):
 
 def _uname(path):
     """The username segment of a /api/user/... path, decoded exactly as the panel
-    decodes it. The gate used to compare the RAW segment with the database: a
-    reseller could request a percent-encoded name that matched no row (so the
-    ownership check returned None = allowed) while the panel decoded it and
-    edited somebody else's account."""
-    seg = path.rstrip("/").rsplit("/", 1)[-1]
-    if seg in ("reset", "revoke_sub", "active-next"):
-        seg = path.rstrip("/").rsplit("/", 2)[-2]
+    decodes it.
+
+    Two bugs lived here. The gate compared the RAW segment with the database, so a
+    percent-encoded name matched no row (ownership returned None = allowed) while
+    the panel decoded it and edited somebody else's account. Then the suffix rule
+    dropped the last segment whenever it was named reset/revoke_sub/active-next —
+    even on /api/user/<name>, so a reseller could create a user literally named
+    "reset" and then PUT /api/user/reset: the gate looked up "user", found nothing,
+    and let the write through with no quota check at all.
+
+    The suffix is only a suffix on a four-segment path, /api/user/<name>/<verb>.
+    """
+    parts = [p for p in path.split("/") if p]        # api, user, <name>, [<verb>]
+    if len(parts) >= 4 and parts[-1] in ("reset", "revoke_sub", "active-next"):
+        seg = parts[-2]
+    elif len(parts) >= 3:
+        seg = parts[-1]
+    else:
+        seg = ""
     try:
         return urllib.parse.unquote(seg, errors="ignore")
     except Exception:
@@ -765,7 +778,11 @@ def gate_check(method, path, auth, body, want_ws=False):
             re.match(r"^/api/user/[^/]+$", path) and method in ("PUT", "DELETE")) and not (
             re.match(r"^/api/user/[^/]+/(reset|revoke_sub|active-next)$", path) and method == "POST"):
         return 403, MSG["gated"]
-    if not (path == "/api/user" and method == "POST") and not (
+    # active-next is a POST on an existing user and it gives that user a fresh
+    # allowance later without passing the create/edit path: it has to be charged
+    # like a data-limit change, so it is NOT in the "nothing to check" set below.
+    is_active_next = bool(re.match(r"^/api/user/[^/]+/active-next$", path)) and method == "POST"
+    if not (path == "/api/user" and method == "POST") and not is_active_next and not (
             re.match(r"^/api/user/[^/]+$", path) and method in ("PUT", "DELETE")):
         return None
     try:
@@ -777,6 +794,26 @@ def gate_check(method, path, auth, body, want_ws=False):
     # a "next plan" would give a fresh data limit later without passing this gate
     if m["quota"] and isinstance(data.get("next_plan"), dict) and data["next_plan"]:
         return 403, MSG["next_plan"]
+    # A reseller is a tenant of THIS install with its own expiry. It may not hand out
+    # an account that outlives its own panel, and it may not flip a user back into
+    # service outside the create/edit path that charges for it. Both were possible:
+    # `expire` and `status` were passed straight through to the panel.
+    if m["expire"]:
+        exp = data.get("expire")
+        try:
+            exp_i = int(float(exp)) if exp not in (None, "", 0, "0") else 0
+        except (TypeError, ValueError):
+            exp_i = 0
+        if exp_i and exp_i > int(m["expire"]):
+            return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(int(m["expire"]))))
+    st_ = data.get("status")
+    if st_ not in (None, ""):
+        cur_status = str(getattr(cur, "status", "") or "") if cur is not None else ""
+        allowed = {cur_status, "active", "disabled", "limited", "expired", "on_hold"} - {""}
+        if str(st_) not in allowed:
+            return 403, MSG["gated"]
+        # re-enabling (or clearing an exhausted account) is a capacity change: it must
+        # pass the same charge check as a data_limit change, which runs below
     GetDB, Admin, User = _db()
     with GetDB() as db:
         a = db.query(Admin).filter(Admin.username == name).first()
@@ -784,13 +821,15 @@ def gate_check(method, path, auth, body, want_ws=False):
             return None
         u = usage_of(db, a)
         cur = None
-        if method in ("PUT", "DELETE"):
+        if method in ("PUT", "DELETE") or is_active_next:
             cur = db.query(User).filter(User.username == _uname(path), User.admin_id == a.id).first()
             if cur is None:
                 return None                           # not its user: the panel itself refuses
     if method == "POST" and m["max_users"] and u["users"] >= m["max_users"]:
         return 403, MSG["max_users"].format(n=m["max_users"])
-    if m["quota"] and (method == "POST" or "data_limit" in data):
+    status_flip = str(data.get("status") or "") in ("active",) and cur is not None and \
+        str(getattr(cur, "status", "") or "") != "active"
+    if m["quota"] and (method == "POST" or "data_limit" in data or status_flip):
         try:
             new = int(float(data.get("data_limit") or 0))
         except (TypeError, ValueError):

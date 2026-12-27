@@ -1,8 +1,11 @@
 # WAVE admin manager (runs on every start). It NEVER prints a username or password to any log.
 #  - WAVE_ADMIN_USER + WAVE_ADMIN_PASS set: that login is enforced on every start (a fixed, permanent login)
-#  - not set, first install: the login is admin / admin (change it from the panel menu, or set the two variables)
+#  - not set, first install: the login is admin with a RANDOM password written only to
+#    /var/lib/marzban/wave_admin.txt (0600). There has never been a built-in admin/admin
+#    in the shipped code; this comment said so for a long time and was simply wrong.
 #  - not set, later starts: your admin is never touched (a login changed from the panel menu stays forever)
-#  - forgot it? RESET_ADMIN_PASSWORD=1 + restart -> back to WAVE_ADMIN_USER/PASS (or admin / admin); remove the variable after
+#  - forgot it? RESET_ADMIN_PASSWORD=1 + restart -> back to WAVE_ADMIN_USER/PASS (or a fresh random
+#    password in wave_admin.txt when those are not set); remove the variable after one start
 #  - the current login is kept in /var/lib/marzban/wave_admin.txt (0600, readable only with shell access: install.sh info)
 #  - creates a hidden internal admin for the support bots (random password, rotated every start)
 import json, os, re, secrets, sys
