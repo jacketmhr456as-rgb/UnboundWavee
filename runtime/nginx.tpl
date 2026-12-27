@@ -264,7 +264,10 @@ server {
   }
 
   # 🤝 reseller panels: these calls pass through the limit gate (login, user create / edit / delete / reset / next plan, bulk delete)
-  #    gate down for a moment: login still goes straight to the panel (rate-limited by nginx), user changes wait for the gate
+  #    Every one of them FAILS CLOSED: when the account service is down, the request
+  #    waits with the website's own 503 instead of falling through to the panel.
+  #    (Only the login itself is different: it is rate-limited by nginx and may go
+  #    straight to the panel, because a dead gate must not lock the owner out.)
   location = /api/admin/token {
     if ($wave_auth = 0) { return 404; }
     limit_req zone=wave_login burst=10 nodelay;
@@ -320,7 +323,10 @@ server {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Wave-Remote $wave_client_ip;
     proxy_hide_header Server;
-    error_page 502 504 = @panel_direct;
+    # fail closed: when the account service is down the request waits with the
+    # website's own 503. Falling through to the panel here would let an
+    # unmodelled write (or a login that should be rate-limited) skip the gate.
+    error_page 502 504 = @gate_down;
   }
   # Marzban's interactive docs / schema never exist from the outside
   location = /openapi.json { return 404; }

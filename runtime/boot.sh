@@ -541,8 +541,14 @@ if ! python /opt/wave/admin.py; then
     U0="${WAVE_ADMIN_USER:-admin}"
     # the same policy as everywhere else: a short env password is not used here either
     if [ -n "${WAVE_ADMIN_PASS:-}" ] && [ "${#WAVE_ADMIN_PASS}" -ge 8 ]; then P0="$WAVE_ADMIN_PASS"; else P0="$(head -c 24 /dev/urandom | base64 | tr -d '\n+/=' | head -c 20)"; fi
+    # The password never reaches a command line: `ps` and the shell history would
+    # both show it. Everything that needs it reads /run/wave/system.json (0600).
     export SUDO_USERNAME="$U0" SUDO_PASSWORD="$P0"
-    python -c 'import json,os,sys; json.dump({"username": sys.argv[1], "password": sys.argv[2]}, open("/run/wave/system.json","w"))' "$U0" "$P0"; chmod 600 /run/wave/system.json
+    ( umask 077; printf '{"username": %s, "password": %s}\n' \
+        "$(printf '%s' "$U0" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')" \
+        "$(printf '%s' "$P0" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read()))')" \
+        > /run/wave/system.json ) || echo "[admin] WARNING: could not write the system credential file"
+    chmod 600 /run/wave/system.json 2>/dev/null || true
     ( umask 077; printf 'username: %s\npassword: %s\n' "$U0" "$P0" > /var/lib/marzban/wave_admin.txt ) 2>/dev/null || true
     echo "[admin] WARNING: admin manager failed on a fresh install -> login saved to wave_admin.txt (never printed to the log)"
   else

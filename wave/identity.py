@@ -40,6 +40,10 @@ SITES = len(PERSONAS)
 _PERSONA_KEYS = {p["id"].lower(): i for i, p in enumerate(PERSONAS)}
 _PERSONA_KEYS.update({p["name"].lower(): i for i, p in enumerate(PERSONAS)})
 PATH_RE = re.compile(r"^/[A-Za-z0-9/_-]{3,120}$")
+# The console is documented as a long secret path; a three-character one is
+# guessable in a handful of requests, so a configured panel path gets its own,
+# stricter rule. The pool below always produces something far longer than 12.
+PANEL_RE = re.compile(r"^/[A-Za-z0-9/_-]{12,120}$")
 
 # Per-install variety pools: two installs never share the same URL structure, so
 # a probe (or two deployments) sees two different products instead of one
@@ -70,7 +74,7 @@ def fresh():
     # deployment) and WAVE_PANEL_PATH_DEFAULT (force a fixed built-in default)
     # still override it.
     env_panel = (wave_env("PANEL_PATH_DEFAULT") or "").strip()
-    panel = env_panel if (env_panel and PATH_RE.match(env_panel)) else f"{secrets.choice(PANEL_PREFIXES)}/{h(16)}"
+    panel = env_panel if (env_panel and PANEL_RE.match(env_panel)) else f"{secrets.choice(PANEL_PREFIXES)}/{h(16)}"
     cfg = {
         "version": 2,
         "panel": panel,
@@ -99,7 +103,9 @@ def fresh():
 def valid(c):
     try:
         keys = ("panel", "core", "v", "m", "t", "u", "x", "s")
-        if not all(PATH_RE.match(c[k]) for k in keys):
+        if not PANEL_RE.match(c["panel"]):
+            return False
+        if not all(PATH_RE.match(c[k]) for k in keys if k != "panel"):
             return False
         if len({c[k] for k in keys}) != len(keys):
             return False
@@ -166,7 +172,7 @@ sub_env = (wave_env("SUB_PATH") or os.environ.get("XRAY_SUBSCRIPTION_PATH") or "
 if sub_env and re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", sub_env):
     cfg["sub"] = sub_env
 pan_env = (wave_env("PANEL_PATH") or "").rstrip("/")
-if pan_env and PATH_RE.match(pan_env):
+if pan_env and PANEL_RE.match(pan_env):
     cfg["panel"] = pan_env
 
 os.makedirs(RUN_DIR, exist_ok=True)

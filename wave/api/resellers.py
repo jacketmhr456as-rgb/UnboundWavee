@@ -679,9 +679,12 @@ def login_failed(keys):
 def gate_check(method, path, auth, body, want_ws=False):
     """None = allowed; otherwise (status, detail) shown by the panel as its normal error toast
 
-    want_ws: the caller asked for a websocket upgrade — GET dashboard streams are
-    forwarded untouched (the limits are about writes and logins)."""
-    if want_ws:
+    want_ws: the caller asked for a websocket upgrade. Only a GET may be an
+    upgrade — a write disguised with an Upgrade header is still a write, and it
+    is judged exactly like any other write below. (Treating every upgrade as
+    read-only let a reseller POST /api/user with an Upgrade header and skip both
+    the ownership check and the quota.)"""
+    if want_ws and method == "GET":
         return None
     if path == "/api/admin/token" and method == "POST":
         try:

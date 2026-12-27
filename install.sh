@@ -15,10 +15,12 @@ set -euo pipefail
 REPO="${WAVE_REPO:-https://github.com/jacketmhr456as-rgb/UnboundWavee}"
 # Default to the latest RELEASE tag, not the moving branch: an install is reproducible
 # and an update is a deliberate act. `--branch main` opts into tracking the branch.
-BRANCH="${WAVE_BRANCH:-v1.2.0}"
+# The tag is pinned by version and, when the release shipped a signed annotated tag,
+# by its object — see NOTES in CHANGELOG. Bump this line with every release.
+BRANCH="${WAVE_BRANCH:-v1.3.0}"
 DIR="${WAVE_DIR:-/opt/unboundwave}"
 LEGACY_DIR="/opt/aizen-panel"
-MODE="vps"; PORT=""; DOMAIN=""; BRAND=""; CHANNEL=""; REALITY_SNI=""; PANEL_PATH=""; ADMIN_USER=""; ADMIN_PASS=""; HTTP3=""; CMD="install"
+MODE="vps"; PORT=""; DOMAIN=""; BRAND=""; CHANNEL=""; REALITY_SNI=""; PANEL_PATH=""; ADMIN_USER=""; ADMIN_PASS=""; HTTP3=""; CMD="install"; ARG=""
 
 say()  { printf '\033[1;35m[unboundwave]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[unboundwave] %s\033[0m\n' "$*" >&2; exit 1; }
@@ -38,8 +40,15 @@ while [ $# -gt 0 ]; do
     --http3) HTTP3="1"; shift;;
     --dir) DIR="$2"; shift 2;;
     --branch) BRANCH="$2"; shift 2;;
-    install|info|logs|update|restart|uninstall|backup|restore) CMD="$1"; shift;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0;;
+    install|info|logs|update|restart|uninstall)
+      CMD="$1"; shift;;
+    backup|restore)
+      # these two take an optional positional argument (the archive path).
+      # It was read as "$2" after `shift`, which is empty by construction —
+      # the documented `install.sh restore file.tgz` never actually ran.
+      CMD="$1"; shift
+      if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then ARG="$1"; shift; fi;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0;;
     *) die "unknown option: $1";;
   esac
 done
@@ -108,34 +117,121 @@ case "$CMD" in
     else exec $SUDO docker logs -f --tail 200 "${c:-unboundwave}"; fi;;
   restart) migrate_volume; dc up -d --force-recreate; sleep 20; show_info; exit 0;;
   uninstall)
+    # the directory comes from the environment (WAVE_DIR), so it is checked before
+    # anything is deleted: an empty, "/" or "~" value would remove the wrong tree
+    case "$DIR" in
+      ""|"/"|"."|"~"|"~/"|"/*"|*..*)
+        die "refusing to remove a suspicious directory: '$DIR' (WAVE_DIR must be an absolute path under /opt or /srv)" ;;
+    esac
+    [ "${#DIR}" -ge 8 ] || die "refusing to remove a very short path: '$DIR'"
+    case "$DIR" in /opt/*|/srv/*|/usr/local/*) ;; *)
+        die "refusing to remove '$DIR': only /opt, /srv or /usr/local installs are supported" ;;
+    esac
+    [ -d "$DIR" ] && [ -f "$DIR/docker-compose.yml" ] \
+      || die "refusing to remove '$DIR': it does not look like an UnboundWavee install (no docker-compose.yml)"
     read -r -p "Remove UnboundWavee and ALL its data (users, configs)? type YES: " a
     [ "$a" = "YES" ] || die "cancelled"
-    dc down -v || true; $SUDO rm -rf "$DIR"; say "removed"; exit 0;;
+    dc down -v || true; $SUDO rm -rf -- "$DIR"; say "removed"; exit 0;;
   backup)   # pull the newest verified backup set OFF the server (volume loss is then survivable)
     c="$(cn)"; [ -n "$c" ] || die "no container running"
-    out="${2:-./unboundwave-backup-$(date -u +%Y%m%d-%H%M%S).tar.gz}"
+    out="${ARG:-./unboundwave-backup-$(date -u +%Y%m%d-%H%M%S).tar.gz}"
+    [ -d "$(dirname "$out")" ] || die "output directory does not exist: $(dirname "$out")"
+    # a set covers the database, the install identity, the reseller register, the
+    # Reality key and the admin file — everything a full restore needs
     $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] || { mkdir -p /var/lib/marzban/wave_backups; python3 /opt/watchdog.py --backup-now 2>/dev/null || true; d=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); }; [ -n "$d" ] || exit 3; tar -C "$d" -czf - .' > "$out" \
-      || die "could not read a backup set (is the volume mounted?)"
+      || { rm -f "$out"; die "could not read a backup set (is the volume mounted?)"; }
     say "backup saved to $out ($(wc -c < "$out") bytes)"
     say "keep it off this server: scp it somewhere else, or copy it to your laptop"
     exit 0;;
   restore)  # put a backup set back into the volume (stops the stack, restores, starts it)
-    src="${2:-}"; [ -n "$src" ] && [ -f "$src" ] || die "usage: bash install.sh restore /path/to/backup.tar.gz"
+    src="${ARG:-}"; [ -n "$src" ] && [ -f "$src" ] || die "usage: bash install.sh restore /path/to/backup.tar.gz"
     c="$(cn)"; [ -n "$c" ] || die "no container running"
     read -r -p "Restore $src over the current data? type YES: " a
     [ "$a" = "YES" ] || die "cancelled"
+
+    # ---- the archive is UNTRUSTED. Validate it before anything touches the volume:
+    #   * only regular files and directories, no absolute paths, no "..",
+    #     no symlinks/hardlinks/devices (a crafted archive could otherwise write
+    #     outside /data or replace a file the container later executes)
+    #   * a manifest.json must be present and every listed file must be there
+    #     with its recorded SHA-256 — that is the same manifest the daily backup
+    #     writes, so a truncated or edited set is refused instead of restored
+    sh="${TMPDIR:-/tmp}/unboundwave-restore.$$"; rm -rf "$sh"; mkdir -p "$sh/set"
+    trap 'rm -rf "$sh"' EXIT INT TERM
+    if ! $SUDO tar -tzf "$src" > "$sh/list.txt" 2>"$sh/list.err"; then
+      die "not a readable tar.gz: $(head -1 "$sh/list.err")"
+    fi
+    if grep -Eq '(^/|(^|/)\.\.(/|$))' "$sh/list.txt"; then
+      die "archive contains an absolute path or '..' — refusing"
+    fi
+    bad="$(grep -Ev '(^\./$|^\./[A-Za-z0-9._/-]+$)' "$sh/list.txt" | head -3)"
+    [ -z "$bad" ] || die "archive contains unsupported entries: $bad"
+    # extract into a scratch directory first; never straight onto the volume
+    $SUDO tar -xzf "$src" -C "$sh/set" --no-same-owner --no-same-permissions 2>/dev/null \
+      || die "archive could not be extracted"
+    # reject anything that is not a plain file or directory now that it is on disk
+    if find "$sh/set" \( -type l -o -type b -o -type c -o -type p -o -type s \) | head -1 | grep -q .; then
+      die "archive contains links or device files — refusing"
+    fi
+    [ -f "$sh/set/manifest.json" ] || die "archive has no manifest.json — refusing (not a verified backup set)"
+    python3 - "$sh/set" <<'PY' || die "backup set failed verification (manifest mismatch) — nothing was changed"
+import hashlib, json, os, sys
+root = sys.argv[1]
+man = json.load(open(os.path.join(root, "manifest.json")))
+files = man.get("files") or {}
+if not files:
+    raise SystemExit("manifest lists no files")
+for name, want in files.items():
+    if "/" in name or name.startswith("."):
+        raise SystemExit(f"manifest names an odd path: {name}")
+    p = os.path.join(root, name)
+    if not os.path.isfile(p):
+        raise SystemExit(f"missing from archive: {name}")
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    if h.hexdigest() != want:
+        raise SystemExit(f"hash mismatch: {name}")
+print(f"manifest verified: {len(files)} files")
+PY
+
     say "taking a safety copy of the current state first"
-    $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] && tar -C "$d" -czf /tmp/pre-restore.tgz . && cat /tmp/pre-restore.tgz' > "${src}.pre-restore.tar.gz" || true
+    if ! $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] && tar -C "$d" -czf - .' > "${src}.pre-restore.tar.gz" 2>/dev/null || ! [ -s "${src}.pre-restore.tar.gz" ]; then
+      say "WARNING: no safety copy was produced (the volume may have no backup set yet)"
+    fi
+
     dc stop >/dev/null 2>&1 || true
-    $SUDO docker run --rm -i -v unboundwave_unboundwave-data:/data alpine sh -c 'mkdir -p /data && tar -C /data -xzf -' < "$src" \
-      || die "restore failed; the previous data is untouched"
+    # the verified set is copied in through a scratch directory, then swapped into
+    # place file by file: the live database is never half-written by a tar stream
+    $SUDO docker run --rm -v unboundwave_unboundwave-data:/data \
+        -v "$sh/set:/staged:ro" "alpine:3.20" sh -c '
+          set -e
+          for f in db.sqlite3 wave_identity.json wave_identity.json.bak wave_resellers.json \
+                   wave_reality.json wave_admin.txt manifest.json; do
+            [ -f "/staged/$f" ] || continue
+            cp "/staged/$f" "/data/.$f.restore"
+            chmod 600 "/data/.$f.restore" 2>/dev/null || true
+            mv -f "/data/.$f.restore" "/data/$f"
+          done
+        ' || { dc up -d >/dev/null 2>&1 || true; die "restore failed while writing the volume; the previous files are unchanged"; }
     dc up -d >/dev/null
-    say "restored; run: bash install.sh info"
+    say "restored and verified; run: bash install.sh info"
     exit 0;;
   update)
     [ -d "$DIR/.git" ] || [ -d "$LEGACY_DIR/.git" ] || die "not installed in $DIR"
     [ -d "$DIR/.git" ] || DIR="$LEGACY_DIR"     # an install made before the rename keeps its directory
-    $SUDO git -C "$DIR" pull --ff-only
+    # an install on a tag is a detached HEAD: `pull --ff-only` refuses it. Move to
+    # the pinned tag explicitly instead, and only from an origin that is reachable.
+    cur="$($SUDO git -C "$DIR" describe --tags --exact-match 2>/dev/null || true)"
+    if [ -n "$cur" ]; then
+      say "updating from tag $cur to $BRANCH"
+      $SUDO git -C "$DIR" fetch -q --tags origin || die "could not reach the git remote"
+      $SUDO git -C "$DIR" checkout -q -f "$BRANCH" 2>/dev/null \
+        || $SUDO git -C "$DIR" fetch -q origin "$BRANCH":"$BRANCH" && $SUDO git -C "$DIR" checkout -q "$BRANCH"
+    else
+      $SUDO git -C "$DIR" pull --ff-only
+    fi
     migrate_volume
     dc up -d --build; sleep 20; show_info; exit 0;;
 esac

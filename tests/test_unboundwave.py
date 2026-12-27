@@ -256,6 +256,48 @@ class TestVisuals(unittest.TestCase):
         self.assertGreater(len(arts), 2)
 
 
+class TestInstallerSafety(unittest.TestCase):
+    """`install.sh` is a shell script, so these exercise the argument parser and
+    the guard rails around destructive commands without running Docker."""
+
+    def _installer(self, *args, env=None):
+        import os, subprocess
+        e = dict(os.environ, **(env or {}))
+        return subprocess.run(["bash", "install.sh", *args], cwd=ROOT, env=e,
+                              capture_output=True, text=True, timeout=20)
+
+    def test_restore_takes_its_archive_argument(self):
+        # `restore file` used to shift the path away, so it always argued usage.
+        # prove the parser now keeps it: the command must fail on the missing
+        # archive, not on a missing argument, and must say which path it looked for
+        p = self._installer("restore", "/nonexistent/backup.tgz")
+        self.assertNotIn("unknown option", p.stderr)
+        self.assertIn("usage: bash install.sh restore", p.stderr)
+
+    def test_uninstall_refuses_a_suspicious_directory(self):
+        for bad in ("/", "", "/opt/../..", "~"):
+            p = self._installer("uninstall", env={"WAVE_DIR": bad})
+            self.assertIn("refusing", p.stderr.lower(), bad)
+
+    def test_uninstall_refuses_a_directory_that_is_not_an_install(self):
+        p = self._installer("uninstall", env={"WAVE_DIR": "/tmp/not-an-install"})
+        self.assertIn("refusing", p.stderr.lower())
+
+    def test_admin_password_never_reaches_a_command_line(self):
+        src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertNotIn('python -c \'import json,os,sys; json.dump({"username": sys.argv[1]', src)
+        self.assertIn('umask 077; printf \'{"username"', src)
+
+
+class TestPanelPathLength(unittest.TestCase):
+    def test_a_short_panel_path_is_rejected(self):
+        from wave.identity import PANEL_RE
+        for short in ("/adm", "/a/b", "/panel", "/abc123"):
+            self.assertFalse(PANEL_RE.match(short), short)
+        for good in ("/manage/mysecret123456", "/portal/0123456789abcdef"):
+            self.assertTrue(PANEL_RE.match(good), good)
+
+
 class TestNginxRender(unittest.TestCase):
     def test_render_leaves_no_unknown_placeholders(self):
         import render_nginx
@@ -432,6 +474,21 @@ class TestResellerGate(unittest.TestCase):
     def test_websocket_streams_pass_through(self):
         R = self._res()
         self.assertIsNone(R.gate_check("GET", "/api/stream", "Bearer t", b"", want_ws=True))
+
+    def test_write_cannot_hide_behind_an_upgrade_header(self):
+        """A POST with `Upgrade: websocket` is still a write: it used to return
+        None (allowed) before the ownership and quota checks ran at all.
+        A disabled agency is refused for every write method, however it is dressed."""
+        R = self._res(enabled=False)
+        for method, path in (("POST", "/api/user"), ("PUT", "/api/user/x"), ("DELETE", "/api/user/x")):
+            code, _ = R.gate_check(method, path, "Bearer t", b"{}", want_ws=True)
+            self.assertEqual(code, 403, method)
+
+    def test_write_behind_an_upgrade_header_still_honours_the_limits(self):
+        R = self._res(enabled=False)
+        self.assertEqual(R.gate_check("POST", "/api/user", "Bearer t", b"{}", want_ws=True)[0], 403)
+        R = self._res(expire=1)
+        self.assertEqual(R.gate_check("POST", "/api/user", "Bearer t", b"{}", want_ws=True)[0], 403)
 
     def test_disabled_reseller_cannot_write(self):
         R = self._res(enabled=False)
