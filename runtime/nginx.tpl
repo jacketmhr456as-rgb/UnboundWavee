@@ -56,7 +56,7 @@ limit_req_status 429;
 # (only when this container really sits behind a trusted edge), never taken from a
 # header a visitor could set. The include is http-level (geo/set_real_ip_from live there).
 limit_conn_zone $wave_client_ip zone=wave_perip:10m;
-include /etc/nginx/client-ip.inc;
+include /etc/nginx/runtime.d/client-ip.inc;
 # relay: optional ceiling on simultaneous forwarded streams (idea from avaco-railway MAX_INFLIGHT); zone always declared
 limit_conn_zone $server_name zone=wave_relay_conn:1m;
 # ⚡ encrypted realtime transport: keep warm connections to the core instead of opening a new one each request

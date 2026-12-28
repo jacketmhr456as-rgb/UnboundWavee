@@ -5,8 +5,8 @@
 #    so a newer feature can never stop the core (all WS configs keep working no matter what).
 import hashlib, json, os, re, shutil, subprocess, sys, time
 DST = "/var/lib/marzban/runtime.json"
-base = json.load(open("/opt/runtime.json"))
-locked = json.load(open("/opt/anchor.json"))
+base = json.load(open(os.environ.get("RT", "/opt") + "/runtime.json"))
+locked = json.load(open(os.environ.get("RT", "/opt") + "/anchor.json"))
 if os.path.exists(DST):
     try:
         json.load(open(DST))

@@ -180,7 +180,12 @@ def change_account(body):
             if st != "active":
                 return 403, "reseller_" + st
     except Exception as e:
-        print(f"[account] state check skipped ({e})", flush=True)
+        # FAIL CLOSED. A register that cannot be read must not be read as "this
+        # caller is the owner": the check exists precisely to stop a disabled or
+        # expired reseller from minting a fresh token, and an exception here used to
+        # wave the request through.
+        print(f"[account] register unreadable, refusing the change: {e}", flush=True)
+        return 503, "network"
     if not USER_RE.match(nu):
         return 400, "bad_username"
     _pw = password_problem(np)

@@ -50,9 +50,10 @@ RUN sed -i 's/json\.dumps(extra)/json.dumps(extra, separators=(",", ":"))/g' /co
 # conf.d and the generated includes live on a tmpfs at run time (docker-compose
 # read_only), so the image only creates the directories: an empty file baked
 # into the image would be shadowed by the mount anyway.
-RUN echo 'include /etc/nginx/edge-stream.conf;' >> /etc/nginx/nginx.conf \
+RUN echo 'include /etc/nginx/runtime.d/edge-stream.conf;' >> /etc/nginx/nginx.conf \
  && mkdir -p /etc/nginx/conf.d /etc/nginx/runtime.d \
- && touch /etc/nginx/edge-stream.conf /etc/nginx/client-ip.inc \
+ && mkdir -p /etc/nginx/runtime.d \
+ && touch /etc/nginx/runtime.d/edge-stream.conf /etc/nginx/runtime.d/client-ip.inc \
       /etc/nginx/conf.d/forward.inc /etc/nginx/conf.d/legacy-routes.inc /etc/nginx/conf.d/listen-extra.inc \
  && touch /etc/nginx/conf.d/site.inc
 # Caddy: automatic HTTPS for VPS mode (real certificate on port 443, self-signed on any other port).
@@ -91,6 +92,11 @@ RUN ( CADDY_VERSION="2.11.9"; ARCH="$(dpkg --print-architecture)"; \
 
 # nginx site includes
 COPY nginx/upgrade.inc nginx/transport.inc nginx/api-forward.inc /etc/nginx/
+
+# The container runs with a read-only rootfs, so /etc/nginx is a tmpfs at run time.
+# Everything configured above lives in a pristine copy that start.sh restores into
+# that tmpfs before nginx reads anything. This must come AFTER every nginx edit.
+RUN mkdir -p /etc/nginx.base && cp -a /etc/nginx/. /etc/nginx.base/
 # runtime: the encrypted bundle (built from runtime/ in the builder stage) + the loader
 COPY --from=builder /src/out/bundle.dat /opt/bundle.dat
 COPY tools/hydrate.py /opt/hydrate.py

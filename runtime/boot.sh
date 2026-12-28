@@ -27,9 +27,20 @@ echo "=== WAVE | $(date -u) ==="
 ulimit -n 65535 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
 
 # quiet process names: the core runs as a generic web worker, not as itself
-cp /usr/local/bin/xray /usr/local/bin/telemetry-worker 2>/dev/null || true
-chmod +x /usr/local/bin/telemetry-worker 2>/dev/null || true
-export XRAY_EXECUTABLE_PATH="${XRAY_EXECUTABLE_PATH:-/usr/local/bin/telemetry-worker}"
+# quiet process name: the core runs as a generic web worker, not as itself.
+# On a read-only rootfs /usr/local/bin cannot be written, so the copy is made into
+# /run (tmpfs) instead, and if even that fails the real binary is used: exporting a
+# path that does not exist stops Xray from ever starting.
+if [ -z "${XRAY_EXECUTABLE_PATH:-}" ]; then
+  for _dst in /run/xray/telemetry-worker /run/telemetry-worker; do
+    mkdir -p "$(dirname "$_dst")" 2>/dev/null || true
+    if cp /usr/local/bin/xray "$_dst" 2>/dev/null && chmod +x "$_dst" 2>/dev/null; then
+      XRAY_EXECUTABLE_PATH="$_dst"; break
+    fi
+  done
+  XRAY_EXECUTABLE_PATH="${XRAY_EXECUTABLE_PATH:-/usr/local/bin/xray}"
+fi
+export XRAY_EXECUTABLE_PATH
 
 # No hard-coded env login: the admin lives in the database, so a password changed in the panel really works.
 _SU_USER="${SUDO_USERNAME:-}"; _SU_PASS="${SUDO_PASSWORD:-}"
@@ -64,6 +75,13 @@ export USE_CUSTOM_JSON_FOR_STREISAND="${USE_CUSTOM_JSON_FOR_STREISAND:-False}"
 export USE_CUSTOM_JSON_FOR_HAPP="${USE_CUSTOM_JSON_FOR_HAPP:-False}"
 
 mkdir -p /var/lib/marzban /run/wave /opt/unboundwave/site
+# the runtime bundle is hydrated into this directory by start.sh (a tmpfs, because
+# the image root is read-only). Anything below that reads a generated module uses it.
+RT="${WAVE_RUNTIME_DIR:-/opt/wave/_gen}"
+export WAVE_RUNTIME_DIR="$RT"
+mkdir -p "$RT"
+[ -f "$RT/runtime_build.py" ] || RT=/opt     # not hydrated (an image without a bundle)
+export RT
 chmod 700 /run/wave 2>/dev/null || true
 
 # 🔐 per-install identity: config paths, secret panel path + cookie key, subscription path, persona
@@ -126,10 +144,10 @@ if [ "$WAVE_MODE" = "vps" ]; then
   echo "[vps] one public port: $PUB_PORT (TLS configs + Reality + panel)"
 fi
 
-if ! python /opt/runtime_build.py; then
+if ! python $RT/runtime_build.py; then
   # safety net: never a dead deploy because of the config builder -> last good config, else the plain repo config
   echo "[lock] WARNING: config builder failed -> using the last good config"
-  [ -s /var/lib/marzban/runtime.json ] || cp /opt/runtime.json /var/lib/marzban/runtime.json
+  [ -s /var/lib/marzban/runtime.json ] || cp $RT/runtime.json /var/lib/marzban/runtime.json
 fi
 
 PUBLIC_DOMAIN="${PANEL_DOMAIN:-${RAILWAY_PUBLIC_DOMAIN:-}}"
@@ -261,7 +279,7 @@ try:
     from wave.personas import PERSONAS
 except Exception:
     PERSONAS = None
-t = open("/opt/nginx.tpl", encoding="utf-8").read()
+t = open(os.environ.get("RT", "/opt") + "/nginx.tpl", encoding="utf-8").read()
 brand = re.sub(r"[^A-Za-z0-9 ._-]", "", os.environ.get("WAVE_BRAND", "Unbound Wave"))[:32] or "Unbound Wave"
 repo = os.environ.get("WAVE_REPO", "")
 if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?", repo):
@@ -453,7 +471,7 @@ NGX
   RSNI="$(printf '%s' "${WAVE_REALITY_SNI:-www.speedtest.net}" | tr -cd 'A-Za-z0-9.-')"
   RMAP=""; [ "${WAVE_REALITY:-1}" != "0" ] && RMAP="    \"~:${RSNI//./\\.}\$\" 127.0.0.1:2010;"
   # one public port: TLS is NOT opened here, nginx only reads the name the client asks for (SNI) and passes the bytes on
-  cat > /etc/nginx/edge-stream.conf <<NGX
+  cat > /etc/nginx/runtime.d/edge-stream.conf <<NGX
 stream {
   # "protocol:name" -> where it goes. No TLS at all (plain http) -> the small subscription-only site.
   map "\$ssl_preread_protocol:\$ssl_preread_server_name" \$wave_up {
@@ -473,7 +491,7 @@ ${RMAP}
 }
 NGX
   # behind Caddy: trust the address Caddy passes on (only from inside the container)
-  printf 'set_real_ip_from 127.0.0.1;\nset_real_ip_from ::1;\nset_real_ip_from unix:;\nreal_ip_header X-Forwarded-For;\nreal_ip_recursive on;\ngeo $wave_realip {\n  default 1;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n  1      $remote_addr;\n}\n' > /etc/nginx/client-ip.inc
+  printf 'set_real_ip_from 127.0.0.1;\nset_real_ip_from ::1;\nset_real_ip_from unix:;\nreal_ip_header X-Forwarded-For;\nreal_ip_recursive on;\ngeo $wave_realip {\n  default 1;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n  1      $remote_addr;\n}\n' > /etc/nginx/runtime.d/client-ip.inc
   if [ "$WAVE_TLS_SELF" = "1" ]; then TLS_LINE="tls internal"; else TLS_LINE="tls {
       issuer acme {
         disable_http_challenge
@@ -531,7 +549,7 @@ ${PANEL_DOMAIN} {
 }
 CAD
 else
-  : > /etc/nginx/edge-stream.conf
+  : > /etc/nginx/runtime.d/edge-stream.conf
   # edge mode: the platform's load balancer sits in front of this container.
   #  WAVE_EDGE_TRUST=1 (default when a platform variable is present): trust the edge
   #    ranges only, rebuild the visitor address from X-Forwarded-For, and use it for
@@ -560,13 +578,13 @@ else
       echo '  default $remote_addr;'
       echo '  1      $remote_addr;'
       echo "}"
-    } > /etc/nginx/client-ip.inc
+    } > /etc/nginx/runtime.d/client-ip.inc
     echo "[start] edge mode: real visitor IP restored from the platform edge (per-IP limits are per visitor)"
   else
     # direct exposure: every inbound header is ignored. The variable still has to
     # exist for the limits and the downstream header, and it is exactly the peer
     # that connected — nothing a visitor can influence.
-    printf 'geo $wave_realip {\n  default 0;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n}\n' > /etc/nginx/client-ip.inc
+    printf 'geo $wave_realip {\n  default 0;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n}\n' > /etc/nginx/runtime.d/client-ip.inc
     echo "[start] edge mode without trust: per-IP limits follow the connecting peer"
   fi
 fi
@@ -575,15 +593,22 @@ if ! nginx -t; then
   echo "[start] WARNING: nginx config failed the test -> emergency config (panel only, no configs)"
   nginx -t 2>&1 | tail -3
   if [ "$WAVE_MODE" = "vps" ]; then
-    printf 'stream { server { listen %s; ssl_preread on; proxy_pass 127.0.0.1:7443; proxy_protocol on; proxy_timeout 1h; } }\n' "$WAVE_PUBLIC_PORT" > /etc/nginx/edge-stream.conf
+    printf 'stream { server { listen %s; ssl_preread on; proxy_pass 127.0.0.1:7443; proxy_protocol on; proxy_timeout 1h; } }\n' "$WAVE_PUBLIC_PORT" > /etc/nginx/runtime.d/edge-stream.conf
   else
-    : > /etc/nginx/edge-stream.conf
+    : > /etc/nginx/runtime.d/edge-stream.conf
   fi
   cat > /etc/nginx/conf.d/marzban.conf <<NGX
 map_hash_bucket_size 128;
 map_hash_max_size 512;
 map \$http_upgrade \$conn_up { default upgrade; '' close; }
 map "\$cookie_wave_k:\$cookie_aizen_k:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}:" 1; ":${WAVE_KEY}:" 1; "~:${WAVE_KEY}\$" 1; }
+map \$request_uri \$wave_log_path {
+    default                    \$request_uri;
+    "~^${WAVE_PANEL}"          "/[console]";
+    "~^/${WAVE_SUB}/"          "/[subscription]";
+}
+log_format wave_safe '\$remote_addr - \$remote_user [\$time_local] "\$request_method \$wave_log_path \$server_protocol" '
+                     '\$status \$body_bytes_sent "\$http_referer" "\$http_user_agent"';
 limit_req_zone \$binary_remote_addr zone=wave_login:10m rate=12r/m;
 limit_req_status 429;
 server {
@@ -591,6 +616,9 @@ server {
   include /etc/nginx/conf.d/listen-extra.inc;
   server_tokens off;
   absolute_redirect off;
+  # the emergency log is redacted like the normal one: a config bug must not also
+  # write the console and subscription paths into the access log
+  access_log /var/log/nginx/access.log wave_safe;
   # 🌡 the health line reports the truth: it asks the panel, it does not answer "ok"
   # unconditionally. A broken config that still says healthy is worse than a probe
   # that fails, because the platform then keeps a dead stack alive forever.
@@ -604,6 +632,13 @@ server {
   # through.
   location /api/ {
     if (\$wave_auth = 0) { return 404; }
+    # the login brake must survive into the emergency config too, or every failed
+    # attempt arrives from 127.0.0.1 (the account service is the only hop) and the
+    # per-IP lock becomes a service-wide lock an attacker can trip at will
+    limit_req zone=wave_login burst=10 nodelay;
+    proxy_set_header X-Wave-Remote \$remote_addr;
+    proxy_set_header X-Wave-Real "";
+    proxy_set_header X-Wave-XFF "";
     proxy_pass http://127.0.0.1:8090;
     proxy_http_version 1.1;
     proxy_set_header Upgrade \$http_upgrade;
@@ -699,8 +734,8 @@ trap 'kill -TERM $MAIN 2>/dev/null; wait $MAIN; exit 0' TERM INT
 
 # helpers restart themselves if they ever stop; the panel keeps running no matter what
 ( set +e; while true; do python /opt/wave/api/server.py; echo "[account] restarting in 2s"; sleep 2; done ) &
-( set +e; while true; do python /opt/route_sync.py; echo "[guard] restarting in 5s"; sleep 5; done ) &
-( set +e; while true; do python /opt/watchdog.py; echo "[doctor] restarting in 5s"; sleep 5; done ) &
+( set +e; while true; do python $RT/route_sync.py; echo "[guard] restarting in 5s"; sleep 5; done ) &
+( set +e; while true; do python $RT/watchdog.py; echo "[doctor] restarting in 5s"; sleep 5; done ) &
 
 # the console address is kept in a private file (install.sh info reads it); it is never printed to the platform log
 ( umask 077; echo "${PUBLIC_ORIGIN}${WAVE_PANEL}/" > /var/lib/marzban/wave_panel.txt ) 2>/dev/null || true

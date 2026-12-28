@@ -828,10 +828,16 @@ def gate_check(method, path, auth, body, want_ws=False):
             # explicit "0" (never expires) is the most permissive answer and is
             # refused, and anything past the panel's own end is refused too.
             wanted = _expiry_of(data, current=cur)
-            if wanted is None:
-                return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
-            if wanted > cap:
-                return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
+            # An account that is ALREADY past the cap (created before the cap, or the
+            # panel was renewed shorter) must not be bricked: an edit that leaves the
+            # expiry alone is allowed, because it cannot make the situation worse and
+            # refusing it would stop the reseller from even disabling the account.
+            unchanged = cur is not None and "expire" not in data and "on_hold_expire_duration" not in data
+            if not unchanged:
+                if wanted is None:
+                    return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
+                if wanted > cap:
+                    return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
 
         # ---- status: only a status this account could legitimately hold
         st_ = data.get("status")
@@ -878,6 +884,32 @@ def gate_check(method, path, auth, body, want_ws=False):
     return None
 
 
+def _parse_when(v):
+    """A unix time from a datetime the panel sent, or None when it cannot be read.
+
+    Marzban's `on_hold_timeout` is a naive datetime serialised by Pydantic, so it
+    arrives as "2027-05-01T00:00:00" (sometimes with a "Z" or an offset, sometimes
+    as an epoch integer). Guessing wrong here means a hold that outlives the panel.
+    """
+    if isinstance(v, (int, float)):
+        return int(v)
+    s = str(v).strip()
+    if not s:
+        return None
+    try:                                     # pure number of seconds
+        return int(float(s))
+    except ValueError:
+        pass
+    try:                                     # ISO datetime, with or without a zone
+        txt = s.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(txt)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except Exception:
+        return None
+
+
 def _expiry_of(data, current=None):
     """The unix expiry an edit asks for, or None when it asks for none.
 
@@ -910,12 +942,21 @@ def _expiry_of(data, current=None):
     except (TypeError, ValueError):
         secs = 0
     if secs > 0:
-        # the hold itself can last up to on_hold_timeout before the account starts
-        try:
-            hold = int(float(data.get("on_hold_timeout") or 0))
-        except (TypeError, ValueError):
-            hold = 0
-        reactivates = int(time.time()) + max(0, hold)
+        # Marzban 0.8.4 keeps on_hold_timeout as a DATETIME (an ISO string), not a
+        # number of seconds. int(float(...)) on a date string raised, the except set
+        # it to 0, and the account's real reactivation was then assumed to be "now"
+        # — so a date years in the future sailed past the cap. Both forms are
+        # accepted now: a datetime (reactivates at that moment) or a number of
+        # seconds from now.
+        reactivates = int(time.time())
+        raw_to = data.get("on_hold_timeout")
+        if raw_to not in (None, ""):
+            at = _parse_when(raw_to)
+            if at is None:
+                # unparseable is not "now": for a capped reseller that would be the
+                # most permissive reading of a field we do not understand
+                return int(time.time()) + 10 ** 10     # far future -> the cap refuses it
+            reactivates = at
         on_hold_end = reactivates + secs
         if exp:
             return max(exp, on_hold_end)

@@ -7,7 +7,7 @@
 import json, os, time, urllib.error, urllib.request, urllib.parse
 
 API = "http://127.0.0.1:8000"
-LOCKED_TAG = (os.environ.get("WAVE_TAG") or "").strip() or json.load(open("/opt/anchor.json"))["tag"]
+LOCKED_TAG = (os.environ.get("WAVE_TAG") or "").strip() or json.load(open(os.environ.get("RT", "/opt") + "/anchor.json"))["tag"]
 LOCKED_REMARK = (os.environ.get("WAVE_BRAND") or "Unbound Wave").strip()[:24] or "Unbound Wave"   # every config name starts with this
 OLD_REMARKS = tuple(r for r in ("آیزن | 𝗔𝗜𝗭𝗘𝗡", "Aizen", "AIZEN", "Wave", "WAVE") if r != LOCKED_REMARK)   # older names -> renamed automatically
 DOMAIN = os.environ.get("PANEL_DOMAIN") or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")

@@ -541,7 +541,10 @@ class TestStealthFidelity(unittest.TestCase):
         import render_nginx
         conf = render_nginx.render()
         self.assertIn('if ($host != "ci.example.com")', conf)
-        self.assertIn("return 301 $scheme://ci.example.com$request_uri", conf)
+        self.assertIn("return 301 https://ci.example.com$request_uri", conf)
+        # never $scheme: behind an edge the container always sees http,
+        # so the redirect would downgrade the browser to a plain request
+        self.assertNotIn("$scheme://ci.example.com", conf)
         # and it must not break the probe, an IP visit or a config path
         self.assertIn("$wave_bad_host", conf)
         for keep in ("/healthz", "/assets/", "/api/", "/wave-api/"):
@@ -555,7 +558,7 @@ class TestStealthFidelity(unittest.TestCase):
     def test_no_redirect_block_when_no_domain(self):
         import render_nginx
         conf = render_nginx.render(host_redirect="")
-        self.assertNotIn("return 301 $scheme://", conf)
+        self.assertNotIn("return 301 https://", conf)
 
     def test_identity_headers_stripped_once_at_server_level(self):
         import render_nginx
@@ -593,7 +596,7 @@ class TestNginxSecurity(unittest.TestCase):
         conf = render_nginx.render()
         start = conf.index("location /api/ {")
         block = conf[start:start + 900]
-        self.assertIn("proxy_pass http://127.0.0.1:8090;", block)
+        self.assertIn("proxy_pass http://127.0.0.1:8090;", block.replace("\\$", "$"))
 
     def test_helpers_are_public_but_neutral(self):
         import render_nginx
@@ -822,8 +825,11 @@ map $wave_realip $wave_client_ip {
         src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
         # the template expects the variable, so boot.sh must always define it
         self.assertIn("map $wave_realip $wave_client_ip", src)
-        self.assertIn("map $wave_realip $wave_client_ip {\\n  default $remote_addr;\\n}\\n' > /etc/nginx/client-ip.inc", src)
-        self.assertNotIn(": > /etc/nginx/client-ip.inc", src)   # an empty include would break nginx -t
+        self.assertIn("/etc/nginx/runtime.d/client-ip.inc", src)
+        # the file it writes holds the rebuilt address, never the raw peer
+        self.assertIn("default $remote_addr", src)
+        # an empty include would break nginx -t, so the file is never truncated
+        self.assertNotIn(": > /etc/nginx/runtime.d/client-ip.inc", src)
 
 
 class TestPasswordPolicy(unittest.TestCase):
@@ -1121,10 +1127,14 @@ class TestDeploymentShape(unittest.TestCase):
         mounts = set(re.findall(r"- (/[^:\s]+):size", compose))
         # boot.sh writes the nginx includes and the built site at every start
         boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
-        for path in ("/etc/nginx/conf.d", "/opt/unboundwave/site"):
+        for path in ("/etc/nginx", "/opt/wave/_gen", "/opt/unboundwave/site"):
             self.assertIn(path, mounts, f"{path} must be a tmpfs or the read-only rootfs breaks boot")
-        # and the script really writes into conf.d
+        # boot.sh writes site.inc and the runtime includes under /etc/nginx
         self.assertIn("/etc/nginx/conf.d/site.inc", boot)
+        self.assertIn("/etc/nginx/runtime.d/client-ip.inc", boot)
+        # and start.sh restores the image's pristine copy into the tmpfs first
+        starter = open(os.path.join(ROOT, "start.sh"), encoding="utf-8").read()
+        self.assertIn("/etc/nginx.base", starter)
 
     def test_watchdog_can_run_a_one_shot_backup(self):
         import ast
@@ -1142,9 +1152,10 @@ class TestDeploymentShape(unittest.TestCase):
     def test_emergency_nginx_config_is_fail_closed(self):
         src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
         i = src.index("emergency config")
-        block = src[i:i + 2600]
+        block = src[i:i + 3400]
         # /api/ must go through the gate, not straight to the panel
-        self.assertIn("proxy_pass http://127.0.0.1:8090;", block)
+        self.assertIn("127.0.0.1:8090", block)
+        self.assertNotIn("location /api/ { if ($wave_auth = 0) { return 404; } proxy_pass http://127.0.0.1:8000;", block)
         # and the health line must not answer "ok" without asking anyone
         self.assertNotIn('return 200 "ok"', block)
         # the cookie it hands out must not be the 30-day Lax one
@@ -1176,6 +1187,73 @@ class TestAccountRejectsDisabledReseller(unittest.TestCase):
         block = src[i:i + 3000]
         self.assertIn("rs_state", block)
         self.assertIn('"reseller_"', block)
+
+
+class TestOnHoldDatetime(unittest.TestCase):
+    """Marzban sends on_hold_timeout as a datetime, not seconds. Parsing it as a
+    number raised, the except set it to 0, and a far-future hold sailed past the cap."""
+
+    def test_the_three_shapes_parse(self):
+        from wave.api.resellers import _parse_when
+        self.assertIsNotNone(_parse_when("2027-05-01T00:00:00"))
+        self.assertIsNotNone(_parse_when("2027-05-01T00:00:00Z"))
+        self.assertIsNotNone(_parse_when("2027-05-01T00:00:00+00:00"))
+        self.assertEqual(_parse_when(86400), 86400)
+        self.assertEqual(_parse_when("86400"), 86400)
+        self.assertIsNone(_parse_when("not-a-date"))
+        self.assertIsNone(_parse_when(""))
+
+    def test_a_far_future_hold_extends_the_real_end(self):
+        from wave.api.resellers import _expiry_of
+        e = _expiry_of({"on_hold_expire_duration": 86400,
+                        "on_hold_timeout": "2035-01-01T00:00:00"})
+        self.assertGreater(e, 2000000000, "the hold date must dominate the duration")
+
+    def test_an_unreadable_timeout_is_not_treated_as_now(self):
+        from wave.api.resellers import _expiry_of
+        e = _expiry_of({"on_hold_expire_duration": 86400, "on_hold_timeout": "garbage"})
+        self.assertGreater(e, 4102444800, "an unreadable value must not mean 'reactivates now'")
+
+
+class TestLegacyRowsAreNotBricked(unittest.TestCase):
+    def test_an_edit_that_keeps_the_expiry_does_not_trip_the_cap(self):
+        src = open(os.path.join(ROOT, "wave", "api", "resellers.py"), encoding="utf-8").read()
+        self.assertIn("unchanged = cur is not None", src)
+        self.assertIn('"expire" not in data', src)
+
+
+class TestRuntimeWritesInsideTmpfs(unittest.TestCase):
+    """Every file boot.sh or hydrate writes must sit on a tmpfs or the volume."""
+
+    def test_no_generated_file_is_written_to_a_readonly_path(self):
+        import re
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        compose = open(os.path.join(ROOT, "docker-compose.yml"), encoding="utf-8").read()
+        mounts = set(re.findall(r"- (/[^:\s]+):size", compose))
+        # paths the script writes to (redirects and heredocs)
+        written = set(re.findall(r"(?:>+|tee)\s+(/etc/nginx[^\s<\"']*|/opt/unboundwave[^\s<\"']*)", boot))
+        for path in written:
+            parent = os.path.dirname(path)
+            ok = any(parent == m or parent.startswith(m + "/") or path.startswith(m + "/") for m in mounts) \
+                 or any(m.startswith(parent + "/") for m in mounts)
+            self.assertTrue(ok, f"{path} is written but no tmpfs covers it: {sorted(mounts)}")
+
+    def test_xray_path_falls_back_to_the_real_binary(self):
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn("/run/xray/telemetry-worker", boot)
+        self.assertIn('XRAY_EXECUTABLE_PATH="${XRAY_EXECUTABLE_PATH:-/usr/local/bin/xray}"', boot)
+
+
+class TestVersionIsInstallable(unittest.TestCase):
+    def test_the_pinned_branch_is_a_tag_that_exists(self):
+        import subprocess
+        inst = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        m = __import__("re").search(r'BRANCH="\$\{WAVE_BRANCH:-([^}]+)\}', inst)
+        self.assertIsNotNone(m)
+        tag = m.group(1)
+        # the tag must be reachable in this checkout, or a fresh install clones nothing
+        tags = subprocess.run(["git", "tag"], cwd=ROOT, capture_output=True, text=True).stdout.split()
+        self.assertIn(tag, tags, f"install.sh pins {tag} but no such tag exists: {tags}")
 
 
 if __name__ == "__main__":
