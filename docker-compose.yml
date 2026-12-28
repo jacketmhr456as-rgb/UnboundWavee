@@ -46,6 +46,15 @@ services:
       - /tmp:size=64m,mode=1777
       - /var/log:size=16m,mode=0755
       - /var/cache/nginx:size=32m,mode=0755
+      # boot.sh renders the nginx site block and the console config here, and the
+      # site builder writes the decoy pages under /opt/unboundwave/site. Both are
+      # generated at every start, so they live in memory rather than the image:
+      # with a read-only rootfs and no tmpfs on these two paths the stack cannot
+      # come up at all (it would crash-loop on "Read-only file system").
+      - /etc/nginx/conf.d:size=4m,mode=0755
+      - /etc/nginx/runtime.d:size=4m,mode=0755
+      - /opt/unboundwave/site:size=32m,mode=0755
+      - /opt/unboundwave/templates:size=8m,mode=0755
     # a bounded container: one website + one panel does not need unlimited threads,
     # processes or memory, and a runaway piece cannot starve the host
     pids_limit: 512

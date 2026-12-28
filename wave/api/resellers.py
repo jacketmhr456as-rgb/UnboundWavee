@@ -820,12 +820,13 @@ def gate_check(method, path, auth, body, want_ws=False):
         # later reactivation. "0 / empty / missing" means "no expiry", which is the
         # most permissive value there is, so it is capped too: a reseller with an
         # expiry date may not create an account that never expires.
-        if m["expire"]:
+        if m["expire"] and method != "DELETE":
             cap = int(m["expire"])
-            # A missing or zero expiry is the MOST permissive answer there is (never
-            # expires), so a reseller whose own panel expires may not produce one.
-            # Only an explicit expiry inside the cap is accepted, and the "on hold
-            # for N seconds" form counts as an expiry too.
+            # A DELETE has no expiry to check (the row is going away), so it is left
+            # alone: capping it was refusing every delete a capped reseller made.
+            # For a create or edit, a missing field keeps the row's own expiry, an
+            # explicit "0" (never expires) is the most permissive answer and is
+            # refused, and anything past the panel's own end is refused too.
             wanted = _expiry_of(data, current=cur)
             if wanted is None:
                 return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
@@ -851,11 +852,14 @@ def gate_check(method, path, auth, body, want_ws=False):
             new = int(float(data.get("data_limit") or 0))
         except (TypeError, ValueError):
             return None                               # not a number: the panel shows its own validation error
-        if new <= 0 and is_active_next:
-            # active-next never carries a data_limit; it is charged by the allowance
-            # the NEXT plan will grant. Without that number there is nothing to
-            # compare against the remaining quota, so the request is refused with a
-            # message that says exactly that (the old one talked about "unlimited").
+        if is_active_next:
+            # A "next plan" is charged by the allowance that plan will grant — a
+            # number this gate cannot see and cannot verify. Taking a data_limit
+            # from the request body would be charged for a figure the panel then
+            # ignores (it applies the stored plan), so a reseller could pass a cap
+            # check with a tiny number and get a large plan. With no trustworthy
+            # number to charge against, the route stays closed for a capped
+            # reseller; the main admin can grant the next plan from the panel.
             return 403, MSG["next_needs_quota"]
         if new <= 0 and not on_hold_set:
             # an explicit "unlimited" or a missing limit on a create/edit is refused:
@@ -875,29 +879,64 @@ def gate_check(method, path, auth, body, want_ws=False):
 
 
 def _expiry_of(data, current=None):
-    """The unix expiry a create/edit asks for, or None when it asks for none.
+    """The unix expiry an edit asks for, or None when it asks for none.
 
-    `expire` is the field Marzban uses; `on_hold_expire_duration` (seconds from now)
-    is what it uses for an account parked "on hold", and that one reactivates later
-    without passing this gate again — so it is treated as an expiry too.
+    Rules, and why:
+      * `expire` absent from the body -> the edit does not touch the expiry. The
+        row's current value stands (None if there is no row yet), so a PUT that
+        only changes the volume does not trip the cap, and a DELETE has nothing to
+        check at all.
+      * `expire` present and 0/empty -> an explicit "never expires". That is the
+        most permissive answer, so it is capped (it may exceed the panel's end).
+      * `on_hold_expire_duration` present -> the account reactivates at
+        now + on_hold_timeout + duration (Marzban restarts it after the hold
+        timeout, or on the first connection), and it then lives for `duration`.
+        So its real end is that sum, and the sum is what the cap is compared to.
+        Taking only now + duration let a long `on_hold_timeout` carry it past the
+        panel's own expiry.
     """
-    try:
+    has_expire = "expire" in data
+    exp = 0
+    if has_expire:
         raw = data.get("expire")
-        if raw in (None, "", 0, "0"):
-            exp = 0
-        else:
-            exp = int(float(raw))
-    except (TypeError, ValueError):
-        exp = 0
-    if exp:
-        return exp
-    # an "on hold" account reactivates after N seconds: that moment is its expiry
+        if raw not in (None, "", 0, "0"):
+            try:
+                exp = int(float(raw))
+            except (TypeError, ValueError):
+                exp = 0
+
     try:
         secs = int(float(data.get("on_hold_expire_duration") or 0))
     except (TypeError, ValueError):
         secs = 0
     if secs > 0:
-        return int(time.time()) + secs
+        # the hold itself can last up to on_hold_timeout before the account starts
+        try:
+            hold = int(float(data.get("on_hold_timeout") or 0))
+        except (TypeError, ValueError):
+            hold = 0
+        reactivates = int(time.time()) + max(0, hold)
+        on_hold_end = reactivates + secs
+        if exp:
+            return max(exp, on_hold_end)
+        if has_expire:
+            return on_hold_end            # explicit "no expire" plus a hold
+        # neither field present at all: only the hold moves the expiry
+        return on_hold_end if ("on_hold_expire_duration" in data) else None
+
+    if has_expire:
+        # an explicit 0 means "never expires": the most permissive answer there is,
+        # so it is reported as unbounded (None) and the cap refuses it for a reseller
+        # whose own panel does expire. A create with expire=0 is exactly the way to
+        # hand out an account that outlives the tenant.
+        return exp if exp else None
+    # the body says nothing about expiry: keep whatever the row has
+    if current is not None:
+        try:
+            cur_exp = int(getattr(current, "expire", 0) or 0)
+        except (TypeError, ValueError):
+            cur_exp = 0
+        return cur_exp if cur_exp else None
     return None
 
 

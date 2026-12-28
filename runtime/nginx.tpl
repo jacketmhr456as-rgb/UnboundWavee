@@ -6,6 +6,27 @@
 # the panel gate map concatenates cookie + header values; give it room (nginx default 64 is too small)
 map_hash_bucket_size 128;
 map_hash_max_size 512;
+# 🔕 the access log is the one place the secret paths could quietly leak: a proxy
+# log, a platform log drain, a support bundle. The log keeps the method, the
+# status, the size and the address — everything an operator needs to see that the
+# site is healthy — and replaces the path of the console, the subscription and
+# every config with a placeholder. A request to an ordinary page is logged as
+# itself.
+map $request_uri $wave_log_path {
+    default                          $request_uri;
+    "~^__PANEL__"                    "/[console]";
+    "~^/__SUB__/"                    "/[subscription]";
+    "~^__P_CORE__"                   "/[realtime]";
+    "~^__P_V__"                      "/[realtime]";
+    "~^__P_M__"                      "/[realtime]";
+    "~^__P_T__"                      "/[realtime]";
+    "~^__P_U__"                      "/[realtime]";
+    "~^__P_X__"                      "/[realtime]";
+    "~^__P_S__"                      "/[realtime]";
+}
+log_format wave_safe '$remote_addr - $remote_user [$time_local] "$request_method $wave_log_path $server_protocol" '
+                     '$status $body_bytes_sent "$http_referer" "$http_user_agent"';
+access_log /var/log/nginx/access.log wave_safe;
 # real-origin body/range behaviour (http level, where nginx expects it)
 max_ranges 8;
 client_max_body_size 50m;
@@ -45,7 +66,7 @@ server {
   # plain HTTP/1.1 + h2c: no backlog, no reuseport (both break accept inside container
   # network namespaces / nginx 1.22). http2 stays: XHTTP inbound needs it, WebSocket does not.
   listen 8080 http2 default_server;
-  include /etc/nginx/listen-extra.inc;
+  include /etc/nginx/conf.d/listen-extra.inc;
 
   server_name _;
   server_tokens off;
@@ -120,7 +141,7 @@ server {
   location = /api/v1/version { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"version":"2.0.0"}'; }
 
   # ---------------------------------------------------------------- the website everyone sees
-  include /etc/nginx/site.inc;
+  include /etc/nginx/conf.d/site.inc;
 
   # ---------------------------------------------------------------- subscription (token protected by Marzban itself)
   location ^~ /__SUB__/ {
@@ -230,9 +251,9 @@ server {
     access_log off;
   }
   # old paths of WAVE v12 and before (only when WAVE_OLD_PATHS=1)
-  include /etc/nginx/legacy-routes.inc;
+  include /etc/nginx/conf.d/legacy-routes.inc;
   # relay to another core server (only when WAVE_RELAY_TARGET is set)
-  include /etc/nginx/forward.inc;
+  include /etc/nginx/conf.d/forward.inc;
 
   # ---------------------------------------------------------------- panel (secret path + cookie)
   location = __PANEL__ { return 302 __PANEL__/; }
@@ -321,28 +342,14 @@ server {
     limit_req zone=wave_login burst=10 nodelay;
     proxy_pass http://127.0.0.1:8090; include /etc/nginx/api-forward.inc;
     # The login is fail-closed: a dead gate must not skip the "disabled reseller"
-    # check or the per-account lock counters. That is right for a reseller, but the
-    # console UI posts here too, so the owner would be locked out as well.
-    # The owner's own path is the console: __PANEL__/api/ below is proxied straight
-    # to the panel and needs the panel cookie, which only the console path sets.
+    # check or the per-account lock counters. Marzban's console posts here too, so
+    # while the account service restarts the owner cannot sign in either — that is
+    # the accepted cost of not having a second, ungated door into the panel. (An
+    # earlier attempt proxied the console's own /api/ straight to the panel; it did
+    # not work, because Marzban serves its API at /api/ and not under the dashboard
+    # path, and making it work would have let any reseller skip the gate entirely:
+    # the same cookie is handed out by __PANEL__/agent/.)
     error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
-  }
-  # the console's own API calls (login, dashboard, live logs) go straight to the
-  # panel. Reaching this needs the panel cookie, which requires the console path,
-  # so a reseller never gets here without having opened the console first — and the
-  # gate already saw and judged the reseller login on /api/admin/token above.
-  location ^~ __PANEL__/api/ {
-    if ($wave_auth = 0) { return 404; }
-    proxy_pass http://127.0.0.1:8000;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection $conn_up;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto https;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_hide_header Server;
-    proxy_read_timeout 1h;
-    add_header Cache-Control "no-store" always;
   }
   location = /api/user {
     if ($wave_auth = 0) { return 404; }

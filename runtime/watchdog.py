@@ -309,69 +309,77 @@ def write_status(parts):
 RAM_LIMIT = 97            # % of the container memory (a restart drops every user at once, so only when memory is really almost gone)
 last_ram_fix = 0
 
-time.sleep(60)  # let everything boot first
-log(f"online, watching nginx / panel / {len(WS_PATHS)} inbounds: {', '.join(WS_PATHS)}")
-panel_fail = xray_fail = 0
-loop = 0
-last_backup = 0
-while True:
-    # daily backup (first one 10 minutes after start)
-    if time.time() - last_backup > 86400 and loop >= 40:
-        try:
-            daily_backup()
-            last_backup = time.time()
-        except Exception as e:
-            log(f"backup failed: {e}")
-            last_backup = time.time() - 86400 + 3600   # try again in an hour, not tomorrow
-    # nginx
-    if not up(PORTS["nginx"]):
-        log("nginx down -> restarting nginx")
-        subprocess.call(["nginx", "-s", "stop"], stderr=subprocess.DEVNULL)
-        time.sleep(1)
-        subprocess.call(["nginx"])
-    # subscription page
-    if os.path.exists(SUB_G) and not sub_ok():
-        sub_heal()
-    if os.path.exists(DON_G):
-        don_heal()
-    # panel
-    if http_ok(API + DASH):
-        panel_fail = 0
-    else:
-        panel_fail += 1
-        log(f"panel not responding ({panel_fail}/3)")
-        if panel_fail >= 3:
-            log("panel frozen -> restarting container")
+
+def watch():
+    """the long-running loop. It is a function, not module-level code, because
+    `--backup-now` has to be reachable: with the sleep and the while at module
+    level, the one-shot call below could never run (the process slept for a minute
+    and then looped forever) and `install.sh backup` hung, then started a SECOND
+    watchdog."""
+    global last_ram_fix
+    time.sleep(60)  # let everything boot first
+    log(f"online, watching nginx / panel / {len(WS_PATHS)} inbounds: {', '.join(WS_PATHS)}")
+    panel_fail = xray_fail = 0
+    loop = 0
+    last_backup = 0
+    while True:
+        # daily backup (first one 10 minutes after start)
+        if time.time() - last_backup > 86400 and loop >= 40:
             try:
-                os.kill(int(open("/run/wave/marzban.pid").read().strip()), signal.SIGKILL)
+                daily_backup()
+                last_backup = time.time()
             except Exception as e:
-                log(f"could not stop panel: {e}")
+                log(f"backup failed: {e}")
+                last_backup = time.time() - 86400 + 3600   # try again in an hour, not tomorrow
+        # nginx
+        if not up(PORTS["nginx"]):
+            log("nginx down -> restarting nginx")
+            subprocess.call(["nginx", "-s", "stop"], stderr=subprocess.DEVNULL)
+            time.sleep(1)
+            subprocess.call(["nginx"])
+        # subscription page
+        if os.path.exists(SUB_G) and not sub_ok():
+            sub_heal()
+        if os.path.exists(DON_G):
+            don_heal()
+        # panel
+        if http_ok(API + DASH):
             panel_fail = 0
-    # xray inbounds: port check every 15s, real WebSocket handshake every 60s (keeps Xray logs clean)
-    loop += 1
-    deep = loop % 4 == 1
-    down = [n for n in WS_PATHS if not up(PORTS[n]) or (deep and n not in HTTP_ONLY and not ws_ok(WS_PATHS[n]))]
-    if down and panel_fail == 0:
-        xray_fail += 1
-        if xray_fail >= 2:
-            fix_xray(f"xray inbounds down {down}")
+        else:
+            panel_fail += 1
+            log(f"panel not responding ({panel_fail}/3)")
+            if panel_fail >= 3:
+                log("panel frozen -> restarting container")
+                try:
+                    os.kill(int(open("/run/wave/marzban.pid").read().strip()), signal.SIGKILL)
+                except Exception as e:
+                    log(f"could not stop panel: {e}")
+                panel_fail = 0
+        # xray inbounds: port check every 15s, real WebSocket handshake every 60s (keeps Xray logs clean)
+        loop += 1
+        deep = loop % 4 == 1
+        down = [n for n in WS_PATHS if not up(PORTS[n]) or (deep and n not in HTTP_ONLY and not ws_ok(WS_PATHS[n]))]
+        if down and panel_fail == 0:
+            xray_fail += 1
+            if xray_fail >= 2:
+                fix_xray(f"xray inbounds down {down}")
+                xray_fail = 0
+        else:
             xray_fail = 0
-    else:
-        xray_fail = 0
-    # RAM: restart Xray gently before memory runs out (at most once every 15 min)
-    try:
-        used, limit = memory()
-        if limit and used * 100 / limit >= RAM_LIMIT and time.time() - last_ram_fix > 900:
-            last_ram_fix = time.time()
-            fix_xray(f"memory {round(used * 100 / limit)}% full")
-    except Exception as e:
-        log(f"ram check failed: {e}")
-    # live status for /wave-status
-    parts = {"nginx": up(PORTS["nginx"]), "panel": panel_fail == 0, "subscription page": sub_ok() if os.path.exists(SUB_G) else True}
-    for n in WS_PATHS:
-        parts[n] = n not in down
-    write_status(parts)
-    time.sleep(15)
+        # RAM: restart Xray gently before memory runs out (at most once every 15 min)
+        try:
+            used, limit = memory()
+            if limit and used * 100 / limit >= RAM_LIMIT and time.time() - last_ram_fix > 900:
+                last_ram_fix = time.time()
+                fix_xray(f"memory {round(used * 100 / limit)}% full")
+        except Exception as e:
+            log(f"ram check failed: {e}")
+        # live status for /wave-status
+        parts = {"nginx": up(PORTS["nginx"]), "panel": panel_fail == 0, "subscription page": sub_ok() if os.path.exists(SUB_G) else True}
+        for n in WS_PATHS:
+            parts[n] = n not in down
+        write_status(parts)
+        time.sleep(15)
 
 
 if __name__ == "__main__":

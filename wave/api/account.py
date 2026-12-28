@@ -169,6 +169,18 @@ def change_account(body):
     if not ok_login:
         failed(key)
         return 401, "wrong_current"
+    # A reseller whose panel is disabled or expired must not be able to mint a fresh
+    # token by changing its own password: that path skipped the gate entirely. The
+    # register is the authority, the same one the gate reads.
+    try:
+        from wave.api.resellers import rs_load, rs_meta, rs_state
+        reg = rs_load()
+        if cu in reg:
+            st = rs_state(rs_meta(reg, cu))
+            if st != "active":
+                return 403, "reseller_" + st
+    except Exception as e:
+        print(f"[account] state check skipped ({e})", flush=True)
     if not USER_RE.match(nu):
         return 400, "bad_username"
     _pw = password_problem(np)

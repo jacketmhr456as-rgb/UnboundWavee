@@ -47,7 +47,14 @@ RUN ( grep -q 'gzip on' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;
 RUN sed -i 's/json\.dumps(extra)/json.dumps(extra, separators=(",", ":"))/g' /code/app/subscription/v2ray.py \
  && grep -c 'separators=(",", ":")' /code/app/subscription/v2ray.py
 # one-port VPS mode: nginx stream (SNI routing) is loaded from the main config; empty in edge mode
-RUN echo 'include /etc/nginx/edge-stream.conf;' >> /etc/nginx/nginx.conf && touch /etc/nginx/edge-stream.conf /etc/nginx/client-ip.inc /etc/nginx/forward.inc /etc/nginx/legacy-routes.inc /etc/nginx/listen-extra.inc
+# conf.d and the generated includes live on a tmpfs at run time (docker-compose
+# read_only), so the image only creates the directories: an empty file baked
+# into the image would be shadowed by the mount anyway.
+RUN echo 'include /etc/nginx/edge-stream.conf;' >> /etc/nginx/nginx.conf \
+ && mkdir -p /etc/nginx/conf.d /etc/nginx/runtime.d \
+ && touch /etc/nginx/edge-stream.conf /etc/nginx/client-ip.inc \
+      /etc/nginx/conf.d/forward.inc /etc/nginx/conf.d/legacy-routes.inc /etc/nginx/conf.d/listen-extra.inc \
+ && touch /etc/nginx/conf.d/site.inc
 # Caddy: automatic HTTPS for VPS mode (real certificate on port 443, self-signed on any other port).
 # Version-pinned download from the GitHub release, verified against a pinned SHA-256
 # before it is used; the binary must run or the stage fails loudly.

@@ -4,6 +4,37 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-28
+
+### Fixed
+- a `status` field in a reseller write no longer crashes the gate (it read `cur`
+  before it was assigned, so every user form answered 503)
+- the expiry cap covers the "never expires" case and an `on_hold` account's real
+  end (now + hold timeout + duration), and no longer blocks a DELETE or an edit
+  that does not touch the expiry
+- `install.sh backup` no longer hangs: the watchdog's one-shot handler was
+  unreachable behind a module-level sleep and loop
+- a read-only rootfs no longer stops the stack from booting: the generated nginx
+  includes and the built site live on a tmpfs
+- the emergency nginx config is fail-closed (it used to send /api/ straight to the
+  panel with no gate and answer "ok" without asking anything)
+- the console no longer has a direct, ungated API path (it could not work, and
+  making it work would have let a reseller skip the gate)
+- the host redirect uses https (behind an edge `$scheme` is always http, which
+  downgraded every wrong-Host request) and never emits an empty alternation
+- a disabled or expired reseller can no longer mint a token by changing its own
+  password
+- `active-next` stays closed for a capped reseller: the body's `data_limit` is not
+  the plan the panel actually applies
+
+### Changed
+- the access log replaces the console, subscription and config paths with a
+  placeholder, so a log drain or a support paste cannot leak them
+- `install.sh benchmark` prints the transport name, not the secret path
+- the gate cookie carries two independent halves, lives 12 hours and is
+  SameSite=Strict; an existing install keeps its key and has the second half
+  minted on load
+
 ## [Unreleased]
 
 ### Added

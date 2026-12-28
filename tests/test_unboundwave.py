@@ -522,15 +522,16 @@ class TestHostRedirectExemptions(unittest.TestCase):
         self.assertIn("[0-9a-fA-F:]", src)
 
 
-class TestConsoleLoginSurvivesGateDown(unittest.TestCase):
-    def test_console_api_bypasses_the_gate(self):
+class TestNoUngatedConsoleApi(unittest.TestCase):
+    def test_the_console_has_no_direct_api_path(self):
+        """An earlier attempt proxied __PANEL__/api/ straight to the panel so the
+        owner could sign in while the gate restarted. It could not work (Marzban
+        serves its API at /api/, not under the dashboard path) and making it work
+        would have let any reseller skip the gate, because __PANEL__/agent/ hands
+        out the same cookie. It must stay gone."""
         import render_nginx
         conf = render_nginx.render()
-        i = conf.index("location ^~ /portal/abc123def456/api/")
-        block = conf[i:conf.index("}", conf.index("add_header Cache-Control", i)) + 1]
-        self.assertIn("proxy_pass http://127.0.0.1:8000;", block)
-        self.assertNotIn("8090", block)
-        self.assertIn("if ($wave_auth = 0) { return 404; }", block)
+        self.assertNotIn("location ^~ /portal/abc123def456/api/", conf)
 
 
 class TestStealthFidelity(unittest.TestCase):
@@ -597,8 +598,10 @@ class TestNginxSecurity(unittest.TestCase):
     def test_helpers_are_public_but_neutral(self):
         import render_nginx
         conf = render_nginx.render()
-        # never a Referer check (headers are attacker-controlled)
-        self.assertNotIn("$http_referer", conf)
+        # never a Referer CHECK (headers are attacker-controlled). $http_referer may
+        # appear in the access-log format, which records rather than trusts it.
+        self.assertNotIn("if ($http_referer", conf)
+        self.assertNotIn("$http_referer ~", conf)
         # a user's own subscription page must work without the panel cookie, so the
         # three helpers are reachable; there is no cookie gate left on them
         self.assertIn("location = /assets/ping", conf)
@@ -1106,6 +1109,73 @@ class TestTrafficMorphing(unittest.TestCase):
     def test_benchmark_command_exists(self):
         src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
         self.assertIn("benchmark)", src)
+
+
+class TestDeploymentShape(unittest.TestCase):
+    """Things that made the stack unable to start or to back up."""
+
+    def test_readonly_rootfs_has_tmpfs_on_every_generated_path(self):
+        import re
+        compose = open(os.path.join(ROOT, "docker-compose.yml"), encoding="utf-8").read()
+        self.assertIn("read_only: true", compose)
+        mounts = set(re.findall(r"- (/[^:\s]+):size", compose))
+        # boot.sh writes the nginx includes and the built site at every start
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        for path in ("/etc/nginx/conf.d", "/opt/unboundwave/site"):
+            self.assertIn(path, mounts, f"{path} must be a tmpfs or the read-only rootfs breaks boot")
+        # and the script really writes into conf.d
+        self.assertIn("/etc/nginx/conf.d/site.inc", boot)
+
+    def test_watchdog_can_run_a_one_shot_backup(self):
+        import ast
+        src = open(os.path.join(ROOT, "runtime", "watchdog.py"), encoding="utf-8").read()
+        tree = ast.parse(src)
+        # nothing at module level may block: the old time.sleep(60) + while True made
+        # --backup-now unreachable and `install.sh backup` hung
+        for node in tree.body:
+            self.assertNotIsInstance(node, ast.While, "module-level while blocks --backup-now")
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                name = getattr(node.value.func, "attr", "") or getattr(node.value.func, "id", "")
+                self.assertNotEqual(name, "sleep", "module-level sleep blocks --backup-now")
+        self.assertIn("def watch()", src)
+
+    def test_emergency_nginx_config_is_fail_closed(self):
+        src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        i = src.index("emergency config")
+        block = src[i:i + 2600]
+        # /api/ must go through the gate, not straight to the panel
+        self.assertIn("proxy_pass http://127.0.0.1:8090;", block)
+        # and the health line must not answer "ok" without asking anyone
+        self.assertNotIn('return 200 "ok"', block)
+        # the cookie it hands out must not be the 30-day Lax one
+        self.assertNotIn("Max-Age=2592000", block)
+        self.assertIn("SameSite=Strict", block)
+
+    def test_access_log_hides_the_secret_paths(self):
+        conf = open(os.path.join(ROOT, "runtime", "nginx.tpl"), encoding="utf-8").read()
+        self.assertIn("log_format wave_safe", conf)
+        self.assertIn("$wave_log_path", conf)
+        for marker in ("/[console]", "/[subscription]", "/[realtime]"):
+            self.assertIn(marker, conf)
+
+
+class TestExpiryCap(unittest.TestCase):
+    def test_delete_is_not_capped_and_unlimited_create_is(self):
+        src = open(os.path.join(ROOT, "wave", "api", "resellers.py"), encoding="utf-8").read()
+        self.assertIn('method != "DELETE"', src)          # a delete has no expiry to cap
+        self.assertIn("has_expire", src)                  # absent field keeps the row's value
+        self.assertIn("on_hold_timeout", src)             # the hold delay counts toward the end
+        # an explicit 0 is reported as unbounded, so the cap refuses it
+        self.assertIn("return exp if exp else None", src)
+
+
+class TestAccountRejectsDisabledReseller(unittest.TestCase):
+    def test_change_account_checks_the_register(self):
+        src = open(os.path.join(ROOT, "wave", "api", "account.py"), encoding="utf-8").read()
+        i = src.index("def change_account")
+        block = src[i:i + 3000]
+        self.assertIn("rs_state", block)
+        self.assertIn('"reseller_"', block)
 
 
 if __name__ == "__main__":

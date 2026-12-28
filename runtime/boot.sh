@@ -173,7 +173,7 @@ chmod -R a+rX /opt/unboundwave/site
 SITE_SRC="${WAVE_SITE_SOURCE:-${WAVE_DECOY_UPSTREAM:-}}"
 if [ -n "$SITE_SRC" ]; then
   UP="$(printf '%s' "$SITE_SRC" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##' | tr -cd 'A-Za-z0-9.-')"
-  cat > /etc/nginx/site.inc <<NGX
+  cat > /etc/nginx/conf.d/site.inc <<NGX
 location / {
   proxy_pass https://${UP};
   proxy_ssl_server_name on;
@@ -190,7 +190,7 @@ location / {
 NGX
   echo "[site] decoy = mirror of ${UP}"
 else
-  cat > /etc/nginx/site.inc <<'NGX'
+  cat > /etc/nginx/conf.d/site.inc <<'NGX'
 location / {
   root /opt/unboundwave/site;
   index index.html;
@@ -302,6 +302,14 @@ _panel_path = (os.environ.get("WAVE_PANEL") or "").strip("/")
 _cfg_prefixes = "|".join(os.environ.get("WAVE_P_" + k, "")
                          for k in ("CORE", "V", "M", "T", "U", "X", "S")
                          if re.fullmatch(r"/[A-Za-z0-9/_-]+", os.environ.get("WAVE_P_" + k, "")))
+# an empty alternation would contribute a bare "|" to the regex, and a trailing "|"
+# matches everything — the redirect would then never fire. Only add the group when
+# it actually has entries.
+_keep = ["/healthz", "/assets/", "/api/", "/wave-api/", "/statics/",
+         "/" + _sub_path + "/", "/" + _panel_path + "/", "/wave.css", "/wave.js"]
+if _cfg_prefixes:
+    _keep.append(_cfg_prefixes)
+_keep_re = "|".join(x for x in _keep if x and x != "//")
 # The redirect must never get in the way of the things that legitimately arrive
 # with another Host:
 #   * the platform health probe (Railway asks 127.0.0.1:PORT with no or an IP Host)
@@ -322,10 +330,10 @@ if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[
         # site's own name: the health probe, static assets, the API, the subscription
         # link (an app on another network may resolve the domain differently), the
         # console and every config path. A 301 there would break existing clients.
-        "  if ($request_uri ~* \"^(/healthz|/assets/|/api/|/wave-api/|/statics/|/" + _sub_path + "/|/" + _panel_path + "/|" + _cfg_prefixes + ")\") { set $wave_keep 1; }\n"
+        "  if ($request_uri ~* \"^(" + _keep_re + ")\") { set $wave_keep 1; }\n"
         "  if ($wave_keep = 1) { set $wave_bad_host 0; }\n"
         "  if ($wave_bad_host = 1) {\n"
-        "    return 301 $scheme://" + _dom + "$request_uri;\n"
+        "    return 301 https://" + _dom + "$request_uri;\n"
         "  }")
 else:
     rep["__HOST_REDIRECT__"] = ""
@@ -339,7 +347,7 @@ PY
 # old WAVE v12 paths: only open on an upgraded legacy install (WAVE_OLD_PATHS=0 closes them)
 OLD_DEFAULT=0; [ "$WAVE_LEGACY" = "1" ] && OLD_DEFAULT=1
 if [ "${WAVE_OLD_PATHS:-$OLD_DEFAULT}" = "1" ]; then
-  cat > /etc/nginx/legacy-routes.inc <<NGX
+  cat > /etc/nginx/conf.d/legacy-routes.inc <<NGX
 location = /panel-ws { rewrite ^ ${WAVE_P_CORE} break; proxy_pass http://127.0.0.1:2004; include /etc/nginx/upgrade.inc; }
 location = /vless    { rewrite ^ ${WAVE_P_V} break; proxy_pass http://127.0.0.1:2001; include /etc/nginx/upgrade.inc; }
 location = /vmess    { rewrite ^ ${WAVE_P_M} break; proxy_pass http://127.0.0.1:2002; include /etc/nginx/upgrade.inc; }
@@ -348,7 +356,7 @@ location = /vhu      { rewrite ^ ${WAVE_P_U} break; proxy_pass http://127.0.0.1:
 NGX
   echo "[start] old v12 config paths open (WAVE_OLD_PATHS=0 closes them)"
 else
-  : > /etc/nginx/legacy-routes.inc
+  : > /etc/nginx/conf.d/legacy-routes.inc
 fi
 # 🛰 relay (idea from avaco-railway): forward one XHTTP path of this website to ANOTHER Xray server.
 #    Put WAVE on a web edge (boxd, a CDN, a PaaS) and keep the real Xray on your own VPS:
@@ -357,7 +365,7 @@ fi
 #      WAVE_RELAY_UPSTREAM_PATH=/xhttp-path              XHTTP path on the other server (default: same as public)
 #      WAVE_RELAY_KEY=...                                optional: only requests with header X-Relay-Key pass (16+ chars)
 #    Only GET / POST pass (XHTTP packet-up); client IP and every X-Forwarded-* header are stripped before the backend.
-: > /etc/nginx/forward.inc
+: > /etc/nginx/conf.d/forward.inc
 if [ -n "${WAVE_RELAY_TARGET:-}" ]; then
   RT="${WAVE_RELAY_TARGET%/}"
   RP="/${WAVE_RELAY_PATH#/}"; RP="${RP%/}"
@@ -412,15 +420,15 @@ ${RELAY_LIMIT}  proxy_pass \$wave_relay;
 }
 location = ${RP} { return 404; }
 NGX
-    } > /etc/nginx/forward.inc
+    } > /etc/nginx/conf.d/forward.inc
     echo "[relay] ${RP}/ -> ${RH}${RU}/ (XHTTP packet-up)"
   fi
 fi
 if [ -n "$PORT" ] && [ "$PORT" != "8080" ] && [ "$PORT" -ge 1 ] 2>/dev/null && [ "$PORT" -le 65535 ] 2>/dev/null; then
-  echo "listen ${PORT} http2;" > /etc/nginx/listen-extra.inc
+  echo "listen ${PORT} http2;" > /etc/nginx/conf.d/listen-extra.inc
   echo "[start] PORT=$PORT -> nginx listens on 8080 and $PORT"
 else
-  : > /etc/nginx/listen-extra.inc
+  : > /etc/nginx/conf.d/listen-extra.inc
 fi
 if [ "$WAVE_MODE" = "vps" ]; then
   # plain http on the public port (no TLS): ONLY the subscription, its page helpers and the website. Never the panel.
@@ -576,16 +584,36 @@ map_hash_bucket_size 128;
 map_hash_max_size 512;
 map \$http_upgrade \$conn_up { default upgrade; '' close; }
 map "\$cookie_wave_k:\$cookie_aizen_k:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}:" 1; ":${WAVE_KEY}:" 1; "~:${WAVE_KEY}\$" 1; }
+limit_req_zone \$binary_remote_addr zone=wave_login:10m rate=12r/m;
+limit_req_status 429;
 server {
   listen 8080 default_server;
-  include /etc/nginx/listen-extra.inc;
+  include /etc/nginx/conf.d/listen-extra.inc;
   server_tokens off;
   absolute_redirect off;
-  location = /healthz { access_log off; default_type text/plain; return 200 "ok"; }
-  location ^~ ${WAVE_PANEL}/ { add_header Set-Cookie "wave_k=${WAVE_KEY}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax" always; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; }
+  # 🌡 the health line reports the truth: it asks the panel, it does not answer "ok"
+  # unconditionally. A broken config that still says healthy is worse than a probe
+  # that fails, because the platform then keeps a dead stack alive forever.
+  location = /healthz { access_log off; default_type text/plain; proxy_pass http://127.0.0.1:8090/wave-api/healthz; proxy_connect_timeout 2s; proxy_read_timeout 5s; }
+  location ^~ ${WAVE_PANEL}/ { add_header Set-Cookie "wave_k=${WAVE_KEY}; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict" always; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; }
   location ^~ /statics/ { if (\$wave_auth = 0) { return 404; } proxy_pass http://127.0.0.1:8000; }
-  location /api/ { if (\$wave_auth = 0) { return 404; } proxy_pass http://127.0.0.1:8000; proxy_http_version 1.1; proxy_set_header Upgrade \$http_upgrade; proxy_set_header Connection \$conn_up;
-                   proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; proxy_read_timeout 3600s; }
+  # 🔒 the emergency config must not be a way around the gate. /api/ goes through the
+  # account service exactly as it does in the normal config: this config exists to
+  # keep the console and the subscription reachable, not to hand out an ungated
+  # panel. If the account service is down too, /api/ answers 503 rather than falling
+  # through.
+  location /api/ {
+    if (\$wave_auth = 0) { return 404; }
+    proxy_pass http://127.0.0.1:8090;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection \$conn_up;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_read_timeout 1h;
+    error_page 502 504 = @emergency_down;
+  }
+  location @emergency_down { default_type application/json; add_header Retry-After 3 always; return 503 '{"detail":"سرویس در حال راه‌اندازی دوباره است."}'; }
   location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; }
   location / { return 404; }
 }

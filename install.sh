@@ -17,7 +17,7 @@ REPO="${WAVE_REPO:-https://github.com/jacketmhr456as-rgb/UnboundWavee}"
 # and an update is a deliberate act. `--branch main` opts into tracking the branch.
 # The tag is pinned by version and, when the release shipped a signed annotated tag,
 # by its object — see NOTES in CHANGELOG. Bump this line with every release.
-BRANCH="${WAVE_BRANCH:-v1.3.0}"
+BRANCH="${WAVE_BRANCH:-v1.4.0}"
 DIR="${WAVE_DIR:-/opt/unboundwave}"
 LEGACY_DIR="/opt/aizen-panel"
 MODE="vps"; PORT=""; DOMAIN=""; BRAND=""; CHANNEL=""; REALITY_SNI=""; PANEL_PATH=""; ADMIN_USER=""; ADMIN_PASS=""; HTTP3=""; CMD="install"; ARG=""
@@ -138,11 +138,14 @@ for name, path in paths:
         ok = True
     except Exception:
         ok = False
-    rows.append((name, path, ok, (time.time() - t0) * 1000))
-rows.sort(key=lambda r: (not r[2], r[3]))
-print("  %-6s %-6s %8s  %s" % ("state", "ms", "path", ""))
-for name, path, ok, ms in rows:
-    print("  %-6s %-6.0f %8s  %s" % ("ok" if ok else "no", ms, name, path))
+    rows.append((name, ok, (time.time() - t0) * 1000))
+rows.sort(key=lambda r: (not r[1], r[2]))
+# The path itself is NOT printed: it is the secret part of the config. Anyone who
+# can read this output (a support paste, a CI log, a chat) would otherwise get the
+# exact URLs a scanner is looking for. The transport name is enough to pick one.
+print("  %-6s %-7s %s" % ("state", "ms", "transport"))
+for name, ok, ms in rows:
+    print("  %-6s %-7.0f %s" % ("ok" if ok else "no", ms, name))
 PY
     ' || say "benchmark needs the container files; is it running?"
     exit 0;;
