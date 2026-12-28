@@ -77,7 +77,17 @@ def gunzip_limited(data, limit):
 
 
 def write_private(path, text):
-    """Write one restored file: final mode from the first byte, atomic rename."""
+    """Write one restored file: final mode from the first byte, atomic rename.
+
+    The parent directory is created first. Only docker-compose mounts a tmpfs at
+    /opt/wave/_gen; a plain `docker run` (and Railway, which does not use this
+    compose file) has no such mount, so without this mkdir the very first write
+    raised ENOENT and the container crash-looped. Creating it here makes the
+    loader work under both, and on a read-only rootfs the mkdir fails loudly
+    instead of the write failing with a less obvious message.
+    """
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, mode=0o755, exist_ok=True)
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:

@@ -1283,5 +1283,74 @@ class TestVersionIsInstallable(unittest.TestCase):
         self.assertIn(tag, tags, f"install.sh pins {tag} but no such tag exists: {tags}")
 
 
+class TestBareDockerBoot(unittest.TestCase):
+    """The container must start with a plain `docker run` too, not only under the
+    compose file (which is the only thing that mounts a tmpfs at the hydrate
+    directory). Railway does not use that compose file either."""
+
+    def test_hydrate_creates_its_output_directory(self):
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "does", "not", "exist", "yet")
+            b = os.path.join(d, "b"); os.makedirs(b)
+            subprocess.run([PY, "tools/bundle.py", "runtime", b], cwd=ROOT, check=True)
+            env = {k: v for k, v in os.environ.items() if k != "BUNDLE_KEY"}
+            env.update(BUNDLE_PATH=os.path.join(b, "bundle.dat"), BUNDLE_OUT=out)
+            p = subprocess.run([PY, "tools/hydrate.py"], cwd=ROOT, env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            names = sorted(os.listdir(out))
+            self.assertIn("boot.sh", names)
+            self.assertIn("runtime_build.py", names)
+            self.assertEqual(len(names), 7, names)
+
+    def test_start_sh_creates_the_dir_and_fails_clearly(self):
+        src = open(os.path.join(ROOT, "start.sh"), encoding="utf-8").read()
+        self.assertIn('mkdir -p "$BUNDLE_OUT"', src)
+        self.assertIn("read-only rootfs without a tmpfs there?", src)
+
+    def test_the_entrypoint_runs_the_hydrated_boot(self):
+        src = open(os.path.join(ROOT, "start.sh"), encoding="utf-8").read()
+        self.assertIn('exec bash "$BOOT"', src)
+        # no line may EXECUTE /opt/boot.sh (a comment may mention it)
+        for line in src.split("\n"):
+            if line.lstrip().startswith("#"):
+                continue
+            self.assertNotIn("exec bash /opt/boot.sh", line, line)
+
+
+class TestRestoreFailuresAreLoud(unittest.TestCase):
+    def test_neither_restore_swallows_its_error(self):
+        src = open(os.path.join(ROOT, "start.sh"), encoding="utf-8").read()
+        for marker in ("could not restore /etc/nginx", "could not restore /opt/unboundwave"):
+            self.assertIn(marker, src)
+        # the old shape was `cp -an ... 2>/dev/null || true`
+        self.assertNotIn("cp -an", src)
+
+
+class TestCIBootsTheStack(unittest.TestCase):
+    def test_the_workflow_checks_out_tags(self):
+        wf = open(os.path.join(ROOT, ".github/workflows/test.yml"), encoding="utf-8").read()
+        # the pinned-tag test cannot pass in a shallow checkout with no tags
+        self.assertGreaterEqual(wf.count("fetch-depth: 0"), 2)
+
+    def test_the_workflow_boots_both_plain_run_and_compose(self):
+        wf = open(os.path.join(ROOT, ".github/workflows/test.yml"), encoding="utf-8").read()
+        self.assertIn("docker run -d --name uw", wf)
+        self.assertIn("docker compose", wf)
+        self.assertIn("read_only", open(os.path.join(ROOT, "docker-compose.yml"), encoding="utf-8").read())
+
+
+class TestDockerInstallIsVerified(unittest.TestCase):
+    def test_a_missing_sha256sum_refuses_instead_of_skipping(self):
+        src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        i = src.index("get.docker.com")
+        block = src[i:i + 2600]
+        self.assertIn("if ! command -v sha256sum", block)
+        self.assertIn("sha256sum is missing", block)
+        # the old shape: everything inside `if command -v sha256sum; then ... fi`
+        self.assertNotIn("if command -v sha256sum >/dev/null 2>&1; then", block)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

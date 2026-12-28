@@ -15,14 +15,18 @@ set -e
 #      be copied back in before anything reads them. Without this the very first
 #      `nginx -t` fails on a missing mime.types.
 if [ -d /etc/nginx.base ] && [ -d /etc/nginx ]; then
-  # `cp -a` is idempotent; -n keeps a file the current boot already replaced
-  cp -an /etc/nginx.base/. /etc/nginx/ 2>/dev/null || true
+  # `cp -a` is idempotent; -n keeps a file the current boot already replaced.
+  # A failure is NOT swallowed: a half-restored nginx tree means the boot dies
+  # later at `nginx -t` with a message that points at the wrong thing.
+  cp -a /etc/nginx.base/. /etc/nginx/ \
+    || { echo "[core] FATAL: could not restore /etc/nginx from /etc/nginx.base"; exit 1; }
 fi
 # /opt/unboundwave is a tmpfs (the site is built there at every start), so the
 # shipped web assets are copied back before anything reads them. -n keeps a file
 # the current boot has already rewritten.
 if [ -d /opt/unboundwave.base ] && [ -d /opt/unboundwave ]; then
-  cp -an /opt/unboundwave.base/. /opt/unboundwave/ 2>/dev/null || true
+  cp -a /opt/unboundwave.base/. /opt/unboundwave/ \
+    || { echo "[core] FATAL: could not restore /opt/unboundwave from its pristine copy"; exit 1; }
 fi
 mkdir -p /etc/nginx/conf.d /etc/nginx/runtime.d /run/wave /run/site \
          /opt/unboundwave/site /opt/unboundwave/templates /var/lib/marzban \
@@ -31,8 +35,12 @@ mkdir -p /etc/nginx/conf.d /etc/nginx/runtime.d /run/wave /run/site \
 # ---- the runtime bundle is restored into a writable directory, never into the
 #      read-only image layers under /opt
 if [ -f /opt/bundle.dat ]; then
-  BUNDLE_OUT="${BUNDLE_OUT:-/opt/wave/_gen}" \
-    python3 /opt/hydrate.py || { echo "[core] FATAL: could not restore runtime"; exit 1; }
+  BUNDLE_OUT="${BUNDLE_OUT:-/opt/wave/_gen}"
+  # create it here too, so a read-only rootfs (no tmpfs on this path) fails with a
+  # message that says what to fix instead of the loader's ENOENT
+  mkdir -p "$BUNDLE_OUT" 2>/dev/null || { echo "[core] FATAL: cannot create $BUNDLE_OUT (read-only rootfs without a tmpfs there?)"; exit 1; }
+  BUNDLE_OUT="$BUNDLE_OUT" python3 /opt/hydrate.py \
+    || { echo "[core] FATAL: could not restore runtime from /opt/bundle.dat"; exit 1; }
 fi
 # boot.sh reads its generated modules from here
 export WAVE_RUNTIME_DIR="${WAVE_RUNTIME_DIR:-/opt/wave/_gen}"

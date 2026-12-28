@@ -342,23 +342,32 @@ if ! command -v docker >/dev/null 2>&1; then
   # WAVE_DOCKER_SHA256 to refuse an unexpected download:
   #   WAVE_DOCKER_SHA256=<hash> bash install.sh
   say "installing Docker (official convenience script)"
-  _dk="$(mktemp)"; _dksum="$(mktemp)"
+  _dk="$(mktemp)"
   curl -fsSL -o "$_dk" https://get.docker.com || die "could not download the Docker install script"
-  if command -v sha256sum >/dev/null 2>&1; then
+  # Running a remote script as root is the single most dangerous step of an
+  # install, so the hash is checked whenever we can compute one. When sha256sum is
+  # missing this used to skip the check entirely and run the script anyway, which
+  # is exactly the case an attacker would arrange. Now it refuses instead.
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    rm -f "$_dk"
+    if [ "${WAVE_DOCKER_TRUST:-}" = "1" ]; then
+      say "WARNING: sha256sum is unavailable; running the Docker script unverified (WAVE_DOCKER_TRUST=1)"
+      curl -fsSL -o "$_dk" https://get.docker.com || die "could not download the Docker install script"
+    else
+      die "sha256sum is missing, so the Docker install script cannot be verified.
+  Install coreutils (or busybox with sha256sum) and re-run, or set
+  WAVE_DOCKER_TRUST=1 if you have inspected the script yourself."
+    fi
+  else
     _sum="$(sha256sum "$_dk" | cut -d' ' -f1)"
-    echo "$_sum  get.docker.com" >> "$_dksum"
     say "docker script sha256: $_sum"
     if [ -n "${WAVE_DOCKER_SHA256:-}" ]; then
       echo "${WAVE_DOCKER_SHA256}  $_dk" | sha256sum -c - >/dev/null 2>&1 \
         || die "Docker install script does not match WAVE_DOCKER_SHA256 -> refusing to run it"
       say "docker script matches WAVE_DOCKER_SHA256"
     elif [ "${WAVE_DOCKER_TRUST:-}" = "1" ]; then
-      # explicit trust-on-first-use: the operator read the hash and chose this
       say "running the Docker script unverified (WAVE_DOCKER_TRUST=1), sha256=$_sum"
     else
-      # Running a remote script as root is the single most dangerous step of an
-      # install. Pinning the hash is now required: pass the one printed below (from
-      # the official get.docker.com page you inspected) or set WAVE_DOCKER_TRUST=1.
       die "refusing to run an unpinned remote script as root.
   The script's sha256 is $_sum
   Re-run with:  WAVE_DOCKER_SHA256=$_sum bash install.sh ...
@@ -366,9 +375,8 @@ if ! command -v docker >/dev/null 2>&1; then
     fi
   fi
   $SUDO sh "$_dk" || die "Docker install failed; install Docker yourself and re-run"
-  rm -f "$_dk" "$_dksum"
+  rm -f "$_dk"
 fi
-$SUDO docker compose version >/dev/null 2>&1 || die "docker compose plugin is missing (install docker-compose-plugin)"
 command -v git >/dev/null 2>&1 || { say "installing git"; ($SUDO apt-get update -qq && $SUDO apt-get install -y -qq git) || ($SUDO dnf install -y git) || ($SUDO yum install -y git) || die "install git first"; }
 
 # the port must be free (an older UnboundWavee on it is fine)

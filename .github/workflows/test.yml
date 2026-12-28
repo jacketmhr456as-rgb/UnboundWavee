@@ -14,6 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4.2.2
+        with:
+          # the suite asserts that the branch pinned in install.sh is a tag that
+          # exists. A default checkout is shallow and has no tags, so that test
+          # failed on every push to main — a structurally red CI, not a real bug.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5.6.0
         with:
@@ -82,10 +87,16 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
       - name: Build the image (no push)
         run: docker build -t unboundwave:ci .
-      - name: The image starts and answers its healthcheck
+      - name: The image starts under a plain docker run (no compose mounts)
         run: |
+          # This is the case that shipped broken twice: no compose means no tmpfs,
+          # so the container must create the directories it writes to itself. The
+          # old job only ever ran the image this way and never proved the compose
+          # path; this step keeps both covered.
           docker volume create ci-data >/dev/null
           docker run -d --name uw -p 18080:8080 \
             -e WAVE_MODE=edge -e PORT=8080 -e PANEL_DOMAIN=ci.example.com \
@@ -98,10 +109,33 @@ jobs:
             sleep 3
           done
           echo "--- container log ---"; docker logs uw | tail -40
-          [ "$ok" = "1" ] || { echo "the built image never served the site"; exit 1; }
-          # the website answers, the console path is gone without its cookie
+          [ "$ok" = "1" ] || { docker rm -f uw || true; echo "plain docker run never served the site"; exit 1; }
           curl -fsS -o /dev/null http://127.0.0.1:18080/healthz
-          echo "image serves the site and the health probe"
+          echo "plain docker run: site and health probe okay"
+          docker rm -f uw; docker volume rm -f ci-data || true
+
+      - name: The stack starts with the compose file (read-only rootfs + tmpfs)
+        run: |
+          # The published deployment path: `docker compose up`, read_only rootfs,
+          # tmpfs mounts. Nothing checked this before, so a read-only failure could
+          # ship while the plain-run job stayed green.
+          WAVE_MODE=edge WAVE_PUBLIC_PORT=18081 WAVE_INNER_PORT=8080 \
+            PANEL_DOMAIN=ci.example.com WAVE_ADMIN_USER=ci WAVE_ADMIN_PASS=ci-password-1234 \
+            docker compose -f docker-compose.yml --project-directory . up -d --no-build 2>/dev/null \
+            || docker compose -f docker-compose.yml --project-directory . up -d
+          ok=0
+          for i in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:18081/ || true)"
+            if [ "$code" = "200" ]; then ok=1; break; fi
+            sleep 3
+          done
+          echo "--- compose log ---"; docker compose -f docker-compose.yml --project-directory . logs --tail 40
+          [ "$ok" = "1" ] || { docker compose -f docker-compose.yml --project-directory . down -v || true; echo "compose stack never served the site"; exit 1; }
+          echo "compose: read-only rootfs boots and serves"
+
       - name: Tear down
         if: always()
-        run: docker rm -f uw || true; docker volume rm -f ci-data || true
+        run: |
+          docker rm -f uw || true
+          docker volume rm -f ci-data || true
+          docker compose -f docker-compose.yml --project-directory . down -v || true
