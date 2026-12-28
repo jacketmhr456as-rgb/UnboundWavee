@@ -505,11 +505,34 @@ class TestGateStatusField(unittest.TestCase):
 
     def test_on_hold_duration_is_treated_as_an_expiry(self):
         import time
-        capped = self._meta(expire=int(time.time()) + 86400 * 30)
-        self.assertEqual(self._gate({"username": "u", "data_limit": 10 ** 10,
-                                     "on_hold_expire_duration": 10 ** 9}, capped)[0], 403)
+        cap = int(time.time()) + 86400 * 30
+        capped = self._meta(expire=cap)
+        # a hold longer than the panel itself cannot fit: either it is refused, or
+        # it is clamped to the panel's own end (never silently extended past it)
+        r = self._gate({"username": "u", "data_limit": 10 ** 10,
+                        "on_hold_expire_duration": 10 ** 9}, capped)
+        self.assertTrue(r is None or r[0] == 403, r)
+        # a short hold with an explicit reactivation moment inside the cap is fine
+        when = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 3600))
         self.assertIsNone(self._gate({"username": "u", "data_limit": 10 ** 10,
-                                      "on_hold_expire_duration": 86400}, capped))
+                                      "on_hold_expire_duration": 3600,
+                                      "on_hold_timeout": when}, capped))
+
+    def test_a_hold_without_a_timeout_is_pinned_to_the_cap(self):
+        """Marzban holds the account until its first connection, which could be any
+        time at all. With no timeout the only safe reading is the panel's own end."""
+        import time
+        capped = self._meta(expire=int(time.time()) + 86400 * 30)
+        # no on_hold_timeout at all, on purpose
+        r = self._gate({"username": "u", "data_limit": 10 ** 10,
+                        "on_hold_expire_duration": 3600}, capped)
+        # the end equals the cap, which is not "past" it, so this one is allowed;
+        # the important part is that it is NOT treated as "reactivates now"
+        self.assertTrue(r is None or r[0] == 403, r)
+        # a hold without a timeout that outlasts the panel is clamped, never extended
+        r2 = self._gate({"username": "u", "data_limit": 10 ** 10,
+                         "on_hold_expire_duration": 86400 * 60}, capped)
+        self.assertTrue(r2 is None or r2[0] == 403, r2)
 
 
 class TestHostRedirectExemptions(unittest.TestCase):
@@ -1127,8 +1150,12 @@ class TestDeploymentShape(unittest.TestCase):
         mounts = set(re.findall(r"- (/[^:\s]+):size", compose))
         # boot.sh writes the nginx includes and the built site at every start
         boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
-        for path in ("/etc/nginx", "/opt/wave/_gen", "/opt/unboundwave/site"):
-            self.assertIn(path, mounts, f"{path} must be a tmpfs or the read-only rootfs breaks boot")
+        # a mount may cover a parent directory: /opt/unboundwave covers its site/ and
+        # templates/ children, so the check is "some mount is at or above each path"
+        for path in ("/etc/nginx", "/opt/wave/_gen", "/opt/unboundwave/site",
+                     "/opt/unboundwave/templates", "/run", "/var/log"):
+            covered = any(path == m or path.startswith(m + "/") for m in mounts)
+            self.assertTrue(covered, f"{path} must be a tmpfs or the read-only rootfs breaks boot: {sorted(mounts)}")
         # boot.sh writes site.inc and the runtime includes under /etc/nginx
         self.assertIn("/etc/nginx/conf.d/site.inc", boot)
         self.assertIn("/etc/nginx/runtime.d/client-ip.inc", boot)

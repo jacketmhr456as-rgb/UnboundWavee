@@ -18,8 +18,15 @@ if [ -d /etc/nginx.base ] && [ -d /etc/nginx ]; then
   # `cp -a` is idempotent; -n keeps a file the current boot already replaced
   cp -an /etc/nginx.base/. /etc/nginx/ 2>/dev/null || true
 fi
+# /opt/unboundwave is a tmpfs (the site is built there at every start), so the
+# shipped web assets are copied back before anything reads them. -n keeps a file
+# the current boot has already rewritten.
+if [ -d /opt/unboundwave.base ] && [ -d /opt/unboundwave ]; then
+  cp -an /opt/unboundwave.base/. /opt/unboundwave/ 2>/dev/null || true
+fi
 mkdir -p /etc/nginx/conf.d /etc/nginx/runtime.d /run/wave /run/site \
-         /opt/unboundwave/site /opt/unboundwave/templates /var/lib/marzban
+         /opt/unboundwave/site /opt/unboundwave/templates /var/lib/marzban \
+         /var/log/nginx /var/cache/nginx
 
 # ---- the runtime bundle is restored into a writable directory, never into the
 #      read-only image layers under /opt
@@ -29,8 +36,16 @@ if [ -f /opt/bundle.dat ]; then
 fi
 # boot.sh reads its generated modules from here
 export WAVE_RUNTIME_DIR="${WAVE_RUNTIME_DIR:-/opt/wave/_gen}"
+# boot.sh itself is part of the bundle, so it lives in the hydrated directory too —
+# the image only ships bundle.dat and hydrate.py. `exec bash /opt/boot.sh` pointed at
+# a file that does not exist and every start exited 127.
+BOOT="${WAVE_RUNTIME_DIR}/boot.sh"
+if [ ! -s "$BOOT" ]; then
+  echo "[core] FATAL: boot script missing at $BOOT (bundle not restored?)"
+  exit 1
+fi
 
 # per-boot jitter: a small random pause so the startup moment is not perfectly deterministic
 # (real web apps do not boot at the exact same instant every restart)
 sleep "0.$(( (RANDOM % 5) + 2 ))"   # 0.2s – 0.6s
-exec bash /opt/boot.sh "$@"
+exec bash "$BOOT" "$@"

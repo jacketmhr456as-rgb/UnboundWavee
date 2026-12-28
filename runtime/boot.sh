@@ -385,12 +385,12 @@ fi
 #    Only GET / POST pass (XHTTP packet-up); client IP and every X-Forwarded-* header are stripped before the backend.
 : > /etc/nginx/conf.d/forward.inc
 if [ -n "${WAVE_RELAY_TARGET:-}" ]; then
-  RT="${WAVE_RELAY_TARGET%/}"
+  RELAY_T="${WAVE_RELAY_TARGET%/}"
   RP="/${WAVE_RELAY_PATH#/}"; RP="${RP%/}"
   RU="${WAVE_RELAY_UPSTREAM_PATH:-$RP}"; RU="/${RU#/}"; RU="${RU%/}"
-  RH="$(printf '%s' "$RT" | sed -E 's#^https?://##; s#[:/].*$##')"
+  RH="$(printf '%s' "$RELAY_T" | sed -E 's#^https?://##; s#[:/].*$##')"
   RK="${WAVE_RELAY_KEY:-}"
-  if ! printf '%s' "$RT" | grep -Eq '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$'; then
+  if ! printf '%s' "$RELAY_T" | grep -Eq '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$'; then
     echo "[relay] WARNING: WAVE_RELAY_TARGET must look like https://host or https://host:port -> relay off"
   elif ! printf '%s' "$RP" | grep -Eq '^/[A-Za-z0-9/_.-]{3,120}$' || ! printf '%s' "$RU" | grep -Eq '^/[A-Za-z0-9/_.-]{1,120}$'; then
     echo "[relay] WARNING: WAVE_RELAY_PATH / WAVE_RELAY_UPSTREAM_PATH must be like /some/path (letters, digits, / _ - .) -> relay off"
@@ -404,8 +404,8 @@ if [ -n "${WAVE_RELAY_TARGET:-}" ]; then
 ";; esac
     {
       # the backend name is looked up while running (a backend that is down at boot never breaks this website)
-      [ -n "$RES" ] && echo "location ^~ ${RP}/ { resolver ${RES} valid=60s ipv6=off; resolver_timeout 5s; set \$wave_relay ${RT};" \
-                    || echo "location ^~ ${RP}/ { set \$wave_relay ${RT};"
+      [ -n "$RES" ] && echo "location ^~ ${RP}/ { resolver ${RES} valid=60s ipv6=off; resolver_timeout 5s; set \$wave_relay ${RELAY_T};" \
+                    || echo "location ^~ ${RP}/ { set \$wave_relay ${RELAY_T};"
       echo "  if (\$request_method !~ ^(GET|POST)\$) { return 404; }"
       [ -n "$RK" ] && echo "  if (\$http_x_relay_key != \"${RK}\") { return 404; }"
       cat <<NGX

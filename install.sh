@@ -179,8 +179,21 @@ PY
     [ -d "$(dirname "$out")" ] || die "output directory does not exist: $(dirname "$out")"
     # a set covers the database, the install identity, the reseller register, the
     # Reality key and the admin file — everything a full restore needs
-    $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] || { mkdir -p /var/lib/marzban/wave_backups; python3 /opt/watchdog.py --backup-now 2>/dev/null || true; d=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); }; [ -n "$d" ] || exit 3; tar -C "$d" -czf - .' > "$out" \
-      || { rm -f "$out"; die "could not read a backup set (is the volume mounted?)"; }
+    $SUDO docker exec "$c" sh -c '
+      set -e
+      # the runtime modules live in WAVE_RUNTIME_DIR (a tmpfs), not /opt: the old
+      # hard-coded /opt/watchdog.py did not exist, the error was swallowed by ||true,
+      # and this command returned the newest OLD set without ever taking a fresh one.
+      rt="${WAVE_RUNTIME_DIR:-/opt/wave/_gen}"
+      [ -f "$rt/watchdog.py" ] || rt=/opt
+      if [ ! -f "$rt/watchdog.py" ]; then echo "no watchdog module found" >&2; exit 4; fi
+      # take a fresh set now, and FAIL if it could not be taken
+      python3 "$rt/watchdog.py" --backup-now
+      d=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1)
+      [ -n "$d" ] || { echo "no backup set was produced" >&2; exit 3; }
+      tar -C "$d" -czf - .
+    ' > "$out" \
+      || { rm -f "$out"; die "could not produce a fresh backup set (is the volume mounted and writable?)"; }
     say "backup saved to $out ($(wc -c < "$out") bytes)"
     say "keep it off this server: scp it somewhere else, or copy it to your laptop"
     exit 0;;

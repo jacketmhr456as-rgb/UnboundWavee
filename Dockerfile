@@ -93,10 +93,6 @@ RUN ( CADDY_VERSION="2.11.9"; ARCH="$(dpkg --print-architecture)"; \
 # nginx site includes
 COPY nginx/upgrade.inc nginx/transport.inc nginx/api-forward.inc /etc/nginx/
 
-# The container runs with a read-only rootfs, so /etc/nginx is a tmpfs at run time.
-# Everything configured above lives in a pristine copy that start.sh restores into
-# that tmpfs before nginx reads anything. This must come AFTER every nginx edit.
-RUN mkdir -p /etc/nginx.base && cp -a /etc/nginx/. /etc/nginx.base/
 # runtime: the encrypted bundle (built from runtime/ in the builder stage) + the loader
 COPY --from=builder /src/out/bundle.dat /opt/bundle.dat
 COPY tools/hydrate.py /opt/hydrate.py
@@ -127,6 +123,16 @@ COPY healthcheck.sh /healthcheck.sh
 RUN sed -i 's/\r$//' /start.sh /healthcheck.sh /opt/*.py /opt/wave/*.py /opt/wave/api/*.py /opt/unboundwave/wave.css /opt/unboundwave/wave.js /opt/unboundwave/donate.html /opt/unboundwave/donate-config.js /opt/unboundwave/sub.tpl.html /opt/unboundwave/templates/subscription/index.html /opt/unboundwave/donate.golden.html /opt/unboundwave/donate-config.golden.js /etc/nginx/upgrade.inc /etc/nginx/transport.inc /etc/nginx/api-forward.inc \
  && rm -f /etc/nginx/conf.d/default.conf \
  && chmod +x /start.sh /healthcheck.sh && chmod -R a+rX /opt/unboundwave
+
+# The container runs with a read-only rootfs, so /etc/nginx is a tmpfs at run time.
+# start.sh restores this pristine copy into that tmpfs before nginx reads anything.
+# It is taken HERE, after every edit above (CRLF strip, default.conf removal), or
+# each boot would undo those fixes.
+# /opt/unboundwave is a tmpfs at run time (the site is built there), so the shipped
+# web assets need the same pristine copy trick as nginx.
+RUN mkdir -p /opt/unboundwave.base && cp -a /opt/unboundwave/. /opt/unboundwave.base/
+
+RUN mkdir -p /etc/nginx.base && cp -a /etc/nginx/. /etc/nginx.base/
 
 ENV PORT=8080 \
     UVICORN_HOST=127.0.0.1 \

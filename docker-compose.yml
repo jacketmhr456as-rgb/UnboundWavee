@@ -42,9 +42,12 @@ services:
     # really writes lives in the volume or in one of the tmpfs mounts below.
     read_only: true
     tmpfs:
-      - /run:size=16m,mode=0755
+      # 64m and exec: the neutral-name copy of the Xray binary lives here (it is
+      # ~40 MB, and Docker mounts tmpfs noexec unless told otherwise, which would
+      # leave a copy that cannot run)
+      - /run:size=64m,mode=0755,exec
       - /tmp:size=64m,mode=1777
-      - /var/log:size=16m,mode=0755
+      - /var/log:size=32m,mode=0755
       - /var/cache/nginx:size=32m,mode=0755
       # Every path the boot writes to must be here. boot.sh renders the nginx
       # includes (site.inc, client-ip.inc, edge-stream.conf, ...), hydrates the
@@ -55,8 +58,11 @@ services:
       - /etc/nginx:size=8m,mode=0755
       # hydrated runtime modules and the built site
       - /opt/wave/_gen:size=8m,mode=0755
-      - /opt/unboundwave/site:size=32m,mode=0755
-      - /opt/unboundwave/templates:size=8m,mode=0755
+      # the whole web-asset tree: the site is built here, and boot.sh rewrites the
+      # branded subscription page plus its golden copy (used by the watchdog to heal
+      # a broken page). With only /site on a tmpfs the golden copy was read-only and
+      # its heal failed on every check.
+      - /opt/unboundwave:size=64m,mode=0755
     # a bounded container: one website + one panel does not need unlimited threads,
     # processes or memory, and a runaway piece cannot starve the host
     pids_limit: 512

@@ -827,17 +827,28 @@ def gate_check(method, path, auth, body, want_ws=False):
             # For a create or edit, a missing field keeps the row's own expiry, an
             # explicit "0" (never expires) is the most permissive answer and is
             # refused, and anything past the panel's own end is refused too.
-            wanted = _expiry_of(data, current=cur)
+            wanted = _expiry_of(data, current=cur, cap=cap)
             # An account that is ALREADY past the cap (created before the cap, or the
             # panel was renewed shorter) must not be bricked: an edit that leaves the
             # expiry alone is allowed, because it cannot make the situation worse and
             # refusing it would stop the reseller from even disabling the account.
             unchanged = cur is not None and "expire" not in data and "on_hold_expire_duration" not in data
             if not unchanged:
-                if wanted is None:
+                if wanted is None or wanted > cap:
                     return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
-                if wanted > cap:
-                    return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
+            if unchanged:
+                # The row is already past the cap. Editing the volume or shrinking
+                # the limit is allowed (the reseller has to be able to bring an old
+                # user under control), but NOT re-activating it: without this, a
+                # `{status: "active"}` PUT resurrected an expired account and the
+                # "already past the cap" exemption became a way around it.
+                try:
+                    cur_exp = int(getattr(cur, "expire", 0) or 0)
+                except (TypeError, ValueError):
+                    cur_exp = 0
+                if cur_exp and cur_exp > cap:
+                    if str(data.get("status") or "") in ("active", "on_hold"):
+                        return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
 
         # ---- status: only a status this account could legitimately hold
         st_ = data.get("status")
@@ -910,8 +921,13 @@ def _parse_when(v):
         return None
 
 
-def _expiry_of(data, current=None):
+def _expiry_of(data, current=None, cap=None):
     """The unix expiry an edit asks for, or None when it asks for none.
+
+    `cap` is the reseller panel's own end (or None when the panel never expires).
+    When it is set, two things that would otherwise be unbounded are pinned to it:
+    an "on hold" account with no timeout (Marzban keeps it waiting until the first
+    connection, which could be a year away) and one with a timeout we cannot read.
 
     Rules, and why:
       * `expire` absent from the body -> the edit does not touch the expiry. The
@@ -948,14 +964,20 @@ def _expiry_of(data, current=None):
         # — so a date years in the future sailed past the cap. Both forms are
         # accepted now: a datetime (reactivates at that moment) or a number of
         # seconds from now.
-        reactivates = int(time.time())
         raw_to = data.get("on_hold_timeout")
-        if raw_to not in (None, ""):
+        if raw_to in (None, ""):
+            if cap:
+                # no timeout, but a capped panel: the account waits for its first
+                # connection, which could be any time at all. Pin it to the panel's
+                # own end (minus the duration) rather than assume "now".
+                return int(cap)
+            reactivates = int(time.time())
+        else:
             at = _parse_when(raw_to)
             if at is None:
                 # unparseable is not "now": for a capped reseller that would be the
                 # most permissive reading of a field we do not understand
-                return int(time.time()) + 10 ** 10     # far future -> the cap refuses it
+                return cap if cap else int(time.time()) + 10 ** 10
             reactivates = at
         on_hold_end = reactivates + secs
         if exp:
