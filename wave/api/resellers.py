@@ -547,6 +547,7 @@ MSG = {"disabled": "پنل نمایندگی شما غیرفعال است. با �
        "expired": "اعتبار پنل نمایندگی شما به پایان رسیده است. برای تمدید با مدیر تماس بگیرید.",
        "max_users": "سقف تعداد کاربران پنل نمایندگی شما پر شده است ({n} کاربر).",
        "unlimited": "در پنل نمایندگی، ساخت کاربر با حجم نامحدود مجاز نیست. حجم کاربر را مشخص کنید.",
+       "next_needs_quota": "«پلن بعدی» حجم مصرفی را از سهمیه پنل شما کم می‌کند و سهمیه کافی نمانده است. سهمیه پلن بعدی را کوچک‌تر کنید یا از مدیر اصلی سهمیه بیشتری بخواهید.",
        "quota": "حجم باقی‌مانده‌ی پنل نمایندگی شما کافی نیست. باقی‌مانده: {left}",
        "bulk": "در پنل نمایندگی، کاربران منقضی را یکی‌یکی حذف کنید.",
        "gated": "این عملیات در پنل نمایندگی مجاز نیست. از مسیرهای عادی پنل استفاده کنید.",
@@ -794,26 +795,14 @@ def gate_check(method, path, auth, body, want_ws=False):
     # a "next plan" would give a fresh data limit later without passing this gate
     if m["quota"] and isinstance(data.get("next_plan"), dict) and data["next_plan"]:
         return 403, MSG["next_plan"]
-    # A reseller is a tenant of THIS install with its own expiry. It may not hand out
-    # an account that outlives its own panel, and it may not flip a user back into
-    # service outside the create/edit path that charges for it. Both were possible:
-    # `expire` and `status` were passed straight through to the panel.
-    if m["expire"]:
-        exp = data.get("expire")
-        try:
-            exp_i = int(float(exp)) if exp not in (None, "", 0, "0") else 0
-        except (TypeError, ValueError):
-            exp_i = 0
-        if exp_i and exp_i > int(m["expire"]):
-            return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(int(m["expire"]))))
-    st_ = data.get("status")
-    if st_ not in (None, ""):
-        cur_status = str(getattr(cur, "status", "") or "") if cur is not None else ""
-        allowed = {cur_status, "active", "disabled", "limited", "expired", "on_hold"} - {""}
-        if str(st_) not in allowed:
-            return 403, MSG["gated"]
-        # re-enabling (or clearing an exhausted account) is a capacity change: it must
-        # pass the same charge check as a data_limit change, which runs below
+    # A reseller is a tenant of THIS install with its own expiry: it may not hand
+    # out an account that outlives its own panel, and it may not flip a user back
+    # into service outside the create/edit path that charges for it.
+    #
+    # Both checks run AFTER the database look-up below, because they need the row
+    # being edited (its current status and its current expiry). The earlier version
+    # read `cur` here, four lines before it was assigned: every request that carried
+    # a `status` field died with UnboundLocalError and the gate answered 503.
     GetDB, Admin, User = _db()
     with GetDB() as db:
         a = db.query(Admin).filter(Admin.username == name).first()
@@ -825,23 +814,90 @@ def gate_check(method, path, auth, body, want_ws=False):
             cur = db.query(User).filter(User.username == _uname(path), User.admin_id == a.id).first()
             if cur is None:
                 return None                           # not its user: the panel itself refuses
+
+        # ---- expiry cap: an account may not outlive the reseller's own panel,
+        # whether the user is being created, edited, or moved to "on hold" with a
+        # later reactivation. "0 / empty / missing" means "no expiry", which is the
+        # most permissive value there is, so it is capped too: a reseller with an
+        # expiry date may not create an account that never expires.
+        if m["expire"]:
+            cap = int(m["expire"])
+            # A missing or zero expiry is the MOST permissive answer there is (never
+            # expires), so a reseller whose own panel expires may not produce one.
+            # Only an explicit expiry inside the cap is accepted, and the "on hold
+            # for N seconds" form counts as an expiry too.
+            wanted = _expiry_of(data, current=cur)
+            if wanted is None:
+                return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
+            if wanted > cap:
+                return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
+
+        # ---- status: only a status this account could legitimately hold
+        st_ = data.get("status")
+        if st_ not in (None, ""):
+            cur_status = str(getattr(cur, "status", "") or "") if cur is not None else ""
+            allowed = {cur_status, "active", "disabled", "limited", "expired", "on_hold"} - {""}
+            if str(st_) not in allowed:
+                return 403, MSG["gated"]
+
     if method == "POST" and m["max_users"] and u["users"] >= m["max_users"]:
         return 403, MSG["max_users"].format(n=m["max_users"])
     status_flip = str(data.get("status") or "") in ("active",) and cur is not None and \
         str(getattr(cur, "status", "") or "") != "active"
-    if m["quota"] and (method == "POST" or "data_limit" in data or status_flip):
+    # "on hold for N days" also hands out a fresh allowance later, so it is charged
+    on_hold_set = bool(data.get("on_hold_expire_duration"))
+    if m["quota"] and (method == "POST" or "data_limit" in data or status_flip or on_hold_set):
         try:
             new = int(float(data.get("data_limit") or 0))
         except (TypeError, ValueError):
             return None                               # not a number: the panel shows its own validation error
-        if new <= 0:
+        if new <= 0 and is_active_next:
+            # active-next never carries a data_limit; it is charged by the allowance
+            # the NEXT plan will grant. Without that number there is nothing to
+            # compare against the remaining quota, so the request is refused with a
+            # message that says exactly that (the old one talked about "unlimited").
+            return 403, MSG["next_needs_quota"]
+        if new <= 0 and not on_hold_set:
+            # an explicit "unlimited" or a missing limit on a create/edit is refused:
+            # it would let a capped reseller hand out an uncapped account.
             return 403, MSG["unlimited"]
+        if new <= 0:
+            # on_hold carries its own allowance path; nothing to charge against
+            # data_limit here, so the money check below runs with a zero delta
+            new = 0
         charge = u["charge"] + m["burned"]
         if cur is not None:
             charge -= max(int(cur.data_limit or 0), int(getattr(cur, "used_traffic", 0) or 0))
             new = max(new, int(getattr(cur, "used_traffic", 0) or 0))
         if charge + new > m["quota"]:
             return 403, MSG["quota"].format(left=size_txt(max(0, m["quota"] - charge)))
+    return None
+
+
+def _expiry_of(data, current=None):
+    """The unix expiry a create/edit asks for, or None when it asks for none.
+
+    `expire` is the field Marzban uses; `on_hold_expire_duration` (seconds from now)
+    is what it uses for an account parked "on hold", and that one reactivates later
+    without passing this gate again — so it is treated as an expiry too.
+    """
+    try:
+        raw = data.get("expire")
+        if raw in (None, "", 0, "0"):
+            exp = 0
+        else:
+            exp = int(float(raw))
+    except (TypeError, ValueError):
+        exp = 0
+    if exp:
+        return exp
+    # an "on hold" account reactivates after N seconds: that moment is its expiry
+    try:
+        secs = int(float(data.get("on_hold_expire_duration") or 0))
+    except (TypeError, ValueError):
+        secs = 0
+    if secs > 0:
+        return int(time.time()) + secs
     return None
 
 

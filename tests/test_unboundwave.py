@@ -133,7 +133,8 @@ class TestIdentity(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             exports = dict(re.findall(r"export (WAVE_\w+)='?([^'\s]+)'?", p.stdout))
             self.assertRegex(exports["WAVE_PANEL"], r"^/[A-Za-z0-9/_-]{3,120}$")
-            self.assertRegex(exports["WAVE_KEY"], r"^[a-f0-9]{32,64}$")
+            # two hex halves now: the signing key and the separate gateway half
+            self.assertRegex(exports["WAVE_KEY"], r"^[a-f0-9]{64,128}$")
             from wave.personas import PERSONAS
             self.assertIn(exports["WAVE_SITE_NAME"], [p["name"] for p in PERSONAS])
             self.assertTrue(os.path.exists(os.path.join(d, "wave_identity.json")))
@@ -428,6 +429,108 @@ class TestResellerQuota(unittest.TestCase):
         src = open(os.path.join(ROOT, "wave", "api", "resellers.py"), encoding="utf-8").read()
         self.assertIn("expire_cap", src)
         self.assertIn("is_active_next", src)
+
+
+class TestGateStatusField(unittest.TestCase):
+    """A request that carries `status` used to read `cur` before it was assigned:
+    every reseller write died with UnboundLocalError and answered 503."""
+
+    def setUp(self):
+        self.saved = _stub_modules()
+        import types, wave.api.resellers as R
+        self.R = R
+
+        class Admin:
+            username = ""
+        class User:
+            pass
+
+        class Q:
+            def __init__(self, rows): self.rows = rows
+            def filter(self, *a, **k): return self
+            def first(self): return self.rows[0] if self.rows else None
+
+        class DB:
+            def __init__(self): pass
+            def query(self, model):
+                if model is Admin:
+                    return Q([types.SimpleNamespace(id=1, username="agency", is_sudo=False)])
+                return Q([])
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        self._dbfn = R._db
+        R._db = lambda: (DB, Admin, User)
+        self._usage = R.usage_of
+        R.usage_of = lambda db, a: {"users": 0, "charge": 0, "used": 0}
+        self._res = R.reseller_of
+
+    def tearDown(self):
+        self.R._db = self._dbfn
+        self.R.usage_of = self._usage
+        self.R.reseller_of = self._res
+        _restore(self.saved)
+
+    def _meta(self, **over):
+        m = {"title": "", "max_users": 50, "quota": 10 ** 12, "expire": 0, "enabled": True,
+             "note": "", "burned": 0, "created": 0, "killed": False, "domain": ""}
+        m.update(over)
+        return m
+
+    def _gate(self, body, meta=None):
+        import json
+        R = self.R
+        R.reseller_of = lambda auth: ("agency", meta or self._meta())
+        return R.gate_check("POST", "/api/user", "Bearer t", json.dumps(body).encode())
+
+    def test_status_does_not_crash(self):
+        for status in ("active", "on_hold", "disabled"):
+            body = {"username": "u", "status": status, "data_limit": 10 ** 10}
+            try:
+                self._gate(body)
+            except UnboundLocalError as e:
+                self.fail(f"status={status}: {e}")
+
+    def test_expiry_cap_covers_the_unlimited_case(self):
+        capped = self._meta(expire=2000000000)
+        # a missing or zero expiry is "never expires", the most permissive answer
+        self.assertEqual(self._gate({"username": "u", "data_limit": 10 ** 10}, capped)[0], 403)
+        # a real expiry past the panel is refused, one inside it is allowed
+        self.assertEqual(self._gate({"username": "u", "data_limit": 10 ** 10,
+                                     "expire": 2100000000}, capped)[0], 403)
+        self.assertIsNone(self._gate({"username": "u", "data_limit": 10 ** 10,
+                                      "expire": 1900000000}, capped))
+        # an uncapped panel accepts an unlimited account
+        self.assertIsNone(self._gate({"username": "u", "data_limit": 10 ** 10}))
+
+    def test_on_hold_duration_is_treated_as_an_expiry(self):
+        import time
+        capped = self._meta(expire=int(time.time()) + 86400 * 30)
+        self.assertEqual(self._gate({"username": "u", "data_limit": 10 ** 10,
+                                     "on_hold_expire_duration": 10 ** 9}, capped)[0], 403)
+        self.assertIsNone(self._gate({"username": "u", "data_limit": 10 ** 10,
+                                      "on_hold_expire_duration": 86400}, capped))
+
+
+class TestHostRedirectExemptions(unittest.TestCase):
+    def test_sub_panel_and_config_paths_are_exempt(self):
+        src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        # the exemption list is built from the install's own paths, not hard-coded
+        for var in ("_sub_path", "_panel_path", "_cfg_prefixes"):
+            self.assertIn(var, src)
+        # IPv6 literals are exempt too
+        self.assertIn("[0-9a-fA-F:]", src)
+
+
+class TestConsoleLoginSurvivesGateDown(unittest.TestCase):
+    def test_console_api_bypasses_the_gate(self):
+        import render_nginx
+        conf = render_nginx.render()
+        i = conf.index("location ^~ /portal/abc123def456/api/")
+        block = conf[i:conf.index("}", conf.index("add_header Cache-Control", i)) + 1]
+        self.assertIn("proxy_pass http://127.0.0.1:8000;", block)
+        self.assertNotIn("8090", block)
+        self.assertIn("if ($wave_auth = 0) { return 404; }", block)
 
 
 class TestStealthFidelity(unittest.TestCase):

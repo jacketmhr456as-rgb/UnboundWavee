@@ -237,7 +237,7 @@ server {
   # ---------------------------------------------------------------- panel (secret path + cookie)
   location = __PANEL__ { return 302 __PANEL__/; }
   location ^~ __PANEL__/ {
-    add_header Set-Cookie "wave_k=__KEY__; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax" always;
+    add_header Set-Cookie "wave_k=__KEY__; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict" always;
     add_header Cache-Control "no-store" always;
     add_header X-Robots-Tag "noindex, nofollow" always;
     add_header Referrer-Policy no-referrer always;
@@ -252,7 +252,7 @@ server {
   }
   # 🚪 reseller entrance: remembers "reseller" on this device, then opens the normal login
   location = __PANEL__/agent/ {
-    add_header Set-Cookie "wave_k=__KEY__; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax" always;
+    add_header Set-Cookie "wave_k=__KEY__; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict" always;
     add_header Cache-Control "no-store" always;
     default_type text/html; charset utf-8;
     return 200 '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>__BRAND__</title><body style="background:#1a202c"><script>try{localStorage.setItem("wave-agent","1")}catch(e){}location.replace("__PANEL__/")</script><noscript><a href="__PANEL__/">Login</a></noscript></body>';
@@ -320,12 +320,29 @@ server {
     if ($wave_auth = 0) { return 404; }
     limit_req zone=wave_login burst=10 nodelay;
     proxy_pass http://127.0.0.1:8090; include /etc/nginx/api-forward.inc;
-    # The login used to fall through to the panel when the gate was down. That
-    # skipped two checks the gate makes on it: a disabled/expired reseller must not
-    # be able to sign in, and the per-account lock counters must apply. A dead gate
-    # now answers with the site's own "starting again" line and the panel itself
-    # stays reachable through the console path for the owner.
+    # The login is fail-closed: a dead gate must not skip the "disabled reseller"
+    # check or the per-account lock counters. That is right for a reseller, but the
+    # console UI posts here too, so the owner would be locked out as well.
+    # The owner's own path is the console: __PANEL__/api/ below is proxied straight
+    # to the panel and needs the panel cookie, which only the console path sets.
     error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
+  }
+  # the console's own API calls (login, dashboard, live logs) go straight to the
+  # panel. Reaching this needs the panel cookie, which requires the console path,
+  # so a reseller never gets here without having opened the console first — and the
+  # gate already saw and judged the reseller login on /api/admin/token above.
+  location ^~ __PANEL__/api/ {
+    if ($wave_auth = 0) { return 404; }
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $conn_up;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_hide_header Server;
+    proxy_read_timeout 1h;
+    add_header Cache-Control "no-store" always;
   }
   location = /api/user {
     if ($wave_auth = 0) { return 404; }

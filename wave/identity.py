@@ -78,7 +78,11 @@ def fresh():
     cfg = {
         "version": 2,
         "panel": panel,
+        # Two halves: the key that signs gate cookies and a separate gateway half.
+        # The cookie carries both; nginx compares the whole string, so neither half
+        # alone opens the console and a leaked one does not replay the other.
         "key": h(24),
+        "sig": h(24),
         "site": secrets.randbelow(SITES),
     }
     if legacy:
@@ -109,7 +113,13 @@ def valid(c):
             return False
         if len({c[k] for k in keys}) != len(keys):
             return False
-        return bool(re.fullmatch(r"[a-f0-9]{32,64}", c["key"])) and bool(re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", c["sub"])) and c.get("tag")
+        # `sig` is optional on read: an identity written before the two-part cookie
+        # has only `key`. It is minted on load (see the migration below) and the
+        # key is kept, so an upgraded install does not invalidate what it handed out.
+        if "sig" in c and not re.fullmatch(r"[a-f0-9]{32,64}", c["sig"]):
+            return False
+        return (bool(re.fullmatch(r"[a-f0-9]{32,64}", c["key"]))
+                and bool(re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", c["sub"])) and bool(c.get("tag")))
     except Exception:
         return False
 
@@ -147,6 +157,11 @@ if made:
 changed = False
 if cfg.get("tag") in (LEGACY_TAG, NEW_TAG):          # old brand names -> neutral tag
     cfg["tag"] = TAG
+    changed = True
+if not re.fullmatch(r"[a-f0-9]{32,64}", cfg.get("sig", "")):
+    # an install from before the two-part cookie keeps its key (existing links stay
+    # valid) and gets a fresh gateway half, so the cookie it hands out is new
+    cfg["sig"] = h(24)
     changed = True
 # optional persona override from the environment (persona id or name)
 _pkey = (wave_env("PERSONA") or "").strip().lower()
@@ -199,7 +214,7 @@ except Exception as e:                       # noqa: BLE001 - the exports below 
 persona = PERSONAS[cfg["site"] % SITES]
 env = {
     "WAVE_PANEL": cfg["panel"],
-    "WAVE_KEY": cfg["key"],
+    "WAVE_KEY": f'{cfg["key"]}{cfg["sig"]}',
     "WAVE_SUB": cfg["sub"],
     "WAVE_TAG": cfg["tag"],
     "WAVE_SITE": str(cfg["site"]),

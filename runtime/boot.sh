@@ -293,6 +293,15 @@ rep["__BROTLI__"] = _brotli
 # domain (an edge that did not tell us one) the block stays empty and the first
 # server keeps serving, exactly as a server with no configured vhost does.
 _dom = (os.environ.get("PANEL_DOMAIN") or "").strip().lower()
+_sub_path = (os.environ.get("WAVE_SUB") or "").strip("/")
+_panel_path = (os.environ.get("WAVE_PANEL") or "").strip("/")
+# every config path, as an alternation of literals.
+# Paths are already restricted to [A-Za-z0-9/_-] by the identity validator, so no
+# regex escaping is needed — and re.escape would put a `|` between every character,
+# which is exactly the bug this line had (it made "/" match, so nothing redirected).
+_cfg_prefixes = "|".join(os.environ.get("WAVE_P_" + k, "")
+                         for k in ("CORE", "V", "M", "T", "U", "X", "S")
+                         if re.fullmatch(r"/[A-Za-z0-9/_-]+", os.environ.get("WAVE_P_" + k, "")))
 # The redirect must never get in the way of the things that legitimately arrive
 # with another Host:
 #   * the platform health probe (Railway asks 127.0.0.1:PORT with no or an IP Host)
@@ -303,10 +312,17 @@ if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[
     rep["__HOST_REDIRECT__"] = (
         "set $wave_bad_host 0;\n"
         "  if ($host != \"" + _dom + "\") { set $wave_bad_host 1; }\n"
+        # a literal IPv4 address is a valid way to reach an origin: do not redirect it
         "  if ($host ~* \"^[0-9.]+$\") { set $wave_bad_host 0; }\n"
+        # an IPv6 literal arrives as [::1] or [::1]:8080; no redirect either
+        "  if ($host ~* \"^\\[[0-9a-fA-F:]+\\]\") { set $wave_bad_host 0; }\n"
         "  if ($host = \"\") { set $wave_bad_host 0; }\n"
         "  set $wave_keep 0;\n"
-        "  if ($request_uri ~* \"^(/healthz|/assets/|/api/|/wave-api/|/statics/)\") { set $wave_keep 1; }\n"
+        # Paths a client reaches with the Host it was configured with, not with the
+        # site's own name: the health probe, static assets, the API, the subscription
+        # link (an app on another network may resolve the domain differently), the
+        # console and every config path. A 301 there would break existing clients.
+        "  if ($request_uri ~* \"^(/healthz|/assets/|/api/|/wave-api/|/statics/|/" + _sub_path + "/|/" + _panel_path + "/|" + _cfg_prefixes + ")\") { set $wave_keep 1; }\n"
         "  if ($wave_keep = 1) { set $wave_bad_host 0; }\n"
         "  if ($wave_bad_host = 1) {\n"
         "    return 301 $scheme://" + _dom + "$request_uri;\n"
