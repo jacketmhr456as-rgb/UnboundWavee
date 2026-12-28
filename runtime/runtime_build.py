@@ -128,6 +128,28 @@ if os.environ.get("WAVE_FAST", "1") != "0":
     XPAD = (os.environ.get("WAVE_XPADDING") or "").strip() or (_persona or {}).get("padding") or XPAD_PRESETS[(_seed >> 8) % len(XPAD_PRESETS)]
     if not re.fullmatch(r"\d{1,5}-\d{1,5}", XPAD):
         XPAD = XPAD_PRESETS[0]
+    # Per-request padding, not per-persona: Xray picks a fresh random size in this
+    # window for EVERY request and response, so two consecutive requests of the
+    # same install never carry the same body size. A fixed pad (or one narrow
+    # range shared by every install) is exactly what a size histogram would show.
+    # The window itself is widened a little per install, seeded from the persona,
+    # so even the distribution shape differs between deployments.
+    try:
+        _plo, _phi = (int(x) for x in XPAD.split("-")[:2])
+    except Exception:
+        _plo, _phi = 100, 800
+    if _plo > _phi:
+        _plo, _phi = _phi, _plo
+    _jitter = (_seed >> 12) % 3
+    if _jitter == 0:                       # wider: occasional large replies
+        _phi = int(_phi * 1.6)
+    elif _jitter == 1:                     # narrower and lower: chat-like
+        _plo = max(40, int(_plo * 0.7))
+        _phi = int(_phi * 0.8)
+    else:                                  # mostly small with a rare burst
+        _phi = max(_phi, _plo + 200)
+    XPAD = f"{_plo}-{_phi}"
+
     if XH and ver >= (24, 11, 0) and marzban_knows("xhttp"):
         # client-side connection reuse (goes into the share link "extra"): one HTTP/2 connection is reused for
         # many requests, like a browser loading media, instead of a fresh handshake for every chunk

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `WAVE_SUB_FAMILIES` (default `ws,xhttp`): the subscription advertises only the
+  families you name; every inbound keeps running and a config already handed out
+  keeps working. A fallback never moves a method onto an excluded family
+- `/wave-metrics`: panel-gated JSON counters (uptime, healthy parts, memory,
+  restarts) shaped like an ordinary admin dashboard
+- `install.sh benchmark`: measures every configured path and prints them fastest
+  first, so the subscription order is measured rather than assumed
 - four more personas (music, fitness, travel, finance) — twelve products in the pool
 - `wave/visuals.py`: generated vector artwork per persona (hero panel, feature marks,
   invented customer logos, stats band, customer quote) — no stock asset, no placeholder

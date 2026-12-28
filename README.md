@@ -83,6 +83,7 @@ both are set.
 | `WAVE_HTTP3` | `0` | `1`: advertise HTTP/3 (QUIC) in VPS mode |
 | `WAVE_QUIET` | `1` | `0`: full logs go to the platform instead of the volume |
 | `WAVE_CHANNEL` | — | Support link shown on the subscription page |
+| `WAVE_SUB_FAMILIES` | `ws,xhttp` | Which transport families the subscription advertises. Every inbound keeps running; a family left out is simply not offered. Add `httpupgrade`/`reality` to include them. |
 | `WAVE_TZ` | host | Timezone the container reports (compose passes it from `.env`) |
 | `WAVE_MEM_LIMIT` / `WAVE_CPUS` | `1g` / `2.0` | Container ceiling set in compose |
 | `WAVE_PERSONA` | random | Pin a persona by id or name (`cdn`, `music`, …) — useful for previews |
@@ -120,6 +121,7 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 
 ```bash
 bash /opt/unboundwave/install.sh info                 # console URL + password
+bash /opt/unboundwave/install.sh benchmark            # latency of each configured path, fastest first
 bash /opt/unboundwave/install.sh logs                 # private app log
 bash /opt/unboundwave/install.sh update               # pull the pinned tag + rebuild
 bash /opt/unboundwave/install.sh restart

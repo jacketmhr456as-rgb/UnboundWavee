@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
     --http3) HTTP3="1"; shift;;
     --dir) DIR="$2"; shift 2;;
     --branch) BRANCH="$2"; shift 2;;
-    install|info|logs|update|restart|uninstall)
+    install|info|logs|update|restart|uninstall|benchmark)
       CMD="$1"; shift;;
     backup|restore)
       # these two take an optional positional argument (the archive path).
@@ -105,11 +105,47 @@ show_info() {
   fi
   $SUDO docker exec "${c:-unboundwave}" grep -q 'self-signed' /var/lib/marzban/logs/app.log 2>/dev/null && say "self-signed certificate: the browser warns once on the panel; configs use the built-in transport, the subscription link is plain http"
   say "(nothing of this is printed in the server log; only this command shows it)"
+  # which transport families the subscription advertises (every inbound keeps
+  # running; this only controls what a client is offered)
+  _fam="$($SUDO docker exec "${c:-unboundwave}" sh -c 'echo ${WAVE_SUB_FAMILIES:-ws,xhttp}' 2>/dev/null || true)"
+  say "subscription families: ${_fam:-ws,xhttp}  (WAVE_SUB_FAMILIES)"
   echo
 }
 
 case "$CMD" in
   info) show_info; exit 0;;
+  benchmark)   # which transports answer fastest from HERE, for the subscription order
+    c="$(cn)"; [ -n "$c" ] || die "no container running"
+    say "probing the configured transports from this server"
+    # every config path answers a GET; the ones the model allows answer fast, a
+    # blocked or dead one times out. This is the same order the subscription
+    # advertises, measured rather than assumed.
+    $SUDO docker exec "$c" sh -c '
+      set -e
+      ident=/run/wave/identity.json
+      [ -s "$ident" ] || { echo "no identity yet: start the stack once"; exit 1; }
+      python3 - "$ident" <<PY
+import json, sys, time, urllib.request
+cfg = json.load(open(sys.argv[1]))
+paths = [(k, cfg[k]) for k in ("core", "v", "m", "t", "x", "s") if cfg.get(k)]
+rows = []
+for name, path in paths:
+    url = "http://127.0.0.1:8080" + path
+    t0 = time.time()
+    try:
+        req = urllib.request.Request(url, headers={"Upgrade": "websocket", "Connection": "Upgrade"})
+        urllib.request.urlopen(req, timeout=4).read(1)
+        ok = True
+    except Exception:
+        ok = False
+    rows.append((name, path, ok, (time.time() - t0) * 1000))
+rows.sort(key=lambda r: (not r[2], r[3]))
+print("  %-6s %-6s %8s  %s" % ("state", "ms", "path", ""))
+for name, path, ok, ms in rows:
+    print("  %-6s %-6.0f %8s  %s" % ("ok" if ok else "no", ms, name, path))
+PY
+    ' || say "benchmark needs the container files; is it running?"
+    exit 0;;
   logs) # the real log is private (inside the Volume); the docker log only shows a plain web server
     c="$(cn)"
     if $SUDO docker exec "${c:-unboundwave}" test -f /var/lib/marzban/logs/app.log 2>/dev/null; then

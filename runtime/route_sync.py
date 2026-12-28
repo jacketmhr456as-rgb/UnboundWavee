@@ -142,6 +142,8 @@ def wanted(tag):
 
 def _wanted(tag):
     """All routes for one inbound, best first (MCI / Irancell / TCI / Rightel each have a winner)."""
+    if not in_family(tag):
+        return []                       # built and running, just not advertised
     if tag == REALITY_TAG:
         return reality_hosts() if REALITY_TAG in PATHS else []
     path = PATHS.get(tag)
@@ -165,26 +167,73 @@ def tunnel_tags():
        so the list stays short (HTTPUpgrade first: never cut by Railway)"""
     if not HAS_RAILWAY_DOMAIN:
         return set(PATHS)
-    fast = next((t for t in ("VLESS HTTPUPGRADE", "VMESS XHTTP", "VLESS WS") if not AVAILABLE or t in AVAILABLE), "VLESS WS")
+    fast = next((t for t in ("VMESS XHTTP", "VLESS WS", "VLESS HTTPUPGRADE")
+                 if in_family(t) and (not AVAILABLE or t in AVAILABLE)), "VLESS WS")
     # the encrypted XHTTP pair also gets the relay routes (their payload is ciphertext end to end)
-    return {LOCKED_TAG, fast, "VMESS XHTTP", "VMESS XHTTP SU"}
+    base = {LOCKED_TAG, fast, "VMESS XHTTP", "VMESS XHTTP SU"}
+    return {t for t in base if in_family(t)}
 
 def frag_of(profile):
     if not FRAG or not profile:
         return ""
     return FRAG if profile == "strong" else (FRAG_LIGHT or FRAG)
 
+# 🎚 which transport FAMILIES may appear in a subscription.
+# Every inbound keeps running (a config handed out before is never broken), but the
+# subscription only advertises the families the operator asked for. The default is
+# the two that survive the strictest web edges: WebSocket (http/1.1 upgrade, one
+# long-lived connection) and XHTTP (HTTP/2 multiplexing, ciphertext bodies).
+# HTTPUpgrade and Reality are built and kept, they just do not show up in the sub.
+#   WAVE_SUB_FAMILIES=ws,xhttp     (default)
+#   WAVE_SUB_FAMILIES=ws,xhttp,httpupgrade,reality   (everything this image builds)
+_DEFAULT_FAMILIES = "ws,xhttp"
+FAMILY_OF = {
+    "VLESS WS": "ws", "VMESS WS": "ws", "TROJAN WS": "ws", "Core": "ws",
+    "VMESS XHTTP": "xhttp", "VMESS XHTTP SU": "xhttp",
+    "VLESS HTTPUPGRADE": "httpupgrade",
+    "VLESS REALITY": "reality",
+}
+
+def _families():
+    raw = (os.environ.get("WAVE_SUB_FAMILIES") or _DEFAULT_FAMILIES).strip().lower()
+    fams = {x.strip() for x in raw.replace(" ", ",").split(",") if x.strip()}
+    known = set(FAMILY_OF.values())
+    unknown = fams - known
+    if unknown:
+        print(f"[guard] WARNING: WAVE_SUB_FAMILIES has unknown values {sorted(unknown)} "
+              f"(known: {sorted(known)}) -> using {_DEFAULT_FAMILIES}", flush=True)
+        fams = {x for x in _DEFAULT_FAMILIES.split(",") if x}
+    if not fams:
+        fams = {x for x in _DEFAULT_FAMILIES.split(",") if x}
+    return fams
+
+SUB_FAMILIES = _families()
+
+def in_family(tag):
+    return FAMILY_OF.get(tag, "ws") in SUB_FAMILIES
+
 # when an inbound is missing in this image, its methods move to the next best transport WITH THE SAME NAME,
-# so the 12 names never change and never repeat (XHTTP -> HTTPUpgrade -> WebSocket, HTTPUpgrade -> WebSocket)
+# so the 12 names never change and never repeat (XHTTP -> HTTPUpgrade -> WebSocket, HTTPUpgrade -> WebSocket).
+# The fallback chain is filtered by WAVE_SUB_FAMILIES too, so a method never
+# silently lands on a transport the operator asked to keep out of the subscription.
 XH_TAGS = {"VMESS XHTTP", "VMESS XHTTP SU"}
-FALLBACK = {"VMESS XHTTP SU": ("VMESS XHTTP", "VLESS HTTPUPGRADE", "VLESS WS"), "VMESS XHTTP": ("VLESS HTTPUPGRADE", "VLESS WS"), "VLESS HTTPUPGRADE": ("VLESS WS",)}
+FALLBACK = {"VMESS XHTTP SU": ("VMESS XHTTP", "VLESS HTTPUPGRADE", "VLESS WS"),
+            "VMESS XHTTP": ("VLESS HTTPUPGRADE", "VLESS WS"),
+            "VLESS HTTPUPGRADE": ("VLESS WS")}
+
+def _fallback_of(tag):
+    return tuple(t for t in FALLBACK.get(tag, ()) if in_family(t))
 
 def plan_12():
     out = []
     for m in METHODS:
         t, label, fp, alpn, prof = (m[0] or LOCKED_TAG), m[1], m[2], m[3], m[4]
+        # a method whose own transport family is not advertised is dropped outright;
+        # it must not be moved onto another family either
+        if not in_family(t):
+            continue
         if AVAILABLE and t not in AVAILABLE:
-            alt = next((x for x in FALLBACK.get(t, ()) if x in AVAILABLE), None)
+            alt = next((x for x in _fallback_of(t) if x in AVAILABLE), None)
             if not alt:
                 continue
             t, alpn = alt, ("h2,http/1.1" if alt in XH_TAGS else "http/1.1")   # WebSocket / HTTPUpgrade through Railway = http/1.1 only
@@ -195,8 +244,15 @@ def plan_12():
     return out
 
 def direct(tag, path):
-    """this inbound's share of the 12 direct methods (names stay the same even when a transport is missing)"""
+    """this inbound's share of the 12 direct methods (names stay the same even when a transport is missing).
+
+    Two filters apply: the inbound must exist in this image (AVAILABLE) and its
+    transport FAMILY must be advertised (WAVE_SUB_FAMILIES). A disabled family
+    keeps its inbound running for configs already handed out, but the subscription
+    stops offering it."""
     out, seen = [], set()
+    if not in_family(tag):
+        return out
     for t, label, fp, alpn, prof in plan_12():
         if t != tag or label in seen:
             continue

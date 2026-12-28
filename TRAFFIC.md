@@ -77,9 +77,27 @@ never share the same fingerprint (different persona, different random paths).
   browser leaves between page loads
 - the XHTTP concurrency range follows that mix, so a heavy product (video, CDN, music)
   opens more streams at once and a light one (messaging, fitness) opens fewer
+- the padding window is widened or narrowed per install (seeded), and Xray picks a fresh
+  size inside it for every single request and response — two consecutive requests never
+  carry the same body size, and two installs never share the same size distribution
 - TCP keepalive idle/interval are derived from the same bias, so heavy products keep
   sockets warmer and chat-like ones drop them sooner — two unrelated installs never show
   the same connection lifecycle
+
+### Subscription families
+- `WAVE_SUB_FAMILIES` (`ws,xhttp` by default) decides which transport families a
+  subscription advertises. WebSocket is the single long-lived connection a browser
+  keeps; XHTTP is HTTP/2 multiplexing with ciphertext bodies
+- every inbound the image builds keeps running — HTTPUpgrade and Reality included —
+  so a config handed out before is never broken; a family left out of the list simply
+  stops being offered to new clients
+- a method never falls back onto a family the operator excluded: the fallback chain is
+  filtered by the same list
+
+### Operator metrics
+- `/wave-metrics` (panel cookie required) is a plain JSON counter file — uptime, how many
+  parts answer, memory, restart count — in the shape an ordinary admin dashboard exposes.
+  It names no protocol, no product and no path, and it is not linked from the site
 
 ### HTTP/2 origin shape
 - 128 concurrent streams and a 16k large-client header buffer: the budget a real web

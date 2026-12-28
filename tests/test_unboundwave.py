@@ -915,5 +915,95 @@ class TestInstallerChain(unittest.TestCase):
         self.assertIn("backup|restore", src)
 
 
+class TestSubscriptionFamilies(unittest.TestCase):
+    """Only the families the operator asked for may reach a subscription; every
+    inbound keeps running regardless."""
+
+    def _family_block(self):
+        import re
+        src = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        m = re.search(r'FAMILY_OF = \{(.*?)\}', src, re.S)
+        self.assertIsNotNone(m, "FAMILY_OF missing")
+        return dict(re.findall(r'"([^"]+)":\s*"([^"]+)"', m.group(1))), src
+
+    def test_default_is_ws_and_xhttp(self):
+        _, src = self._family_block()
+        self.assertIn('_DEFAULT_FAMILIES = "ws,xhttp"', src)
+
+    def test_every_inbound_has_a_family(self):
+        fam, _ = self._family_block()
+        for tag in ("VLESS WS", "VMESS WS", "TROJAN WS", "Core",
+                    "VMESS XHTTP", "VMESS XHTTP SU",
+                    "VLESS HTTPUPGRADE", "VLESS REALITY"):
+            self.assertIn(tag, fam, tag)
+
+    def test_default_set_excludes_upgrade_and_reality(self):
+        fam, src = self._family_block()
+        import re
+        default = re.search(r'_DEFAULT_FAMILIES = "([^"]+)"', src).group(1)
+        allowed = {x for x in default.split(",") if x}
+        self.assertNotIn(fam["VLESS HTTPUPGRADE"], allowed)
+        self.assertNotIn(fam["VLESS REALITY"], allowed)
+        self.assertIn(fam["VLESS WS"], allowed)
+        self.assertIn(fam["VMESS XHTTP"], allowed)
+
+    def test_the_filters_are_wired(self):
+        src = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        # direct(), _wanted() and tunnel_tags() all consult in_family
+        self.assertGreaterEqual(src.count("in_family("), 4)
+        # and a fallback never moves a method onto a disallowed family
+        self.assertIn("_fallback_of", src)
+
+    def test_the_env_name_reaches_the_guard(self):
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn("SUB_FAMILIES", boot)
+
+
+class TestTrafficMorphing(unittest.TestCase):
+    def test_padding_window_varies_between_installs(self):
+        src = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
+        # the window is widened/narrowed per seed, not taken verbatim
+        self.assertIn("_jitter", src)
+        self.assertIn("XPAD = f\"{_plo}-{_phi}\"", src)
+        # and it is documented as per-request, which is what Xray does with the range
+        self.assertIn("Per-request padding", src)
+
+    def test_metrics_endpoint_is_gated_and_neutral(self):
+        conf = open(os.path.join(ROOT, "runtime", "nginx.tpl"), encoding="utf-8").read()
+        i = conf.index("location = /wave-metrics")
+        # take only this location block: up to the closing brace at the same depth
+        depth, end = 0, i
+        for j in range(conf.index("{", i), len(conf)):
+            if conf[j] == "{":
+                depth += 1
+            elif conf[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = j + 1
+                    break
+        block = conf[i:end]
+        self.assertIn("if ($wave_auth = 0) { return 404; }", block)
+        # the endpoint definition itself names no product or protocol
+        for word in ("xray", "marzban", "vless", "vmess", "xhttp"):
+            self.assertNotIn(word, block.lower(), word)
+
+    def test_the_metrics_payload_names_no_protocol(self):
+        src = open(os.path.join(ROOT, "runtime", "watchdog.py"), encoding="utf-8").read()
+        self.assertIn("metrics.json", src)
+        self.assertIn("BOOTED", src)
+        # the fields written into the file, not the whole module (the module
+        # legitimately mentions the parts it supervises)
+        i = src.index("m = {")
+        block = src[i:src.index("}", src.index("last_check")) + 1]
+        for word in ("xray", "marzban", "vless", "vmess", "xhttp", "reality"):
+            self.assertNotIn(word, block.lower(), word)
+        for field in ("uptime_seconds", "healthy_parts", "memory_mb", "restarts"):
+            self.assertIn(field, block)
+
+    def test_benchmark_command_exists(self):
+        src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        self.assertIn("benchmark)", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

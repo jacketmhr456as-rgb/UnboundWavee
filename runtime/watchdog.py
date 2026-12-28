@@ -270,6 +270,7 @@ def fix_xray(why):
             pass
 
 STATUS = {"fixes": 0, "last_fix": "", "parts": {}}
+BOOTED = time.time()      # process start, used for the uptime counter in metrics.json
 def write_status(parts):
     used, limit = memory()
     STATUS["parts"] = parts
@@ -280,6 +281,28 @@ def write_status(parts):
         tmp = "/run/wave/status.json.tmp"
         json.dump(st, open(tmp, "w"), ensure_ascii=False, indent=1); os.chmod(tmp, 0o644)
         os.replace(tmp, "/run/wave/status.json")
+    except Exception:
+        pass
+    # 📊 the operator metrics file, written with the same cadence. Deliberately
+    # shaped like an ordinary admin dashboard's counters: uptime, how many parts
+    # answer, memory, restart count. No protocol, no brand, no path.
+    try:
+        up = time.time() - BOOTED
+        m = {"uptime_seconds": int(up),
+             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(BOOTED)),
+             "healthy_parts": sum(1 for v in parts.values() if v),
+             "total_parts": len(parts),
+             "memory_mb": used // 2**20,
+             "memory_limit_mb": limit // 2**20,
+             "restarts": STATUS["fixes"],
+             "connections_tested": len(WS_PATHS),
+             "last_check": st["time"]}
+        tmp = "/run/wave/metrics.json.tmp"
+        with open(tmp, "w") as f:
+            json.dump(m, f, ensure_ascii=False, indent=1)
+            f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, "/run/wave/metrics.json")
     except Exception:
         pass
 
