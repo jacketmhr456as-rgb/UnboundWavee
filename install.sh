@@ -167,7 +167,15 @@ PY
     esac
     case "$DIR" in /*) ;; *) die "WAVE_DIR must be an absolute path: '$DIR'" ;; esac
     case "$DIR" in *..*) die "refusing to remove a path containing '..': '$DIR'" ;; esac
-    case "$(printf '%s' "$DIR" | tr -cd '/' )" in "//") die "refusing to remove a top-level directory: '$DIR'" ;; esac
+    # refuse system roots and any single-component path (/opt, /etc, ...), but
+    # allow a real install one level down: the default /opt/unboundwave has
+    # exactly two slashes and the old slash-count guard refused it
+    case "${DIR%/}" in
+      /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+        die "refusing to remove a top-level directory: '$DIR'" ;;
+      /*/*) ;;
+      *) die "refusing to remove a top-level directory: '$DIR'" ;;
+    esac
     [ -d "$DIR" ] && [ -f "$DIR/docker-compose.yml" ] \
       || die "refusing to remove '$DIR': it does not look like an UnboundWavee install (no docker-compose.yml)"
     read -r -p "Remove UnboundWavee and ALL its data (users, configs)? type YES: " a
@@ -187,13 +195,26 @@ PY
       rt="${WAVE_RUNTIME_DIR:-/opt/wave/_gen}"
       [ -f "$rt/watchdog.py" ] || rt=/opt
       if [ ! -f "$rt/watchdog.py" ]; then echo "no watchdog module found" >&2; exit 4; fi
-      # take a fresh set now, and FAIL if it could not be taken
+      # take a fresh set now, and FAIL if it could not be taken. Only a set
+      # created by THIS run may be returned: picking the newest pre-existing
+      # set would hand back a stale backup labelled as fresh.
+      before=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null || true)
       python3 "$rt/watchdog.py" --backup-now
-      d=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1)
-      [ -n "$d" ] || { echo "no backup set was produced" >&2; exit 3; }
+      d=""
+      for s in /var/lib/marzban/wave_backups/set-*; do
+        [ -d "$s" ] || continue
+        case "
+$before
+" in *"
+$s
+"*) ;; *) d="$s" ;; esac
+      done
+      [ -n "$d" ] || { echo "no fresh backup set was produced" >&2; exit 3; }
       tar -C "$d" -czf - .
     ' > "$out" \
       || { rm -f "$out"; die "could not produce a fresh backup set (is the volume mounted and writable?)"; }
+    # the archive holds the database and the Reality key: owner-only, always
+    chmod 600 "$out" || { rm -f "$out"; die "could not restrict permissions on $out"; }
     say "backup saved to $out ($(wc -c < "$out") bytes)"
     say "keep it off this server: scp it somewhere else, or copy it to your laptop"
     exit 0;;
@@ -218,7 +239,9 @@ PY
     if grep -Eq '(^/|(^|/)\.\.(/|$))' "$sh/list.txt"; then
       die "archive contains an absolute path or '..' — refusing"
     fi
-    bad="$(grep -Ev '(^\./$|^\./[A-Za-z0-9._/-]+$)' "$sh/list.txt" | head -3)"
+    # grep exits 1 when nothing is bad; under `set -o pipefail` that killed
+    # every restore of a clean archive, silently, at this line
+    bad="$(grep -Ev '(^\./$|^\./[A-Za-z0-9._/-]+$)' "$sh/list.txt" | head -3 || true)"
     [ -z "$bad" ] || die "archive contains unsupported entries: $bad"
 
     # Reject links and devices from the ARCHIVE LIST, before a single byte is
@@ -233,6 +256,12 @@ PY
     if awk '{ t = substr($1, 1, 1); if (t == "l" || t == "h" || t == "b" || t == "c" || t == "p" || t == "s") { print; found = 1 } } END { exit found ? 0 : 1 }' "$sh/verbose.txt" > "$sh/links.txt"; then
       die "archive contains links or device files — refusing: $(head -2 "$sh/links.txt" | tr '\n' ' ')"
     fi
+    # total extracted size cap, from the listing, before a byte is written:
+    # a small .tar.gz must not expand without bound into the scratch space
+    _max="${WAVE_RESTORE_MAX_BYTES:-2147483648}"
+    case "$_max" in ''|*[!0-9]*) die "WAVE_RESTORE_MAX_BYTES must be a number" ;; esac
+    _total="$(awk '{ s += $3 } END { printf "%d", s }' "$sh/verbose.txt")"
+    [ "$_total" -le "$_max" ] || die "archive expands to $_total bytes, over the $_max byte restore cap — refusing"
     # extract into a scratch directory; --no-same-owner/--no-same-permissions keep the
     # container's own uid/gid mapping, and --no-overwrite-dir makes a repeated run safe
     $SUDO tar -xzf "$src" -C "$sh/set" --no-same-owner --no-same-permissions --no-overwrite-dir 2>/dev/null \
@@ -261,12 +290,22 @@ for name, want in files.items():
             h.update(chunk)
     if h.hexdigest() != want:
         raise SystemExit(f"hash mismatch: {name}")
+# every file actually in the archive must be listed (and therefore hashed)
+# above: an allowlisted file missing from the manifest used to be copied into
+# the volume completely unverified
+for dirpath, _dirs, names in os.walk(root):
+    for fn in names:
+        rel = os.path.relpath(os.path.join(dirpath, fn), root)
+        if rel != "manifest.json" and rel not in files:
+            raise SystemExit(f"file in archive but not in manifest: {rel}")
 print(f"manifest verified: {len(files)} files")
 PY
 
     say "taking a safety copy of the current state first"
     if ! $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] && tar -C "$d" -czf - .' > "${src}.pre-restore.tar.gz" 2>/dev/null || ! [ -s "${src}.pre-restore.tar.gz" ]; then
       say "WARNING: no safety copy was produced (the volume may have no backup set yet)"
+    else
+      chmod 600 "${src}.pre-restore.tar.gz" 2>/dev/null || true
     fi
 
     dc stop >/dev/null 2>&1 || true
@@ -377,6 +416,10 @@ if ! command -v docker >/dev/null 2>&1; then
   $SUDO sh "$_dk" || die "Docker install failed; install Docker yourself and re-run"
   rm -f "$_dk"
 fi
+# every later step drives the stack through `docker compose`; a host with
+# Docker but no compose plugin must fail here, clearly, not halfway through
+$SUDO docker compose version >/dev/null 2>&1 \
+  || die "the Docker Compose plugin is missing: install docker-compose-plugin (or Docker Desktop) and re-run"
 command -v git >/dev/null 2>&1 || { say "installing git"; ($SUDO apt-get update -qq && $SUDO apt-get install -y -qq git) || ($SUDO dnf install -y git) || ($SUDO yum install -y git) || die "install git first"; }
 
 # the port must be free (an older UnboundWavee on it is fine)
