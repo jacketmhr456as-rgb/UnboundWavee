@@ -160,7 +160,7 @@ jobs:
           [ "$ok" = "1" ] || { docker compose -f docker-compose.yml --project-directory . down -v || true; echo "compose stack served the site but /healthz never passed"; exit 1; }
           # product path: admin login through the gate must mint a token
           gk="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave python3 -c "import json;c=json.load(open('/var/lib/marzban/wave_identity.json'));print(c['key']+c.get('sig',''))")"
-          tok="$(curl -s --max-time 10 -H 'Host: ci.example.com' -H "X-Wave-Key: $gk" -d 'username=ci&password=ci-password-1234' http://127.0.0.1:18081/api/admin/token || true)"
+          tok="$(curl -s --max-time 10 -H 'Host: ci.example.com' -H "X-Wave-Key: $gk" -d 'username=admin&password=ci-password-1234' http://127.0.0.1:18081/api/admin/token || true)"
           echo "$tok" | grep -q access_token || { echo "admin login through gate failed: $tok"; docker compose -f docker-compose.yml --project-directory . logs --tail 40; exit 1; }
           echo "compose: read-only rootfs boots, serves, is healthy, admin login works"
 
