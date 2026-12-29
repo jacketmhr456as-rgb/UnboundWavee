@@ -28,7 +28,7 @@ try:
 except Exception as e:
     print(f"[doctor] could not read xray config: {e}", flush=True)
     PORTS.update({"wave-inbound": 2004, "vless": 2001, "vmess": 2002, "trojan": 2003})
-    _bp = next((p for p in ("/var/lib/marzban/wave_path", "/var/lib/marzban/aizen_path") if os.path.exists(p)), None)
+    _bp = "/var/lib/marzban/wave_path" if os.path.exists("/var/lib/marzban/wave_path") else None
     _b = "/cdn/" + (open(_bp).read().strip() if _bp else "wave")
     WS_PATHS.update({"wave-inbound": _b, "vless": _b + "/v", "vmess": _b + "/m", "trojan": _b + "/t"})
 
