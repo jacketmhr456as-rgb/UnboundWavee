@@ -11,7 +11,12 @@ if os.path.exists(DST):
     try:
         json.load(open(DST))
     except Exception:
-        shutil.copy(DST, DST + f".broken-{int(time.time())}")
+        _broken = DST + f".broken-{int(time.time())}"
+        shutil.copy(DST, _broken)
+        try:
+            os.chmod(_broken, 0o600)      # the broken copy may hold the Reality key
+        except OSError:
+            pass
         print("[lock] old config was corrupt, backed up and replaced", flush=True)
 
 def xray_version():
@@ -356,7 +361,7 @@ def xray_test(cfg):
     t = "/run/wave/xray_test.json"
     try:
         os.makedirs("/run/wave", exist_ok=True)
-        json.dump(cfg, open(t, "w"), ensure_ascii=False)
+        write_private(t, json.dumps(cfg, ensure_ascii=False), 0o600)  # holds the Reality key too
         env = dict(os.environ)
         assets = os.environ.get("XRAY_ASSETS_PATH") or next((d for d in ("/usr/local/share/xray", "/usr/share/xray", "/usr/local/lib/xray")
                                                              if os.path.exists(os.path.join(d, "geoip.dat"))), "")
@@ -430,8 +435,8 @@ else:
         # not caused by our extras (e.g. a broken image): keep the full config, the panel shows Xray's own error
         print("[lock] WARNING: not caused by an optional extra -> full config kept, check the Xray error above", flush=True)
 tags = [i["tag"] for i in base["inbounds"]]
-tmp = DST + ".tmp"
-json.dump(base, open(tmp, "w"), indent=2, ensure_ascii=False)
-os.replace(tmp, DST)  # atomic write
+# runtime.json carries the Reality private key: written 0600 from the first
+# byte (write_private), never a default-mode temp file renamed into place
+write_private(DST, json.dumps(base, indent=2, ensure_ascii=False), 0o600)
 print(f"[lock] xray {'.'.join(map(str, ver))} | config ready: {len(tags)} inbounds "
       f"({', '.join(tags)}) | locked = {locked['tag']}", flush=True)
