@@ -288,6 +288,10 @@ def ours(tag, lst):
     def named(h):
         r = str(h.get("remark") or "")
         return h.get("remark") in OLD_AUTO | {LOCKED_REMARK} | set(OLD_REMARKS) or r.startswith(pre) or bool(num.match(r))
+    if tag == REALITY_TAG:
+        # Reality hosts carry no path; named-by-us is the ownership signal,
+        # otherwise stale Reality routes never leave the subscription.
+        return bool(lst) and all(named(h) for h in lst)
     return bool(lst) and all(named(h) and str(h.get("path") or "").split("?")[0] in p for h in lst)
 
 def req(method, path, data=None, token=None, form=False):
