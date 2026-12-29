@@ -430,9 +430,11 @@ def rs_delete(caller, name):
         if a is None or a.is_sudo or name == SYSTEM:
             return 404, "not_found"
         me = db.query(Admin).filter(Admin.username == caller["username"]).first()
+        if me is None:
+            return 503, "caller_missing"   # never orphan users to admin_id=None
         moved = 0
         for u in db.query(User).filter(User.admin_id == a.id).all():   # users are kept: moved to you
-            u.admin_id = me.id if me else None
+            u.admin_id = me.id
             moved += 1
         db.delete(a)
         db.commit()
@@ -462,11 +464,20 @@ def rs_me(caller):
 TG_TOKEN, TG_CHAT = os.environ.get("DOCTOR_TG_TOKEN"), os.environ.get("DOCTOR_TG_CHAT")
 
 
+_notify_lock = threading.Lock()
+_notify_times = []
+
 def notify(msg):
     """alert to the admin's Telegram (same bot as the doctor); never blocks or breaks the service"""
     print(f"[alert] {msg}", flush=True)
     if not (TG_TOKEN and TG_CHAT):
         return
+    with _notify_lock:      # a flapping condition must not spawn a thread per alert
+        now = time.time()
+        _notify_times[:] = [t for t in _notify_times if now - t < 3600]
+        if len(_notify_times) >= 20:
+            return
+        _notify_times.append(now)
     def go():
         try:
             urllib.request.urlopen(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
