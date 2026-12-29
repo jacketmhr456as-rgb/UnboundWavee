@@ -338,8 +338,10 @@ write("about/index.html", page("/about/", f"About | {P['name']}", about))
 write("status/index.html", page("/status/", f"Status | {P['name']}", status))
 write("__wave_404.html", page("/404", f"Not found | {P['name']}", nf))
 write("404.html", page("/404", f"Not found | {P['name']}", nf))
-busy = f'<section class="sec"><div class="w"><h1>{BUSY_H1}</h1><p class="mut">{BUSY_LEAD}</p><p><a class="btn g" href="/status/">System status</a></p></div></section>'
+busy = f'<section class="sec"><div class="w"><h1>{BUSY_H1}</h1><p class="mut">{BUSY_LEAD}</p><p><a class="btn g" href="/status/">System status</a></p></div></section>'''
+rate = f'<section class="sec"><div class="w"><h1>Slow down a little</h1><p class="mut">Your account has made more requests than the plan allows for this minute. The limit resets shortly; try again in a moment.</p><p><a class="btn g" href="/pricing/">See the plans</a></p></div></section>'
 write("__wave_50x.html", page("/500", f"Temporarily unavailable | {P['name']}", busy))
+write("__wave_429.html", page("/429", f"Too many requests | {P['name']}", rate))
 write("assets/site.css", CSS)
 write("assets/site.js", JS)
 write("favicon.svg", FAV)

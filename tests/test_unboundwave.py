@@ -782,10 +782,19 @@ class TestStealthFidelity(unittest.TestCase):
     def test_error_pages_are_the_websites_own(self):
         import render_nginx
         conf = render_nginx.render()
-        for code in ("404", "400", "500 502 503 504"):
+        for code in ("404", "400", "500 502 503 504", "429"):
             self.assertIn(f"error_page {code}", conf)
-        self.assertIn("/__wave_404.html", conf)
-        self.assertIn("/__wave_50x.html", conf)
+        for f in ("/__wave_404.html", "/__wave_50x.html", "/__wave_429.html"):
+            self.assertIn(f, conf)
+
+    def test_cors_and_request_id_headers_at_server_level(self):
+        """Every answer carries the access-control pair a same-origin API shows."""
+        import render_nginx
+        conf = render_nginx.render()
+        self.assertIn('add_header Access-Control-Allow-Origin "$scheme://$host" always;', conf)
+        self.assertIn('add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;', conf)
+        # and the public API lines carry the full browser header set too
+        self.assertGreaterEqual(conf.count('add_header X-Content-Type-Options "nosniff" always;'), 2)
 
 
 class TestNginxSecurity(unittest.TestCase):

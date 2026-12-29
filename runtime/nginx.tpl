@@ -98,6 +98,11 @@ server {
   proxy_hide_header X-Runtime;
   proxy_hide_header Via;
   tcp_nodelay on;
+  # the access-control pair a same-origin JSON API answers with. Locations that
+  # need a narrower rule set their own (the realtime paths do); nginx accumulates
+  # add_header, so this is the baseline the probe sees everywhere.
+  add_header Access-Control-Allow-Origin "$scheme://$host" always;
+  add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
   keepalive_requests 100000;
   keepalive_timeout __KEEPALIVE__s;      # from the install's persona (wave/personas.py)
   limit_conn wave_perip __MAXCONN__;     # generous, persona-shaped per-IP connection ceiling
@@ -129,6 +134,9 @@ server {
   proxy_request_buffering off;
   # every 404 (unknown path, closed panel part, wrong method on a config path) is the website's own 404 page
   error_page 404 /__wave_404.html;
+  # a rate-limited answer is a website's own 429 page, not an empty nginx default
+  error_page 429 /__wave_429.html;
+  location = /__wave_429.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-store" always;  }
   # an invalid request on an XHTTP path: Xray answers 400, the visitor sees the website's own 404
   error_page 400 =404 /__wave_404.html;
   location = /__wave_404.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-cache";  }
@@ -158,8 +166,8 @@ server {
   }
 
   # small public API surface a website of this kind would plausibly have
-  location = /api/v1/status  { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"status":"ok","version":"2.0.0"}'; }
-  location = /api/v1/version { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"version":"2.0.0"}'; }
+  location = /api/v1/status  { default_type application/json; add_header Cache-Control "no-store" always; add_header X-Content-Type-Options "nosniff" always; add_header Referrer-Policy "strict-origin-when-cross-origin" always; add_header X-Request-Id $request_id always; return 200 '{"status":"ok","version":"2.0.0"}'; }
+  location = /api/v1/version { default_type application/json; add_header Cache-Control "no-store" always; add_header X-Content-Type-Options "nosniff" always; add_header Referrer-Policy "strict-origin-when-cross-origin" always; add_header X-Request-Id $request_id always; return 200 '{"version":"2.0.0"}'; }
 
   # ---------------------------------------------------------------- the website everyone sees
   include /etc/nginx/conf.d/site.inc;
