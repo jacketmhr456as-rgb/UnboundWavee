@@ -42,8 +42,12 @@ if DOMAIN and not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-
 P = PERSONAS[IDX % len(PERSONAS)]
 T = traffic_of(P)
 # small per-install details (seeded by the install, stable across restarts):
-# two servers never share a fingerprint
-R = random.Random(int(hashlib.sha256(f"{IDX}:{DOMAIN}".encode()).hexdigest()[:12], 16))
+# two servers never share a fingerprint. The per-deploy path shape (wave/
+# linkpath.py, exported as WAVE_PATH_SHAPE) feeds the seed too, so two
+# deployments of the same repo with the same persona still get different copy,
+# theme, city, version and imagery.
+_SEED_SALT = os.environ.get("WAVE_PATH_SHAPE", "") or ""
+R = random.Random(int(hashlib.sha256(f"{IDX}:{DOMAIN}:{_SEED_SALT}".encode()).hexdigest()[:12], 16))
 
 THEME = R.choice(["aurora", "minimal", "editorial", "mono"])   # look & feel picked per install
 CITY = R.choice(["Amsterdam", "Berlin", "Lisbon", "Dublin", "Copenhagen", "Zurich", "Tallinn", "Vienna", "Helsinki", "Oslo"])
@@ -61,6 +65,7 @@ VER = f"{R.randint(3, 6)}.{R.randint(0, 19)}.{R.randint(0, 9)}"
 N = html.escape(P["name"])
 YEAR = time.strftime("%Y")
 NAV = [("/", "Product"), ("/pricing/", "Pricing"), ("/docs/", "Docs"), ("/blog/", "Blog"), ("/changelog/", "Changelog"), ("/about/", "About")]
+NAV2 = [("/", "Product"), ("/pricing/", "Pricing"), ("/docs/", "Docs"), ("/blog/", "Blog"), ("/faq/", "FAQ"), ("/contact/", "Contact")]
 
 CSS = """:root{--c:%(color)s;--a:%(accent)s;--bg:#0b0d12;--fg:#e8eaf0;--mut:#9aa3b2;--card:#141821;--line:#232a36;--radius:%(radius)s;--align:%(align)s;--font:%(font)s}
 body{font-family:var(--font)}.hero{text-align:var(--align)}.card,.btn{border-radius:var(--radius)}
@@ -145,7 +150,7 @@ def page(path, title, body, desc=None):
 <link rel="stylesheet" href="/assets/site.css"><meta name="theme-color" content="{P['color']}">
 </head><body><header><div class="w"><a class="logo" href="/"><i style="border-radius:{'8px' if THEME == 'aurora' else '2px' if THEME == 'minimal' else '0' if THEME == 'editorial' else '6px'}"></i>{N}</a><nav>{nav}<a href="/login/">Sign in</a></nav></div></header>
 <main>{body}</main>
-<footer><div class="w"><span>&copy; <span id="y">{YEAR}</span> {N}, Inc.</span><span><a href="/status/">Status</a> &middot; <a href="/about/#privacy">Privacy</a> &middot; <a href="/about/#terms">Terms</a></span></div></footer>
+<footer><div class="w"><span>&copy; <span id="y">{YEAR}</span> {N}, Inc.</span><span><a href="/status/">Status</a> &middot; <a href="/privacy/">Privacy</a> &middot; <a href="/terms/">Terms</a></span></div></footer>
 <script src="/assets/site.js" defer></script></body></html>
 """
 
@@ -174,6 +179,47 @@ def write(rel, data):
 
 _art_rng = random.Random(R.randint(0, 10 ** 9))     # drawing seed, independent of the text seed
 
+# ---- per-deploy wording: the copy a visitor reads is not a constant either.
+#      Each block below has 3-4 variants; the install's seeded R picks one, so
+#      two deployments of the same persona do not answer with the same text.
+_V = lambda seq: R.choice(seq)
+HEADLINE_CTA = _V(["Start free", "Try it free", "Get started", "Create account"])
+CTA_NOTE = _V(["No card required &middot; Free for 14 days",
+               "No credit card &middot; 14-day trial",
+               "Free to start &middot; No card needed",
+               "Start free &middot; Cancel any time"])
+H1_SIGNIN = _V(["Sign in", "Log in", "Welcome back"])
+SIGNIN_LEAD = _V(["Welcome back to {n}.", "Good to see you again at {n}.", "Pick up where you left off on {n}."])
+SIGNUP_H1 = _V(["Create your account", "Get started with {n}", "Start your free trial"])
+SIGNUP_LEAD = _V(["Free for 14 days. No card required.", "14 days free. No credit card.", "Try {n} free for two weeks."])
+SIGNUP_CTA = _V(["Get started", "Create account", "Start free trial", "Continue"])
+SUBMIT_SIGNIN = _V(["Sign in", "Log in", "Continue"])
+PLAN_NOTE = _V(["Simple plans. Cancel any time. Prices in USD.",
+                "Clear pricing. Switch or cancel whenever you like. Prices in USD.",
+                "Straightforward plans, billed monthly. Prices in USD."])
+DOCS_LEAD = _V(["Everything you need to integrate {n}.", "The endpoints and examples for {n}.", "How to build on {n}."])
+DOCS_RATE = _V(["600 requests per minute per token. Realtime connections are not counted.",
+                "600 calls a minute per token; long-lived realtime sessions are exempt.",
+                "Rate limit: 600 requests/min per token, realtime streams excluded."])
+ABOUT_LEAD = _V(["Founded in {y} in {c}. We are a team of {t}, mostly remote, building infrastructure we would want to use ourselves.",
+                 "We started in {y}, based in {c} — {t} people, remote-first, building tools we use every day.",
+                 "Since {y} we have been {t} people across {c} and beyond, working on infrastructure that should just work."])
+ABOUT_PRIV = _V(["We collect the minimum needed to run the service. We never sell data. Content is encrypted in transit and at rest.",
+                 "Only what is needed to operate the service is stored. Nothing is sold, and content is encrypted in transit and at rest.",
+                 "We keep the least data possible, sell none of it, and encrypt content in transit and at rest."])
+ABOUT_CONTACT = _V(["hello@{d}", "support@{d}", "team@{d}"])
+STATUS_TAG = _V(["All systems operational", "Everything is running normally", "No active incidents", "All services operational"])
+NF_LEAD = _V(["This page could not be found.", "That page is not here.", "We could not find that page.", "Nothing lives at this address."])
+NF_BACK = _V(["Back to home", "Return to the homepage", "Go home", "Take me back"])
+BUSY_H1 = _V(["We will be right back", "Hang on a moment", "Back shortly"])
+BUSY_LEAD = _V(["Something went wrong on our side. Please try again in a minute.",
+                "A brief hiccup on our servers — retry in a minute.",
+                "This should not take long. Try again in a moment."])
+BLOG_LEAD = _V(["Notes from the team building {n}.", "Engineering notes from {n}.", "Writing from the team behind {n}."])
+CONTACT_LEAD = _V(["Questions about plans, billing or the API — send a note and we answer within one working day.",
+                  "Tell us what you are building and we will point you at the right plan and docs.",
+                  "Reach the team directly. We usually reply the same day."])
+
 feat = "".join(
     f'<div class="card f">{visuals.feature_art(P["kind"], P["color"], P["accent"], _art_rng, i)}'
     f'<h3>{html.escape(a)}</h3><p>{html.escape(b)}</p></div>'
@@ -185,22 +231,22 @@ QUOTE = visuals.quote(_art_rng)
 home = f"""<section class="hero"><div class="w hero-grid"><div>
 <span class="pill">Now in v{VER}</span>
 <h1>{html.escape(P['tag'])}</h1><p>{html.escape(P['lead'])}</p>
-<div class="cta"><a class="btn" href="/pricing/">Start free</a><a class="btn g" href="/docs/">Read the docs</a></div>
-<p class="mut small">No card required &middot; Free for 14 days</p></div>
+<div class="cta"><a class="btn" href="/pricing/">{HEADLINE_CTA}</a><a class="btn g" href="/docs/">Read the docs</a></div>
+<p class="mut small">{CTA_NOTE}</p></div>
 <div class="hero-art">{HERO}</div></div></section>
 <section class="bands"><div class="w">{STATS}</div></section>
 <section><div class="w"><div class="grid">{feat}</div></div></section>
 <section class="sec"><div class="w">{QUOTE}</div></section>
 <section class="sec"><div class="w"><p class="mut center">Used by teams at</p>{LOGOS}</div></section>"""
 plans = "".join(f'<div class="card"><h3>{html.escape(a)}</h3><div class="price">{html.escape(b)}</div><p>{html.escape(c)}</p></div>' for a, b, c in P["plans"])
-pricing = f'<section class="sec"><div class="w"><h1>Pricing</h1><p class="mut">Simple plans. Cancel any time. Prices in USD.</p><div class="grid">{plans}</div></div></section>'
-docs = f"""<section class="sec"><div class="w"><h1>Documentation</h1><p class="mut">Everything you need to integrate {N}.</p>
+pricing = f'<section class="sec"><div class="w"><h1>Pricing</h1><p class="mut">{PLAN_NOTE}</p><div class="grid">{plans}</div></div></section>'
+docs = f"""<section class="sec"><div class="w"><h1>Documentation</h1><p class="mut">{DOCS_LEAD.format(n=N)}</p>
 <h3>Authentication</h3><p>Create an API token in your workspace settings and send it as a bearer token.</p>
 <pre>curl https://api.{DOMAIN or 'example.com'}/v1/me \\
   -H "Authorization: Bearer $TOKEN"</pre>
 <h3>Realtime</h3><p>Clients keep one WebSocket open per session for presence and change events. Connections are resumed automatically after network changes.</p>
 <h3>Uploads</h3><p>Large uploads are split into chunks and sent in parallel over HTTP/2. Interrupted uploads resume from the last confirmed chunk.</p>
-<h3>Rate limits</h3><p>600 requests per minute per token. Realtime connections are not counted.</p></div></section>"""
+<h3>Rate limits</h3><p>{DOCS_RATE}</p></div></section>"""
 
 
 def slug(t):
@@ -213,18 +259,18 @@ BODY = ["When we started {n}, the hard part was never the happy path. It was the
         "The second change was chunking. Large payloads are now split into pieces of 64 to 512 KB, sent in parallel over HTTP/2, and confirmed one by one, so an interrupted transfer resumes from the last confirmed piece instead of starting again.",
         "The result: median latency fell, retries dropped by more than half, and support tickets about stuck transfers almost disappeared. We are publishing the numbers on our status page and will keep doing so."]
 posts = "".join(f'<div class="card"><h3><a href="/blog/{slug(a)}/">{html.escape(a)}</a></h3><p>{html.escape(b)}</p><p class="mut">{d}</p></div>' for (a, b), d in zip(P["posts"], PDATES))
-blog = f'<section class="sec"><div class="w"><h1>Engineering blog</h1><p class="mut">Notes from the team building {N}.</p><div class="grid">{posts}</div></div></section>'
-about = f"""<section class="sec"><div class="w"><h1>About {N}</h1><p>Founded in {FOUNDED} in {CITY}. We are a team of {TEAM}, mostly remote, building infrastructure we would want to use ourselves.</p>
-<h3 id="privacy">Privacy</h3><p>We collect the minimum needed to run the service. We never sell data. Content is encrypted in transit and at rest.</p>
+blog = f'<section class="sec"><div class="w"><h1>Engineering blog</h1><p class="mut">{BLOG_LEAD.format(n=N)}</p><div class="grid">{posts}</div></div></section>'
+about = f"""<section class="sec"><div class="w"><h1>About {N}</h1><p>{ABOUT_LEAD.format(y=FOUNDED, c=CITY, t=TEAM)}</p>
+<h3 id="privacy">Privacy</h3><p>{ABOUT_PRIV}</p>
 <h3 id="terms">Terms</h3><p>Use of the service is subject to our acceptable use policy. Contact us for the full agreement.</p>
-<h3>Contact</h3><p>hello@{DOMAIN or 'example.com'}</p></div></section>"""
-status = """<section class="sec"><div class="w"><h1>System status</h1><p><span class="dot"></span>All systems operational</p>
+<h3>Contact</h3><p>{ABOUT_CONTACT.format(d=DOMAIN or "example.com")}</p></div></section>"""
+status = """<section class="sec"><div class="w"><h1>System status</h1><p><span class="dot"></span>{STATUS_TAG}</p>
 <div class="grid"><div class="card"><h3>API</h3><p>Operational &middot; 99.98% (90 days)</p></div><div class="card"><h3>Realtime</h3><p>Operational &middot; 99.97% (90 days)</p></div>
 <div class="card"><h3>Edge delivery</h3><p>Operational &middot; 99.99% (90 days)</p></div><div class="card"><h3>Dashboard</h3><p>Operational &middot; 99.98% (90 days)</p></div></div>
 <p class="mut">Last checked <span id="st"></span></p></div></section>"""
-nf = '<section class="sec"><div class="w"><h1>404</h1><p class="mut">This page could not be found.</p><p><a class="btn g" href="/">Back to home</a></p></div></section>'
+nf = f'<section class="sec"><div class="w"><h1>404</h1><p class="mut">{NF_LEAD}</p><p><a class="btn g" href="/">{NF_BACK}</a></p></div></section>'
 
-login = f"""<section class="sec"><div class="w form"><h1>Sign in</h1><p class="mut">Welcome back to {N}.</p>
+login = f"""<section class="sec"><div class="w form"><h1>{H1_SIGNIN}</h1><p class="mut">{SIGNIN_LEAD.format(n=P['name'])}</p>
 <form id="lf" data-k="in" autocomplete="on"><label>Email<input type="email" name="email" required autocomplete="username"></label>
 <label>Password<input type="password" name="password" required autocomplete="current-password"></label><div class="err" id="er"></div>
 <button class="btn f" type="submit">Sign in</button></form>
@@ -235,7 +281,43 @@ signup = f"""<section class="sec"><div class="w form"><h1>Create your account</h
 CH = [("Faster reconnects on mobile networks", "Sessions now resume in under a second after a network change."), ("HTTP/2 chunked uploads", "Large transfers are split and sent in parallel."),
       ("New regions", "Two more edge locations in Europe."), ("Dark mode", "The dashboard follows your system theme."), ("Audit log export", "Download a CSV of every workspace event.")]
 chg = "".join(f'<div class="card"><h3>v{VER.rsplit(".", 2)[0]}.{max(0, int(VER.split(".")[1]) - i)}.0 &middot; {html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for i, (a, b) in enumerate(CH))
-changelog = f'<section class="sec"><div class="w"><h1>Changelog</h1><p class="mut">What is new in {N}. Current release: v{VER}.</p>{chg}</div></section>'
+changelog = f'<section class="sec"><div class="w"><h1>Changelog</h1><p class="mut">What is new in {N}. Current release: v{VER}.</p>{chg}</div></section>'''
+
+FAQS = [("What is included?", "Every plan includes the full API, realtime connections and one integration key per workspace."),
+        ("Can I change plans later?", "Yes — upgrade or downgrade whenever the workspace settings are open; the change takes effect at the next billing cycle."),
+        ("How are usage metrics measured?", "Usage is counted per request at the edge; realtime connections are metered separately so they never inflate the API figures."),
+        ("Is there a data export?", "Every workspace exports a CSV of its events; the API exposes the same fields for anything that does not fit."),
+        ("Do you offer annual billing?", "Annual billing exists for teams that plan ahead — it applies at checkout and can be added later without losing history.")]
+faq = f"""<section class="sec"><div class="w"><h1>FAQ</h1><p class="mut">Common questions about {P['name']}.</p>
+{"".join(f'<div class="card"><h3>{html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for a, b in FAQS)}</div></section>"""
+
+contact = f"""<section class="sec"><div class="w"><h1>Contact</h1><p class="mut">{CONTACT_LEAD}</p>
+<div class="grid"><div class="card"><h3>General</h3><p>{ABOUT_CONTACT.format(d=DOMAIN or 'example.com')}</p></div>
+<div class="card"><h3>Support</h3><p>{ABOUT_CONTACT.format(d='support.' + (DOMAIN or 'example.com'))}</p></div>
+<div class="card"><h3>Status</h3><p><a href="/status/">Live status page</a></p></div></div></div></section>"""
+
+TEAM_SIZES = [14, 18, 23, 27, 34, 41, 52]
+privacy = f"""<section class="sec"><div class="w"><h1>Privacy</h1>
+<p>{ABOUT_PRIV}</p>
+<h3>What we store</h3><p>Account details, the usage counters a dashboard needs and the content of what you upload. Nothing else is collected.</p>
+<h3>What we never do</h3><p>We do not sell personal data, do not build advertising profiles and do not share usage figures with third parties without an explicit setting.</p>
+<h3>Deletion</h3><p>Deleting a workspace removes its data within 30 days, backups excepted; the backup window is published on the status page.</p></div></section>"""
+
+terms = f"""<section class="sec"><div class="w"><h1>Terms</h1>
+<p>These terms describe the relationship between {P['name']} and the workspace that uses it. The short version:</p>
+<h3>Account</h3><p>You are responsible for the credentials of your workspace and for the content it stores.</p>
+<h3>Fair use</h3><p>The plans include reasonable usage. Sustained abuse is flagged on the dashboard before any action is taken.</p>
+<h3>Availability</h3><p>We aim for high availability; the status page carries the numbers, and maintenance windows are announced there in advance.</p>
+<h3>Changes</h3><p>Material changes are announced on the changelog and to workspace owners by email.</p></div></section>"""
+
+team = f"""<section class="sec"><div class="w"><h1>Team</h1>
+<p>{ABOUT_LEAD.format(y=FOUNDED, c=CITY, t=TEAM)}</p>
+<div class="grid">{"".join(f'<div class="card"><h3>{html.escape(r)}</h3><p>{html.escape(d)}</p></div>' for r, d in
+   [("Product", "Roadmap, priorities and the release notes you actually read."),
+    ("Engineering", "The API, the transport layer and the edge behaviour."),
+    ("Design", "The site, the dashboard and the subscription page."),
+    ("Operations", "Deploys, monitoring, incident response and the status page.")])}</div></div></section>"""
+
 
 for (a, b), d in zip(P["posts"], PDATES):
     art = "".join(f"<p>{html.escape(x.format(n=P['name']))}</p>" for x in BODY)
@@ -243,6 +325,11 @@ for (a, b), d in zip(P["posts"], PDATES):
 write("login/index.html", page("/login/", f"Sign in | {P['name']}", login))
 write("signup/index.html", page("/signup/", f"Sign up | {P['name']}", signup))
 write("changelog/index.html", page("/changelog/", f"Changelog | {P['name']}", changelog))
+write("faq/index.html", page("/faq/", f"FAQ | {P['name']}", faq))
+write("contact/index.html", page("/contact/", f"Contact | {P['name']}", contact))
+write("team/index.html", page("/team/", f"Team | {P['name']}", team))
+write("privacy/index.html", page("/privacy/", f"Privacy | {P['name']}", privacy))
+write("terms/index.html", page("/terms/", f"Terms | {P['name']}", terms))
 write("index.html", page("/", f"{P['name']} | {P['tag']}", home))
 write("pricing/index.html", page("/pricing/", f"Pricing | {P['name']}", pricing))
 write("docs/index.html", page("/docs/", f"Docs | {P['name']}", docs))
@@ -251,7 +338,7 @@ write("about/index.html", page("/about/", f"About | {P['name']}", about))
 write("status/index.html", page("/status/", f"Status | {P['name']}", status))
 write("__wave_404.html", page("/404", f"Not found | {P['name']}", nf))
 write("404.html", page("/404", f"Not found | {P['name']}", nf))
-busy = '<section class="sec"><div class="w"><h1>We will be right back</h1><p class="mut">Something went wrong on our side. Please try again in a minute.</p><p><a class="btn g" href="/status/">System status</a></p></div></section>'
+busy = f'<section class="sec"><div class="w"><h1>{BUSY_H1}</h1><p class="mut">{BUSY_LEAD}</p><p><a class="btn g" href="/status/">System status</a></p></div></section>'
 write("__wave_50x.html", page("/500", f"Temporarily unavailable | {P['name']}", busy))
 write("assets/site.css", CSS)
 write("assets/site.js", JS)
@@ -296,7 +383,7 @@ with open(os.path.join(OUT, "favicon.ico"), "wb") as fh:
 os.utime(os.path.join(OUT, "favicon.ico"), (_stamp("favicon.ico"),) * 2)
 write("robots.txt", "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /login/\nDisallow: /signup/\n" + (f"Sitemap: https://{DOMAIN}/sitemap.xml\n" if DOMAIN else ""))
 if DOMAIN:
-    urls = "".join(f"<url><loc>https://{DOMAIN}{h}</loc></url>" for h, _ in NAV + [("/status/", ""), ("/login/", ""), ("/signup/", "")])
+    urls = "".join(f"<url><loc>https://{DOMAIN}{h}</loc></url>" for h, _ in NAV + [("/status/", ""), ("/login/", ""), ("/signup/", ""), ("/faq/", ""), ("/contact/", ""), ("/team/", ""), ("/privacy/", ""), ("/terms/", "")])
     write("sitemap.xml", f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n')
     write(".well-known/security.txt", f"Contact: mailto:security@{DOMAIN}\nExpires: {int(YEAR) + 1}-12-31T23:59:59Z\nPreferred-Languages: en\n")
 write("site.webmanifest", json.dumps({"name": P["name"], "short_name": P["name"], "icons": [{"src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any"}],

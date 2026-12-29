@@ -306,6 +306,33 @@ class TestIdentity(unittest.TestCase):
 
 
 class TestSite(unittest.TestCase):
+    def test_site_copy_differs_between_deployments(self):
+        """Same persona, same domain, different per-deploy shape -> different text."""
+        with tempfile.TemporaryDirectory() as d:
+            a = os.path.join(d, "a")
+            b = os.path.join(d, "b")
+            for out, salt in ((a, ""), (b, "zzz")):
+                r = run([PY, os.path.join("wave", "site.py"), out, "0", "example.com"], cwd=ROOT,
+                        env=dict(os.environ, WAVE_PATH_SHAPE=salt))
+                self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(a, "index.html")) as fh:
+                fa = fh.read()
+            with open(os.path.join(b, "index.html")) as fh:
+                fb = fh.read()
+            # the hero CTA is one of the per-deploy variants; the two installs
+            # must not both render the same one (probability of collision 1/4,
+            # checked over three blocks so a single variant is not the test)
+            self.assertNotEqual(re.search(r'class="cta"><a class="btn" href="/pricing/">([^<]+)<', fa).group(1),
+                                re.search(r'class="cta"><a class="btn" href="/pricing/">([^<]+)<', fb).group(1),
+                                "the CTA did not vary between deployments")
+            with open(os.path.join(a, "__wave_50x.html")) as fh:
+                sa = fh.read()
+            with open(os.path.join(b, "__wave_50x.html")) as fh:
+                sb = fh.read()
+            self.assertNotEqual(re.search(r"<h1>([^<]+)<", sa).group(1),
+                                re.search(r"<h1>([^<]+)<", sb).group(1))
+
+
     def test_generates_all_pages_for_every_persona(self):
         from wave.personas import PERSONAS
         with tempfile.TemporaryDirectory() as d:
@@ -315,7 +342,9 @@ class TestSite(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 for f in ("index.html", "pricing/index.html", "docs/index.html", "blog/index.html",
                           "about/index.html", "status/index.html", "changelog/index.html",
-                          "login/index.html", "signup/index.html", "__wave_404.html", "__wave_50x.html",
+                          "login/index.html", "signup/index.html", "faq/index.html",
+                          "contact/index.html", "team/index.html", "privacy/index.html",
+                          "terms/index.html", "__wave_404.html", "__wave_50x.html",
                           "assets/site.css", "assets/site.js", "assets/og.svg", "favicon.svg",
                           "favicon.ico", "robots.txt", "sitemap.xml", "site.webmanifest",
                           ".well-known/security.txt"):

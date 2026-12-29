@@ -14,6 +14,18 @@ axis — and how the persona system keeps that presentation coherent.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
+## The decoy site content (per deploy)
+
+The site generator (`wave/site.py`) is seeded by the persona index, the domain
+**and the install's path shape**, so two deployments of the same persona still
+differ in theme, city, founding year, team size, version number and — per block
+of copy — the wording itself: the CTA, the 404/500 lines, the pricing note,
+the docs rate-limit line, the about/privacy/contact paragraphs all draw from
+3–4 variants per install. The page set is fixed (product, pricing, docs, blog,
+changelog, about, status, FAQ, contact, team, privacy, terms, login, signup)
+and every deployment ships all of them, because a scanner that finds one page
+and not the others learns something.
+
 | Consumer | What it takes from the persona |
 |---|---|
 | `wave/site.py` | website content, favicon / OG card, asset cache policy |
