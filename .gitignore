@@ -23,9 +23,6 @@ wave_resellers.json.bak
 wave_reality.json
 wave_admin.txt
 wave_panel.txt
-aizen*.json
-aizen*.txt
-aizen_path
 
 # backups (they contain the database, the admin file and the Reality key)
 wave_backups/
