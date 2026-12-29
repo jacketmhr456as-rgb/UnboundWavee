@@ -86,7 +86,7 @@ both are set.
 | `WAVE_BRAND` | persona name | Name shown in the console and subscription |
 | `WAVE_ADMIN_USER` / `WAVE_ADMIN_PASS` | random on first boot | Admin login (8+ characters) |
 | `WAVE_PANEL_PATH` | random `/admin/<hex>` | Fixed console path (12+ characters) |
-| `WAVE_HTTP3` | `0` | `1`: advertise HTTP/3 (QUIC) in VPS mode |
+| `WAVE_HTTP3` | `0` | `1`: advertise HTTP/3 (QUIC) in VPS mode — needs the UDP mapping too: use `install.sh --http3` (writes the compose override); setting the variable alone advertises h3 with no UDP port behind it |
 | `WAVE_QUIET` | `1` | `0`: full logs go to the platform instead of the volume |
 | `WAVE_CHANNEL` | — | Support link shown on the subscription page |
 | `WAVE_SUB_FAMILIES` | `ws,xhttp` | Which transport families the subscription advertises. Every inbound keeps running; a family left out is simply not offered. Add `httpupgrade`/`reality` to include them. |
