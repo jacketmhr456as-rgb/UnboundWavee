@@ -76,8 +76,7 @@ extra variables; set it explicitly when public and inner ports differ.
 
 ## Configuration
 
-Every variable is optional. Older `AIZEN_*` names keep working — `WAVE_*` wins when
-both are set.
+Every variable is optional and uses the `WAVE_*` prefix.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -145,9 +144,6 @@ Container limits (`WAVE_MEM_LIMIT`, `WAVE_CPUS`) are set in compose, capabilitie
 are dropped to the five the stack needs, and the healthcheck asks the panel and
 the account service rather than just a port.
 
-Upgrading from an older `aizen-panel` install? `install.sh update` carries the data
-volume over automatically — old cookies, config names and environment variables keep
-working.
 
 ## Requirements
 
