@@ -34,6 +34,7 @@ enc = base64.b64encode(body).decode("ascii")
 wrapped = "\n".join(enc[i:i + 76] for i in range(0, len(enc), 76)) + "\n"
 
 out = os.path.join(OUT, "bundle.dat")
+os.makedirs(OUT, exist_ok=True)   # the Dockerfile builder passes /src/out, which does not exist yet
 with open(out, "w", encoding="ascii") as fh:
     fh.write(wrapped)
 print(f"bundled {len(FILES)} files -> {out} ({len(wrapped)} bytes, ENC2)")
