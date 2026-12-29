@@ -112,6 +112,10 @@ class Unknown(Exception):
     """
 
 
+def who_cache_clear():
+    _who_cache.clear()
+
+
 def who(auth):
     """Admin behind a dashboard token, asked from the panel itself (cached 20s).
 
@@ -764,6 +768,29 @@ _SENSITIVE_PREFIXES = ("/api/admins", "/api/admin/", "/api/core", "/api/node",
                        "/api/hosts", "/api/logs")
 
 
+def normalize_path(path):
+    """Decode percent-encoding and collapse slashes/dot-segments so the gate
+    judges the same path the panel routes. Without this, /api/core/%63onfig
+    slipped past the sensitive-read list."""
+    p = path or "/"
+    for _ in range(3):
+        q = urllib.parse.unquote(p)
+        if q == p:
+            break
+        p = q
+    p = p.replace("\\", "/")
+    parts = []
+    for seg in p.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(seg)
+    return "/" + "/".join(parts)
+
+
 def _sensitive_read(path):
     """Panel routes a non-sudo admin must never reach, read or websocket.
 
@@ -790,6 +817,7 @@ def gate_check(method, path, auth, body, want_ws=False):
     # other encodings, so a UTF-16 write used to be forwarded with every
     # quota/expiry check reading an empty dict. Rejecting is the only reading
     # both sides agree on. (Login is a form body, judged the same way.)
+    path = normalize_path(path)
     if method != "GET" and body:
         if body.startswith(b"\xef\xbb\xbf") or b"\x00" in body:
             return 400, MSG["gated"]
@@ -818,7 +846,10 @@ def gate_check(method, path, auth, body, want_ws=False):
         return None
     if path == "/api/admin/token" and method == "POST":
         try:
-            name = urllib.parse.parse_qs(body.decode("utf-8", "ignore")).get("username", [""])[0]
+            _names = urllib.parse.parse_qs(body.decode("utf-8", "ignore")).get("username", [""])
+            if len(_names) > 1:
+                return 400, MSG["gated"]   # gate and panel must read the same username
+            name = _names[0]
         except Exception:
             name = ""
         d = rs_load()
