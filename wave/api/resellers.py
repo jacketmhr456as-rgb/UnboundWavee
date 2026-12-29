@@ -440,11 +440,17 @@ def rs_delete(caller, name):
         for u in db.query(User).filter(User.admin_id == a.id).all():   # users are kept: moved to you
             u.admin_id = me.id
             moved += 1
-        db.delete(a)
-        db.commit()
         d = rs_load()
-        d.pop(name, None)
-        rs_save(d)
+        saved = d.pop(name, None)
+        rs_save(d)          # register first: a failure here changes nothing
+        try:
+            db.delete(a)
+            db.commit()
+        except Exception:
+            if saved is not None:
+                d[name] = saved
+                rs_save(d)
+            raise
     _who_cache.clear()
     print(f"[reseller] '{caller['username']}' deleted reseller '{name}', {moved} users moved", flush=True)
     return 200, {"ok": True, "moved": moved}
@@ -552,6 +558,11 @@ def rs_watch():
                             a = db.query(Admin).filter(Admin.username == name).first()
                             if a is not None and not a.is_sudo:
                                 kill_sessions(db, a, strict=True)
+                                # the reseller's users stop too: an expired or
+                                # disabled panel must not keep serving traffic
+                                for u in db.query(User).filter(User.admin_id == a.id).all():
+                                    if str(getattr(u, "status", "")) not in ("disabled", "UserStatus.disabled"):
+                                        u.status = "disabled"
                                 db.commit()
                         d[name]["killed"] = True
                         dirty = True
