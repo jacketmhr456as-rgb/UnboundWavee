@@ -113,12 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from sources at image build time — no committed artifact can drift
 - pinned supply chain: base image by tag + digest, Caddy by version, font and
   QR library by release; build summary reports what actually landed
-- `install.sh` one-command installer (VPS + edge modes) with automatic volume
-  migration from older installs
+- `install.sh` one-command installer (VPS + edge modes) 
 - test suite (unittest, stdlib only) + GitHub Actions CI (tests, `bash -n`,
   `nginx -t` on the rendered config)
 - MIT LICENSE
 
-### Compatibility
-- older `AIZEN_*` environment names, volume files, cookies and config names
-  keep working next to the new `WAVE_*` ones
