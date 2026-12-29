@@ -139,9 +139,3 @@ never share the same fingerprint (different persona, different random paths).
   summary** prints what actually landed — a green build never hides a missing piece
 - CI (GitHub Actions) runs the unittest suite, `bash -n` on every shell script and
   `nginx -t` on the rendered config for every push
-
-### Compatibility
-- old `AIZEN_*` environment names still work (WAVE_* wins when both are set)
-- old volume files (`aizen.json`, `aizen_admin.txt`, `aizen_resellers.json`, `aizen_path`) are read as a fallback
-- old cookies (`aizen_k`) and headers (`X-Aizen-*`) are still accepted next to the new ones
-- old config names (`AIZEN1`…`AIZEN12`) are renamed automatically to the new brand
