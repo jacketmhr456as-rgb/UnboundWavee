@@ -21,11 +21,11 @@ import re
 import secrets
 import shlex
 import sys
-import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from wave.config import wave_env  # noqa: E402
 from wave.personas import PERSONAS  # noqa: E402
+from wave import linkpath  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -44,9 +44,7 @@ PANEL_RE = re.compile(r"^/[A-Za-z0-9/_-]{12,120}$")
 
 # Per-install variety pools: two installs never share the same URL structure, so
 # a probe (or two deployments) sees two different products instead of one
-# obvious template.
-API_PREFIXES = ["/api/v2/telemetry", "/realtime/v1", "/v2/realtime", "/api/v2/rt",
-                "/api/v1/data", "/api/v2/feed", "/live/v1"]
+# obvious template. The config paths themselves come from wave/linkpath.py.
 PANEL_PREFIXES = ["/admin", "/console", "/manage", "/panel", "/dashboard", "/portal", "/control"]
 SUB_PREFIXES = ["d", "s", "sub", "get", "link", "my"]
 
@@ -84,17 +82,14 @@ def fresh():
         cfg.update(legacy=True, sub="sub", tag=TAG,
                    core=b, v=b + "/v", m=b + "/m", t=b + "/t", u=b + "/u", x=b + "/x", s=b + "/s")
     else:
-        # each config gets its own long random id (a UUID, 122 random bits)
-        # under a telemetry-style API prefix: it looks like a normal realtime
-        # web app endpoint and can never be guessed or scanned. The prefix is
-        # also picked per install, so two deployments never share the same URL
-        # shape.
-        u = lambda: str(uuid.uuid4())
-        api = secrets.choice(API_PREFIXES)
+        # one fresh shape per deployment (wave/linkpath.py): the URL family,
+        # the prefix, the leaf words, the id format and the depth are all drawn
+        # anew, so no two deployments share a URL pattern at all. A scanner
+        # that learns one install's shape learns nothing about the next one.
+        shape = linkpath.fresh_shape()
+        cfg["shape"] = shape["fingerprint"]
         cfg.update(legacy=False, sub=f"{secrets.choice(SUB_PREFIXES)}/{h(6)}", tag=TAG,
-                   core=f"{api}/stream/{u()}", v=f"{api}/socket/{u()}", m=f"{api}/events/{u()}",
-                   t=f"{api}/ingest/{u()}", u=f"{api}/control/{u()}", x=f"{api}/batch/{u()}",
-                   s=f"{api}/sync/{u()}")
+                   **shape["paths"])
     return cfg
 
 
@@ -117,6 +112,8 @@ def valid(c):
         if not isinstance(c.get("legacy", False), bool):
             return False
         if not isinstance(c.get("version", 2), int):
+            return False
+        if "shape" in c and not re.fullmatch(r"[a-z0-9]+:[a-z0-9]+", str(c["shape"])):
             return False
         return (bool(re.fullmatch(r"[a-f0-9]{32,64}", c["key"]))
                 and bool(re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", c["sub"]))
@@ -149,6 +146,22 @@ made = cfg is None
 if made:
     cfg = fresh()
 changed = False
+# ROTATE=1 (a deploy-time variable): mint a brand-new URL shape for this boot.
+# The old paths are kept in wave_identity.rotated-<n>.json so the previous links
+# can still be matched by the nginx legacy route, while every new subscription
+# uses the fresh shape.
+if str(os.environ.get("ROTATE", "")).strip() in ("1", "true", "yes") and not made:
+    try:
+        import glob as _glob
+        prev = sorted(_glob.glob(F + ".rotated-*"))
+        with open(f"{F}.rotated-{len(prev) + 1}", "w") as _f:
+            json.dump(cfg, _f, indent=1)
+    except Exception:
+        pass
+    _shape = linkpath.fresh_shape(previous_fingerprint=cfg.get("shape"))
+    cfg.update(_shape["paths"])
+    cfg["shape"] = _shape["fingerprint"]
+    changed = True
 if not re.fullmatch(r"[a-f0-9]{32,64}", cfg.get("sig", "")):
     # an install from before the two-part cookie keeps its key (existing links stay
     # valid) and gets a fresh gateway half, so the cookie it hands out is new
@@ -211,6 +224,7 @@ env = {
     "WAVE_SITE": str(cfg["site"]),
     "WAVE_SITE_NAME": persona["name"],
     "WAVE_LEGACY": "1" if cfg.get("legacy") else "0",
+    "WAVE_PATH_SHAPE": cfg.get("shape", ""),
 }
 for k in ("core", "v", "m", "t", "u", "x", "s"):
     env["WAVE_P_" + k.upper()] = cfg[k]

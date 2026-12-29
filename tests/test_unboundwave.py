@@ -66,6 +66,59 @@ class TestPersonas(unittest.TestCase):
         self.assertIn("interval", t["tcp_keepalive"])
 
 
+class TestLinkPath(unittest.TestCase):
+    """The per-deploy URL shape: fresh, coherent, never a shared template."""
+
+    def test_shape_is_fresh_and_complete(self):
+        from wave import linkpath
+        s = linkpath.build()
+        self.assertEqual(set(s["paths"]), {"core", "v", "m", "t", "u", "x", "s"})
+        for p in s["paths"].values():
+            self.assertRegex(p, r"^/[A-Za-z0-9/_-]{3,120}$")
+        self.assertIn(":", s["fingerprint"])
+
+    def test_two_builds_do_not_repeat_the_shape(self):
+        from wave import linkpath
+        shapes = {linkpath.build()["fingerprint"] for _ in range(30)}
+        self.assertGreater(len(shapes), 6, "the shape pool is too narrow per install")
+
+    def test_seeded_build_is_deterministic(self):
+        from wave import linkpath
+        self.assertEqual(linkpath.build("seed-1"), linkpath.build("seed-1"))
+        self.assertNotEqual(linkpath.build("seed-1"), linkpath.build("seed-2"))
+
+    def test_paths_within_one_install_are_unique(self):
+        from wave import linkpath
+        s = linkpath.build()
+        self.assertEqual(len(set(s["paths"].values())), 7)
+
+    def test_queries_are_attached_without_breaking_the_path(self):
+        from wave import linkpath
+        s = linkpath.build()
+        q = linkpath.with_queries(s["paths"], seed="q1")
+        for k, v in q.items():
+            base = v.split("?")[0]
+            self.assertEqual(base, s["paths"][k])
+        self.assertIn("ed=", "".join(q.values()) + "".join(linkpath.with_queries(
+            s["paths"], seed="q2").values()))
+
+    def test_fresh_shape_avoids_the_previous_fingerprint(self):
+        from wave import linkpath
+        prev = linkpath.build()["fingerprint"]
+        self.assertNotEqual(linkpath.fresh_shape(prev)["fingerprint"], prev)
+
+    def test_identity_stores_the_shape(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = dict(re.findall(r"export (WAVE_\w+)='?([^'\s]+)'?", p.stdout))
+            self.assertRegex(exports.get("WAVE_PATH_SHAPE", ""), r"^[a-z0-9]+:[a-z0-9]+$")
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertEqual(len({cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")}), 7)
+
+
 class TestCrypto(unittest.TestCase):
     def setUp(self):
         self.key = hashlib.sha256(b"unit-test-key").digest()

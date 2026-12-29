@@ -109,6 +109,11 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 - **Single replica.** The data store is SQLite on a volume; run one container.
 - **Persona-driven.** Every install is one coherent web product: site content,
   artwork, transport shape, caching and headers all come from a single choice.
+- **A fresh URL shape per deployment.** Config paths come from `wave/linkpath.py`:
+  the URL family, prefix depth, leaf words, id format (UUID / hex / base32 /
+  word-6) and query string are drawn anew on every install, so two deployments
+  share no URL pattern. `ROTATE=1` on a deploy mints a new shape and keeps the
+  old one for redirect matching.
 - **Ordinary-web behaviour.** Warm connections, realistic body sizes, stable ETags
   and sensible cache policies — the site and its traffic answer like a normal
   production website on every axis. Sessions carry a page-load rhythm (a burst of

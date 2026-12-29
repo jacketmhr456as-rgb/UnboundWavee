@@ -34,6 +34,21 @@ never share the same fingerprint (different persona, different random paths).
 - responses that look like a website: real status codes, cache headers, a mix of small/large bodies
 - no idle TCP sockets lying open between requests
 
+## The path shape (one fresh fingerprint per deployment)
+
+Config paths are not a fixed template. `wave/linkpath.py` draws a whole URL
+shape per install — the URL family (10 coherent families such as
+`api/v2/telemetry/…`, `realtime/v1/…`, `live/v1/…`), the prefix depth, the leaf
+words (shared across that install's seven endpoints so they read like siblings
+of one product), the id format (UUID v4, 24/32-char hex, base32, or
+`word-6char`), and the query string (`?ed=2560`, `?v=2`, `?t=<ts>`, …).
+Two deployments therefore share no URL pattern at all, and a scanner that has
+learned one install's shape learns nothing about the next.
+
+`WAVE_PATH_SHAPE=rotate` / `ROTATE=1` on a deploy mints a new shape for that
+boot and keeps the old one in `wave_identity.json.rotated-N` so previously
+handed-out links can still be matched by the legacy route.
+
 ## What we do
 
 1. nginx keeps connections to the core warm (upstream keepalive) so each user is one TLS session, not many
