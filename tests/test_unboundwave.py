@@ -167,6 +167,56 @@ class TestWebProfile(unittest.TestCase):
             self.assertEqual(exports["WAVE_TLS_MIN"], cfg["web"]["tls"]["min_version"])
 
 
+class TestTiming(unittest.TestCase):
+    """The answer rhythm: burst, quiet window, slow tail, per-deploy values."""
+
+    def test_burst_counter_advances_even_with_zero_median(self):
+        from wave import timing
+        t = timing.Timing(median_ms=0, burst_every=6, quiet=(2.0, 2.0))
+        ds = [t.next_delay() for _ in range(8)]
+        self.assertAlmostEqual(ds[5], 2.0)
+        self.assertEqual(ds[0], 0.0)
+
+    def test_quiet_window_lands_on_the_burst_every_nth_answer(self):
+        from wave import timing
+        t = timing.Timing(median_ms=0, burst_every=4, quiet=(5.0, 5.0))
+        ds = [t.next_delay() for _ in range(9)]
+        self.assertEqual([i for i, d in enumerate(ds) if d >= 4.0], [3, 7])
+
+    def test_latency_is_log_normal_with_a_thin_tail(self):
+        from wave import timing
+        t = timing.Timing(median_ms=55, burst_every=0, quiet=(1, 1))
+        ds = [t.next_delay() for _ in range(400)]
+        ds.sort()
+        self.assertLess(ds[len(ds) // 2], 0.2)             # typical answer stays fast
+        self.assertGreater(ds[-1], 0.05)
+        self.assertLess(ds[int(len(ds) * 0.98)], 0.6)      # jitter itself is capped
+
+    def test_no_jitter_when_median_is_zero(self):
+        from wave import timing
+        t = timing.Timing(median_ms=0, burst_every=0)
+        self.assertEqual(t.next_delay(), 0.0)
+
+    def test_persona_quiet_window_is_used(self):
+        from wave import timing
+        lo, hi = timing._persona_burst()
+        self.assertGreater(hi, lo)
+        self.assertGreaterEqual(lo, 1.0)
+
+    def test_per_deploy_timing_profile_is_valid(self):
+        from wave import webprofile
+        for seed in ("a", "b", "c"):
+            tm = webprofile.timing(seed)
+            self.assertTrue(20 <= tm["median_ms"] <= 120)
+            self.assertTrue(0.2 <= tm["sigma"] <= 0.8)
+            self.assertTrue(3 <= tm["burst_every"] <= 12)
+
+    def test_server_uses_the_shared_timing_module(self):
+        src = open(os.path.join(ROOT, "wave", "api", "server.py"), encoding="utf-8").read()
+        self.assertIn("_timing.default().sleep()", src)
+        self.assertNotIn("random.gauss(", src)
+
+
 class TestCrypto(unittest.TestCase):
     def setUp(self):
         self.key = hashlib.sha256(b"unit-test-key").digest()

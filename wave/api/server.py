@@ -11,9 +11,7 @@ The logic lives in wave/api/account.py and wave/api/resellers.py; this file is
 only the HTTP plumbing (handler, dispatch, jitter, startup).
 """
 import json
-import math
 import os
-import random
 import re
 import sys
 import threading
@@ -36,6 +34,7 @@ from wave.api.resellers import (StoreBroken, Unknown, agency_lock, burn_before, 
                                 login_ok, login_wait, rs_charge, rs_create, rs_delete,
                                 rs_history, rs_list, rs_me, rs_update, rs_watch, who,
                                 LOGIN_MAX, LOGIN_WINDOW)
+from wave import timing as _timing  # noqa: E402
 
 HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding",
        "upgrade", "te", "trailer", "proxy-authorization", "proxy-authenticate"}
@@ -72,23 +71,17 @@ class H(BaseHTTPRequestHandler):
     # per answer. The distribution is log-normal (mostly fast, occasionally slower),
     # which is what a spreadsheet of real API latencies looks like — not a flat
     # uniform delay that a statistical check catches at once.
+    # Response timing lives in wave/timing.py: a log-normal per-answer pause
+    # (mostly fast, a thin slow tail) plus a burst/quiet rhythm — a page load
+    # is a handful of quick answers, then the reader looks at the page and the
+    # server goes quiet for a few seconds. One shared Timing instance per
+    # process keeps the burst counter coherent across threads.
     JITTER_MEDIAN = float(os.environ.get("WAVE_API_JITTER_MS") or 55) / 1000.0
     JITTER_SIGMA = 0.45
     _bursty = int(os.environ.get("WAVE_API_BURSTY") or 6)   # every N-th answer gets a browser-like pause
 
     def _jitter(self):
-        m = max(0.0, self.JITTER_MEDIAN)
-        if m == 0:
-            return
-        d = min(0.6, m * math.exp(random.gauss(0, self.JITTER_SIGMA)))
-        if random.random() < 0.04:                    # the occasional slow tail
-            d += random.uniform(0.08, 0.22)
-        # a real page load is a burst of quick answers followed by a pause while the
-        # reader looks at the page. A perfectly even answer rate is the one pattern
-        # a latency histogram never shows for a live site.
-        if self._bursty > 0 and random.random() < 1.0 / self._bursty:
-            d += random.uniform(0.35, 2.4)
-        time.sleep(d)
+        _timing.default().sleep()
 
     def _send_now(self, code, obj):
         """same response shape as send(), without the timing jitter"""

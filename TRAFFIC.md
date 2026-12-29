@@ -97,6 +97,13 @@ single line of source. The header values are plain strings rendered by
 - off by default: not every network carries UDP, and h2 alone already looks modern
 
 ### Timing
+- the answer rhythm lives in `wave/timing.py`: a log-normal per-answer delay
+  (median and sigma seeded per deploy, 38–90 ms), a thin slow tail (~3% of
+  answers add 80–220 ms) and a **burst/quiet** alternation — every N-th answer
+  (N is per deploy, 5–9) adds the persona's quiet window (1.5–16 s, drawn from
+  `burst[3:5]`), so the service answers like a page load then goes quiet.
+  The burst counter is process-wide and thread-safe, so the rhythm is coherent
+  across concurrent requests instead of per-thread noise.
 - a small random jitter (30-120 ms) on the account service's JSON responses — real apps do not answer at machine-precise intervals
 - a log-normal tail, so a latency histogram shows the occasional slow answer a real
   service has instead of a flat floor

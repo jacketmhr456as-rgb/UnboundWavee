@@ -123,6 +123,11 @@ def valid(c):
         if "web" in c:
             h = (c["web"] or {}).get("headers") or {}
             t = (c["web"] or {}).get("tls") or {}
+            tm = (c["web"] or {}).get("timing") or {}
+            if tm and not (isinstance(tm.get("median_ms"), int) and 20 <= tm["median_ms"] <= 120
+                           and isinstance(tm.get("sigma"), (int, float)) and 0.2 <= tm["sigma"] <= 0.8
+                           and isinstance(tm.get("burst_every"), int) and 3 <= tm["burst_every"] <= 12):
+                return False
             if not (re.fullmatch(r"max-age=\d+; includeSubDomains(; preload)?", str(h.get("hsts", "")))
                     and isinstance(h.get("csp", ""), str) and h.get("csp")
                     and h.get("xfo") in ("SAMEORIGIN", "DENY")
@@ -164,6 +169,9 @@ if made:
 changed = False
 if not isinstance(cfg.get("web"), dict) or not (cfg["web"].get("headers") or {}).get("hsts"):
     cfg["web"] = webprofile.fresh()
+    changed = True
+elif not isinstance(cfg["web"].get("timing"), dict):
+    cfg["web"]["timing"] = webprofile.timing()
     changed = True
 # ROTATE=1 (a deploy-time variable): mint a brand-new URL shape for this boot.
 # The old paths are kept in wave_identity.rotated-<n>.json so the previous links
@@ -251,6 +259,9 @@ env = {
     "WAVE_TLS_PROTOCOLS": (cfg.get("web") or {}).get("tls", {}).get("protocols", "h1 h2"),
     "WAVE_TLS_KEYTYPE": (cfg.get("web") or {}).get("tls", {}).get("key_type", "p256"),
     "WAVE_TLS_MIN": (cfg.get("web") or {}).get("tls", {}).get("min_version", "tls1.2"),
+    "WAVE_API_LATENCY_MS": str((cfg.get("web") or {}).get("timing", {}).get("median_ms", 55)),
+    "WAVE_API_SIGMA": str((cfg.get("web") or {}).get("timing", {}).get("sigma", 0.45)),
+    "WAVE_API_BURST_EVERY": str((cfg.get("web") or {}).get("timing", {}).get("burst_every", 6)),
 }
 for k in ("core", "v", "m", "t", "u", "x", "s"):
     env["WAVE_P_" + k.upper()] = cfg[k]

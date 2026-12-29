@@ -90,10 +90,27 @@ def tls(seed=None):
     }
 
 
+# Latency medians a small JSON API plausibly shows (ms). The persona shape is
+# added on top in wave/timing.py; this is the per-deploy seed value.
+LATENCY_MEDIAN_MS = (38, 45, 52, 55, 62, 70, 78, 90)
+LATENCY_SIGMA = (0.38, 0.42, 0.45, 0.5, 0.55)
+BURST_EVERY = (5, 6, 7, 8, 9)
+
+
+def timing(seed=None):
+    """Per-deploy answer rhythm: latency distribution + burst window."""
+    seed = seed if seed is not None else secrets.token_hex(16)
+    return {
+        "median_ms": LATENCY_MEDIAN_MS[_u32(seed, "lat") % len(LATENCY_MEDIAN_MS)],
+        "sigma": LATENCY_SIGMA[_u32(seed, "sig") % len(LATENCY_SIGMA)],
+        "burst_every": BURST_EVERY[_u32(seed, "burst") % len(BURST_EVERY)],
+    }
+
+
 def fresh(seed=None):
     """One dict holding the whole per-deploy web-edge fingerprint."""
     seed = seed if seed is not None else secrets.token_hex(16)
-    return {"headers": headers(seed), "tls": tls(seed)}
+    return {"headers": headers(seed), "tls": tls(seed), "timing": timing(seed)}
 
 
 if __name__ == "__main__":

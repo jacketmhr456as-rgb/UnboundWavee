@@ -92,6 +92,7 @@ Every variable is optional and uses the `WAVE_*` prefix.
 | `WAVE_TZ` | host | Timezone the container reports (compose passes it from `.env`) |
 | `WAVE_MEM_LIMIT` / `WAVE_CPUS` | `1g` / `2.0` | Container ceiling set in compose |
 | `WAVE_PERSONA` | random | Pin a persona by id or name (`cdn`, `music`, …) — useful for previews |
+| `WAVE_API_LATENCY_MS` | per deploy | Median answer delay of the account service (ms); `WAVE_API_SIGMA` and `WAVE_API_BURST_EVERY` set the spread and the burst length |
 
 ## How it fits together
 
