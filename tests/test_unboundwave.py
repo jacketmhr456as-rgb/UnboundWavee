@@ -576,6 +576,11 @@ class TestStealthFidelity(unittest.TestCase):
         self.assertIn("$wave_bad_host", conf)
         for keep in ("/healthz", "/assets/"):
             self.assertIn(keep, conf)
+        # the exact site root answers on any Host (cover page; a bare-IP visit
+        # or CI probe asks for / with an IP Host and got a 301 forever), but
+        # only the root — panel/API paths still redirect
+        self.assertIn('^(/($|\\?)|(', conf)
+        self.assertNotIn("/api/", conf.split("$wave_keep")[1].split("\n")[0])
 
     def test_redirect_block_is_not_inside_a_comment(self):
         import render_nginx
