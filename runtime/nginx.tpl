@@ -83,7 +83,11 @@ upstream realtime_v_su { server 127.0.0.1:2009 max_fails=0; keepalive 64; keepal
 server {
   # plain HTTP/1.1 + h2c: no backlog, no reuseport (both break accept inside container
   # network namespaces / nginx 1.22). http2 stays: XHTTP inbound needs it, WebSocket does not.
-  listen 8080 http2 default_server;
+  # No http2 parameter here: on nginx 1.22 a cleartext `listen ... http2`
+  # socket speaks h2c prior-knowledge only and refuses HTTP/1.1, so browsers
+  # and health probes behind the edge got connection resets (CI boot probe
+  # 000 while nginx was up). The edge terminates HTTP/2 and talks 1.1 here.
+  listen 8080 default_server;
   include /etc/nginx/conf.d/listen-extra.inc;
 
   server_name _;
