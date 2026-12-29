@@ -190,21 +190,13 @@ if os.environ.get("WAVE_FAST", "1") != "0":
 #    like an HTTPS app. WAVE_REALITY=1 turns it on when you accept that; VPS mode keeps it on by default.
 REALITY_TAG = "VLESS REALITY"
 def reality_keys():
-    # the key file was renamed with the project: an old install keeps its key pair
-    # (existing Reality configs must not break), migrated to the new name on sight
-    for kf in ("/var/lib/marzban/wave_reality.json", "/var/lib/marzban/aizen_reality.json"):
+    for kf in ("/var/lib/marzban/wave_reality.json",):
         try:
             k = json.load(open(kf))
         except Exception:
             continue
         if k.get("private") and k.get("sid") and re.fullmatch(r"[A-Za-z0-9_-]{40,50}", str(k["private"])) \
                 and re.fullmatch(r"([0-9a-fA-F]{2}){1,8}", str(k["sid"])):
-            if kf.endswith("aizen_reality.json"):
-                try:
-                    nk = "/var/lib/marzban/wave_reality.json"
-                    write_private(nk, json.dumps(k), 0o600)
-                except Exception:
-                    pass
             return k
     exe = os.environ.get("XRAY_EXECUTABLE_PATH") or shutil.which("xray") or "/usr/local/bin/xray"
     out = subprocess.run([exe, "x25519"], capture_output=True, text=True, timeout=10).stdout
