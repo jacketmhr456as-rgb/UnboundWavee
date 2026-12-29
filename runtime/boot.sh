@@ -370,7 +370,10 @@ if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[
         # site's own name: the health probe, the subscription link and helpers, and
         # every config path. A 301 there would break existing clients. The panel
         # and its API are deliberately not in this list.
-        "  if ($request_uri ~* \"^(" + _keep_re + ")\") { set $wave_keep 1; }\n"
+        # The site root itself is public on any Host (it is the cover page, and
+        # a bare-IP visit or a CI probe asks for / with an IP Host); only the
+        # exact root, never a prefix — everything under it still redirects.
+        "  if ($request_uri ~* \"^(/($|\\?)|(" + _keep_re + "))\") { set $wave_keep 1; }\n"
         "  if ($wave_keep = 1) { set $wave_bad_host 0; }\n"
         "  if ($wave_bad_host = 1) {\n"
         "    return 301 https://" + _dom + "$request_uri;\n"
