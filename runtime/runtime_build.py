@@ -197,7 +197,8 @@ def reality_keys():
             k = json.load(open(kf))
         except Exception:
             continue
-        if k.get("private") and k.get("sid"):
+        if k.get("private") and k.get("sid") and re.fullmatch(r"[A-Za-z0-9_-]{40,50}", str(k["private"])) \
+                and re.fullmatch(r"([0-9a-fA-F]{2}){1,8}", str(k["sid"])):
             if kf.endswith("aizen_reality.json"):
                 try:
                     nk = "/var/lib/marzban/wave_reality.json"
@@ -226,7 +227,10 @@ if _rp and os.environ.get("WAVE_REALITY", "1" if VPS else "0") != "0":
         print(f"[lock] TCP Proxy port {_rp} is already used inside -> set the TCP Proxy port to 2010 (Reality skipped)", flush=True)
     elif ver >= (1, 8, 0) and marzban_knows("reality"):
         try:
-            k = reality_keys(); sni = (os.environ.get("WAVE_REALITY_SNI") or "www.speedtest.net").strip()
+            k = reality_keys(); sni = (os.environ.get("WAVE_REALITY_SNI") or "www.speedtest.net").strip().lower()
+            if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", sni):
+                print(f"[lock] WAVE_REALITY_SNI={sni!r} is not a hostname -> using www.speedtest.net", flush=True)
+                sni = "www.speedtest.net"
             extra.append({"tag": REALITY_TAG, "listen": "127.0.0.1" if VPS else "0.0.0.0", "port": _rp, "protocol": "vless",
                           "settings": {"clients": [], "decryption": "none"},
                           "streamSettings": {"network": "tcp", "security": "reality",
@@ -274,11 +278,19 @@ for i in [locked] + base.get("inbounds", []) + extra:
 
 base["inbounds"] = [locked] + [i for i in base["inbounds"]
                                if i["tag"] != locked["tag"] and i["port"] != locked["port"]] + extra
-_seen_t, _seen_p, _keep = set(), set(), []
+_seen_t, _seen_p, _seen_path, _keep = set(), set(), set(), []
 for i in base["inbounds"]:                       # a duplicate tag/port would stop Xray -> keep the first, drop the copy
-    if i["tag"] in _seen_t or i["port"] in _seen_p:
-        print(f"[lock] WARNING: duplicate inbound {i['tag']} / {i['port']} skipped", flush=True); continue
-    _seen_t.add(i["tag"]); _seen_p.add(i["port"]); _keep.append(i)
+    _ss = i.get("streamSettings") or {}
+    _path = None
+    for _k in ("wsSettings", "xhttpSettings", "httpupgradeSettings", "grpcSettings"):
+        if isinstance(_ss.get(_k), dict) and _ss[_k].get("path"):
+            _path = _ss[_k]["path"]
+    if i["tag"] in _seen_t or i["port"] in _seen_p or (_path and _path in _seen_path):
+        print(f"[lock] WARNING: duplicate inbound {i['tag']} / {i['port']} / {_path} skipped", flush=True); continue
+    _seen_t.add(i["tag"]); _seen_p.add(i["port"])
+    if _path:
+        _seen_path.add(_path)
+    _keep.append(i)
 # 🚫 ad blocker: ads and trackers of sites and apps are dropped on the server (less data, pages open faster).
 #    Turned on only if this image's geosite file really has the ads list (a missing list would stop Xray).
 def geosite_has(word):
@@ -289,7 +301,9 @@ def geosite_has(word):
         if f and os.path.exists(f):
             try:
                 with open(f, "rb") as fh:
-                    return word.upper().encode() in fh.read()
+                    data = fh.read().upper()
+                # whole-token match: CATEGORY-IR must not match CATEGORY-IRAN-*
+                return re.search(rb"(?<![A-Z0-9-])" + re.escape(word.upper().encode()) + rb"(?![A-Z0-9-])", data) is not None
             except Exception:
                 return False
     return False
