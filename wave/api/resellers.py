@@ -308,6 +308,12 @@ def rs_update(caller, name, body):
         if a is None or a.is_sudo or name == SYSTEM:
             return 404, "not_found"
         d = rs_load()
+        if name not in d:
+            # No register record: editing (above all renaming) must not invent
+            # limits. rs_meta() defaults are "unlimited", and saving them under
+            # the new name would hand an unregistered admin an unbounded panel.
+            # Fail closed; listing the resellers adopts it with defaults first.
+            return 409, "register_missing"
         m = rs_meta(d, name)
         old = dict(m)
         m.update(f)
@@ -656,7 +662,12 @@ def login_keys(body, ip):
         name = urllib.parse.parse_qs(body.decode("utf-8", "ignore")).get("username", [""])[0].strip().lower()
     except Exception:
         name = ""
-    return ["ip:" + (ip or "?"), "u:" + name]
+    # The account counter is keyed by (account, address), never by account alone:
+    # a bare username key let anyone who knew the owner's name lock the owner out
+    # from anywhere with ten bad passwords. Now an attacker only locks their own
+    # address out of that account; the per-IP key still stops a spray from one
+    # address, and the service-wide ceiling stops a distributed one.
+    return ["ip:" + (ip or "?"), "u:" + name + "@" + (ip or "?")]
 
 
 def login_wait(keys):
@@ -737,6 +748,24 @@ def _next_plan_deny(data, m):
     return None
 
 
+_SENSITIVE_PREFIXES = ("/api/admins", "/api/admin/", "/api/core", "/api/node",
+                       "/api/nodes", "/api/system", "/api/inbounds",
+                       "/api/hosts", "/api/logs")
+
+
+def _sensitive_read(path):
+    """Panel routes a non-sudo admin must never reach, read or websocket.
+
+    /api/admin (own profile) and /api/admin/token (login) are not in the set:
+    the prefix is "/api/admin/" with the slash, and the token route is
+    excluded explicitly because it is a write every admin needs."""
+    if path == "/api/admin/token":
+        return False
+    return any(path == p or path.startswith(p + "/") or
+               (p.endswith("/") and path.startswith(p))
+               for p in _SENSITIVE_PREFIXES)
+
+
 def gate_check(method, path, auth, body, want_ws=False):
     """None = allowed; otherwise (status, detail) shown by the panel as its normal error toast
 
@@ -745,12 +774,28 @@ def gate_check(method, path, auth, body, want_ws=False):
     is judged exactly like any other write below. (Treating every upgrade as
     read-only let a reseller POST /api/user with an Upgrade header and skip both
     the ownership check and the quota.)"""
-    # Core config carries the Reality private key: sudo-only, judged before the
-    # websocket exemption so an Upgrade header cannot wave a reseller through.
-    # An unauthenticated caller falls through and the panel itself answers 401.
-    if path == "/api/core/config":
-        if method != "GET":
-            return 403, MSG["gated"]
+    # A non-UTF-8 body (UTF-16 JSON, a BOM, NUL bytes) is refused outright.
+    # The gate reads the body as UTF-8; the panel's JSON parser may accept
+    # other encodings, so a UTF-16 write used to be forwarded with every
+    # quota/expiry check reading an empty dict. Rejecting is the only reading
+    # both sides agree on. (Login is a form body, judged the same way.)
+    if method != "GET" and body:
+        if body.startswith(b"\xef\xbb\xbf") or b"\x00" in body:
+            return 400, MSG["gated"]
+        try:
+            body.decode("utf-8")
+        except UnicodeDecodeError:
+            return 400, MSG["gated"]
+    # Sensitive panel reads are sudo-only, judged before the websocket
+    # exemption so an Upgrade header cannot wave a reseller through: the core
+    # config carries the Reality private key, and admins/nodes/system/hosts/
+    # inbounds/logs expose the whole install (other tenants included). A
+    # reseller's own reads stay open (/api/admin, /api/users, /api/user/...),
+    # which is all its dashboard needs. An unauthenticated caller falls
+    # through and the panel itself answers 401.
+    if path == "/api/core/config" and method != "GET":
+        return 403, MSG["gated"]          # read-only for everyone, sudo included
+    if method == "GET" and _sensitive_read(path):
         try:
             r = reseller_of(auth)
         except Unknown:
