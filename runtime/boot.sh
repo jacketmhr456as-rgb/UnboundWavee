@@ -616,6 +616,7 @@ fi
 if ! nginx -t; then
   # safety net: never a dead deploy because of the web config -> panel on its secret path only, everything else 404
   echo "[start] WARNING: nginx config failed the test -> emergency config (panel only, no configs)"
+  pub "warning: web config fallback active"
   nginx -t 2>&1 | tail -3
   if [ "$WAVE_MODE" = "vps" ]; then
     printf 'stream { server { listen %s; ssl_preread on; proxy_pass 127.0.0.1:7443; proxy_protocol on; proxy_timeout 1h; } }\n' "$WAVE_PUBLIC_PORT" > /etc/nginx/runtime.d/edge-stream.conf
@@ -778,6 +779,9 @@ echo "[start]  panel:  ${PUBLIC_ORIGIN}${WAVE_PANEL}/"
 echo "[start]  (everything else on this address is an ordinary website)"
 echo "[start] =================================================="
 
+# self-probe so the public log shows what a visitor actually gets on the root
+_probe="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8080/ 2>/dev/null || echo 000)"
+pub "site probe: $_probe"
 pub "listening on :${PORT:-8080}"
 set +e
 wait "$MAIN"
