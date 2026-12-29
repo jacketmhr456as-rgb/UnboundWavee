@@ -41,6 +41,11 @@ RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *mult
       && grep -E 'worker_connections|worker_rlimit_nofile|multi_accept|server_tokens|worker_processes|keepalive_timeout' /etc/nginx/nginx.conf )
 # gzip like a real website (HTML/CSS/JS/JSON/SVG) — makes response sizes look like an ordinary web app
 RUN ( grep -q 'gzip on' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf )
+# The generated server block lives in conf.d/marzban.conf; if the base image's
+# nginx.conf does not include conf.d, nginx starts happily with no server at
+# all and nothing listens (CI boot probe: processes up, port dead). Ensure it.
+RUN ( grep -q 'conf\.d/\*\.conf' /etc/nginx/nginx.conf || sed -i '/http {/a \    include /etc/nginx/conf.d/*.conf;' /etc/nginx/nginx.conf ) \
+ && grep -n 'conf\.d' /etc/nginx/nginx.conf
 # Link payload: the stock builder writes the "extra" object with spaces, which the link encodes as '+' and
 # several apps read literally -> the JSON breaks and the config can import broken and never ping.
 # Compact JSON has no spaces, so the link carries clean JSON every app understands.
