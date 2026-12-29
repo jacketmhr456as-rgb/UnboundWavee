@@ -217,6 +217,58 @@ class TestTiming(unittest.TestCase):
         self.assertNotIn("random.gauss(", src)
 
 
+class TestTransport(unittest.TestCase):
+    """The per-deploy WS / HTTPUpgrade transport shape."""
+
+    def test_transport_is_complete(self):
+        from wave import transport
+        t = transport.transport("seed-1")
+        self.assertGreaterEqual(t["ws_heartbeat"], 10)
+        self.assertRegex(t["ws_padding"], r"^\d{1,5}-\d{1,5}$")
+        self.assertIn("idle", t["ws_keepalive"])
+        self.assertIn("interval", t["ws_keepalive"])
+        self.assertIn("lo", t["httpupgrade_reuse"])
+        self.assertIn("hi", t["httpupgrade_reuse"])
+
+    def test_transport_varies_between_deployments(self):
+        from wave import transport
+        shapes = {json.dumps(transport.transport(), sort_keys=True) for _ in range(12)}
+        self.assertGreater(len(shapes), 5, "transport shape is too uniform across installs")
+
+    def test_transport_is_stable_for_one_seed(self):
+        from wave import transport
+        self.assertEqual(transport.transport("s1"), transport.transport("s1"))
+
+    def test_identity_stores_and_exports_the_transport(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            import shlex
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("transport", cfg)
+            self.assertEqual(exports["WAVE_WS_HEARTBEAT"], str(cfg["transport"]["transport"]["ws_heartbeat"]))
+            # and the runtime helpers get their own copy
+            rt = json.load(open(os.path.join(r, "transport.json")))
+            self.assertEqual(rt["transport"], cfg["transport"])
+
+    def test_runtime_build_uses_the_transport_shape(self):
+        src = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
+        self.assertIn("transport.json", src)
+        self.assertIn("ws_keepalive", src)
+
+    def test_route_sync_carries_the_shape_in_share_links(self):
+        src = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        self.assertIn("heartbeatPeriod", src)
+        self.assertIn("xPaddingBytes", src)
+
+
 class TestCrypto(unittest.TestCase):
     def setUp(self):
         self.key = hashlib.sha256(b"unit-test-key").digest()

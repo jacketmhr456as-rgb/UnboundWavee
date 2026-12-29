@@ -39,11 +39,25 @@ def marzban_knows(word):
                     pass
     return False
 
+# the per-deploy transport shape (wave/transport.py, stored in wave_identity.json):
+# WS/HTTPUpgrade inbounds carry this install's own keep-alive rhythm, so two
+# deployments never share the same WebSocket/HTTPUpgrade fingerprint.
+_T = {}
+try:
+    import json as _json
+    _T = _json.load(open(os.path.join(os.environ.get("RT", "/opt"), "transport.json")))
+except Exception:
+    pass
+_TT = _T.get("transport") or {}
+
+
 def inbound(tag, port, net, settings):
+    ka = _TT.get("ws_keepalive") or {}
     return {"tag": tag, "listen": "127.0.0.1", "port": port, "protocol": "vless",
             "settings": {"clients": [], "decryption": "none"},
             "streamSettings": dict({"network": net, "security": "none",
-                                    "sockopt": {"tcpKeepAliveIdle": 30, "tcpKeepAliveInterval": 15}}, **settings),
+                                    "sockopt": {"tcpKeepAliveIdle": ka.get("idle", 30),
+                                                "tcpKeepAliveInterval": ka.get("interval", 15)}}, **settings),
             "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True}}
 
 # 🔐 per-install config paths (wave_paths.py makes them once and keeps them in the Volume)
@@ -256,9 +270,20 @@ if BBR:
             i["streamSettings"]["sockopt"]["tcpcongestion"] = "bbr"
 print(f"[lock] BBR {'on' if BBR else 'not allowed by this server, normal TCP'}", flush=True)
 
-# 💓 WS heartbeat: a tiny ping every 30 s keeps the phone's line open (operators cut idle lines),
-#    so the app never has to reconnect = no ping jump after a pause. Old Xray simply ignores it.
-_hb = os.environ.get("WAVE_HEARTBEAT", "").strip() or str((_persona or {}).get("heartbeat") or HB_PRESETS[(_seed >> 16) % len(HB_PRESETS)])
+# 🧩 WS / HTTPUpgrade body padding: the per-deploy window (xPaddingBytes on WS in
+#    newer Xray; ignored by older cores, which simply keep their fixed framing) so
+#    frame sizes vary per request instead of being a fixed chunk a histogram shows.
+_ws_pad = (_TT.get("ws_padding") or "").strip()
+if _ws_pad and re.fullmatch(r"\d{1,5}-\d{1,5}", _ws_pad):
+    for _i in [locked] + base.get("inbounds", []) + extra:
+        _ss = _i.get("streamSettings") or {}
+        if _ss.get("network") in ("ws", "httpupgrade"):
+            for _k in ("wsSettings", "httpupgradeSettings"):
+                if isinstance(_ss.get(_k), dict):
+                    _ss[_k].setdefault("xPaddingBytes", _ws_pad)
+
+_hb = (os.environ.get("WAVE_WS_HEARTBEAT") or os.environ.get("WAVE_HEARTBEAT") or "").strip() \
+       or str((_persona or {}).get("heartbeat") or _TT.get("ws_heartbeat") or HB_PRESETS[(_seed >> 16) % len(HB_PRESETS)])
 HB = int(_hb) if _hb.isdigit() else 30          # WAVE_HEARTBEAT=0 turns it off
 for i in [locked] + base.get("inbounds", []) + extra:
     ss = i.get("streamSettings") or {}

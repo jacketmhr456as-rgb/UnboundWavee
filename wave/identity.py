@@ -27,6 +27,7 @@ from wave.config import wave_env  # noqa: E402
 from wave.personas import PERSONAS  # noqa: E402
 from wave import linkpath  # noqa: E402
 from wave import webprofile  # noqa: E402
+from wave import transport as _transport  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -75,6 +76,8 @@ def fresh():
         # CSP directives, Permissions-Policy features, X-Frame-Options) and the
         # VPS TLS policy. Same shape every restart, new for every deploy.
         "web": webprofile.fresh(),
+        # per-deploy WS / HTTPUpgrade transport shape (wave/transport.py)
+        "transport": _transport.fresh(),
         # Two halves: the key that signs gate cookies and a separate gateway half.
         # The cookie carries both; nginx compares the whole string, so neither half
         # alone opens the console and a leaked one does not replay the other.
@@ -123,6 +126,12 @@ def valid(c):
         if "web" in c:
             h = (c["web"] or {}).get("headers") or {}
             t = (c["web"] or {}).get("tls") or {}
+            tr = c.get("transport") or {}
+            if tr and not (isinstance(tr.get("ws_heartbeat"), int) and 10 <= tr["ws_heartbeat"] <= 120
+                           and re.fullmatch(r"\d{1,5}-\d{1,5}", str(tr.get("ws_padding", "")))
+                           and isinstance(tr.get("ws_keepalive"), dict)
+                           and isinstance(tr.get("httpupgrade_reuse"), dict)):
+                return False
             tm = (c["web"] or {}).get("timing") or {}
             if tm and not (isinstance(tm.get("median_ms"), int) and 20 <= tm["median_ms"] <= 120
                            and isinstance(tm.get("sigma"), (int, float)) and 0.2 <= tm["sigma"] <= 0.8
@@ -172,6 +181,9 @@ if not isinstance(cfg.get("web"), dict) or not (cfg["web"].get("headers") or {})
     changed = True
 elif not isinstance(cfg["web"].get("timing"), dict):
     cfg["web"]["timing"] = webprofile.timing()
+    changed = True
+if not isinstance(cfg.get("transport"), dict):
+    cfg["transport"] = _transport.fresh()
     changed = True
 # ROTATE=1 (a deploy-time variable): mint a brand-new URL shape for this boot.
 # The old paths are kept in wave_identity.rotated-<n>.json so the previous links
@@ -238,6 +250,14 @@ try:
         os.fsync(f.fileno())
     os.chmod(tmp, 0o600)
     os.replace(tmp, RUN)
+    # the transport shape the runtime helpers read (runtime_build.py, route_sync.py)
+    tmp2 = RUN_DIR + "/transport.json.tmp"
+    with open(tmp2, "w") as f:
+        json.dump({"transport": cfg.get("transport") or {}}, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp2, 0o600)
+    os.replace(tmp2, RUN_DIR + "/transport.json")
 except Exception as e:                       # noqa: BLE001 - the exports below still work
     print(f"[wave] note: runtime copy not written ({e})", file=sys.stderr)
 
@@ -262,6 +282,12 @@ env = {
     "WAVE_API_LATENCY_MS": str((cfg.get("web") or {}).get("timing", {}).get("median_ms", 55)),
     "WAVE_API_SIGMA": str((cfg.get("web") or {}).get("timing", {}).get("sigma", 0.45)),
     "WAVE_API_BURST_EVERY": str((cfg.get("web") or {}).get("timing", {}).get("burst_every", 6)),
+    "WAVE_WS_HEARTBEAT": str((cfg.get("transport") or {}).get("transport", {}).get("ws_heartbeat", 30)),
+    "WAVE_WS_KEEPALIVE_IDLE": str((cfg.get("transport") or {}).get("transport", {}).get("ws_keepalive", {}).get("idle", 30)),
+    "WAVE_WS_KEEPALIVE_INTERVAL": str((cfg.get("transport") or {}).get("transport", {}).get("ws_keepalive", {}).get("interval", 15)),
+    "WAVE_WS_PADDING": str((cfg.get("transport") or {}).get("transport", {}).get("ws_padding", "100-800")),
+    "WAVE_HTTPU_REUSE_LO": str((cfg.get("transport") or {}).get("transport", {}).get("httpupgrade_reuse", {}).get("lo", 1200)),
+    "WAVE_HTTPU_REUSE_HI": str((cfg.get("transport") or {}).get("transport", {}).get("httpupgrade_reuse", {}).get("hi", 2400)),
 }
 for k in ("core", "v", "m", "t", "u", "x", "s"):
     env["WAVE_P_" + k.upper()] = cfg[k]

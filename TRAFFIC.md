@@ -98,6 +98,14 @@ single line of source. The header values are plain strings rendered by
 - errors on the realtime paths (404/500) render as the website's own pages — a probe never sees a default nginx error page
 - the panel lives on a secret path; without its cookie the panel, its API and its assets answer with the website's 404
 
+### WebSocket / HTTPUpgrade transport
+- `wave/transport.py` draws the per-deploy shape: WS heartbeat (25–45 s), the
+  connection's own idle/interval pair (20/10 … 75/35), the HTTPUpgrade request
+  reuse window and the WS body padding window. Two deployments never share a
+  WebSocket/HTTPUpgrade fingerprint; the shape is stored in `wave_identity.json`
+  (`transport`) and read by `runtime_build.py` (server side) and `route_sync.py`
+  (share-link side, `heartbeatPeriod` + `xPaddingBytes`).
+
 ### XHTTP transport
 - real path segments (no `/e` suffix), so a proxy log or an edge probe sees words that exist on any realtime API
 - browser-like multiplexing: a few concurrent streams over ONE warm HTTP/2 connection, keepalive between requests, the connection is dropped when the page goes quiet
