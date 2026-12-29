@@ -18,7 +18,10 @@ from datetime import datetime, timezone
 from wave.config import panel_domain, wave_env
 
 PANEL = "http://127.0.0.1:8000"
-DASH = (wave_env("DASHBOARD_PATH") or "/dashboard/").rstrip("/") + "/"
+# boot.sh exports DASHBOARD_PATH itself (the secret panel path); wave_env()
+# would look for WAVE_DASHBOARD_PATH and never see it, so healthz asked the
+# panel for /dashboard/ and got 404 forever.
+DASH = (os.environ.get("DASHBOARD_PATH") or wave_env("DASHBOARD_PATH") or "/dashboard/").rstrip("/") + "/"
 SYSTEM = "wave-system"
 USER_RE = re.compile(r"^[A-Za-z0-9_.@-]{3,32}$")
 MIN_PASSWORD = 8          # one policy for the whole service: admin, reseller and account changes
