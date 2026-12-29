@@ -320,6 +320,9 @@ man = json.load(open(os.path.join(root, "manifest.json")))
 files = man.get("files") or {}
 if not files:
     raise SystemExit("manifest lists no files")
+for required in ("db.sqlite3", "wave_identity.json"):
+    if required not in files:
+        raise SystemExit(f"incomplete backup set: {required} missing — refusing partial restore")
 for name, want in files.items():
     if "/" in name or name.startswith("."):
         raise SystemExit(f"manifest names an odd path: {name}")
@@ -353,7 +356,9 @@ PY
     dc stop >/dev/null 2>&1 || true
     # the verified set is copied in through a scratch directory, then swapped into
     # place file by file: the live database is never half-written by a tar stream
-    $SUDO docker run --rm -v unboundwave_unboundwave-data:/data \
+    vol="$($SUDO docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/marzban"}}{{.Name}}{{end}}{{end}}' "$c" 2>/dev/null)"
+    [ -n "$vol" ] || die "could not find this install's data volume — refusing to guess"
+    $SUDO docker run --rm -v "$vol:/data" \
         -v "$sh/set:/staged:ro" "${WAVE_HELPER_IMAGE_ALPINE:-alpine:3.20}" sh -c '
           set -e
           for f in db.sqlite3 wave_identity.json wave_identity.json.bak wave_resellers.json \
