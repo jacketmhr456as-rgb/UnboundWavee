@@ -169,7 +169,11 @@ def daily_backup():
         pass
     stamp = time.strftime("%Y%m%d-%H%M%S")
     setdir = os.path.join(BK_DIR, f"set-{stamp}")
-    os.makedirs(setdir, mode=0o700, exist_ok=True)
+    _n = 1
+    while os.path.lexists(setdir):   # same-second run: never merge into/overwrite a set
+        _n += 1
+        setdir = os.path.join(BK_DIR, f"set-{stamp}-{_n}")
+    os.makedirs(setdir, mode=0o700)
     manifest = {"created": stamp, "files": {}}
     tmp = os.path.join(setdir, "db.sqlite3.tmp")
     src = sqlite3.connect(db, timeout=30)
@@ -190,6 +194,9 @@ def daily_backup():
     os.replace(tmp, os.path.join(setdir, "db.sqlite3"))
     for f in BK_FILES:
         p = os.path.join("/var/lib/marzban", f)
+        if os.path.islink(p):
+            print(f"[doctor] backup: {f} is a symlink -> skipped (never copy through a link)", flush=True)
+            continue
         if os.path.exists(p):
             shutil.copy2(p, os.path.join(setdir, f))
     for name in sorted(os.listdir(setdir)):
