@@ -195,22 +195,30 @@ FAMILY_OF = {
 }
 
 def _families():
-    raw = (os.environ.get("WAVE_SUB_FAMILIES") or _DEFAULT_FAMILIES).strip().lower()
+    # Unset means the default. A value that is SET is taken literally: unknown
+    # entries are dropped with a loud warning and the known remainder stands —
+    # falling back to the default silently re-advertised families the operator
+    # had just excluded (WAVE_SUB_FAMILIES=reality,typo turned ws+xhttp back
+    # on). An explicitly empty value advertises nothing.
+    if "WAVE_SUB_FAMILIES" not in os.environ:
+        return {x for x in _DEFAULT_FAMILIES.split(",") if x}
+    raw = (os.environ.get("WAVE_SUB_FAMILIES") or "").strip().lower()
     fams = {x.strip() for x in raw.replace(" ", ",").split(",") if x.strip()}
     known = set(FAMILY_OF.values())
     unknown = fams - known
     if unknown:
         print(f"[guard] WARNING: WAVE_SUB_FAMILIES has unknown values {sorted(unknown)} "
-              f"(known: {sorted(known)}) -> using {_DEFAULT_FAMILIES}", flush=True)
-        fams = {x for x in _DEFAULT_FAMILIES.split(",") if x}
-    if not fams:
-        fams = {x for x in _DEFAULT_FAMILIES.split(",") if x}
-    return fams
+              f"(known: {sorted(known)}) -> ignoring them, advertising {sorted(fams & known)}", flush=True)
+    return fams & known
 
 SUB_FAMILIES = _families()
 
 def in_family(tag):
-    return FAMILY_OF.get(tag, "ws") in SUB_FAMILIES
+    # An inbound this build does not know is not advertised: defaulting an
+    # unknown tag to "ws" put routes the operator never asked for into every
+    # subscription. The locked inbound keeps its ws family under any tag.
+    fam = FAMILY_OF.get(tag) or ("ws" if tag == LOCKED_TAG else None)
+    return fam is not None and fam in SUB_FAMILIES
 
 # when an inbound is missing in this image, its methods move to the next best transport WITH THE SAME NAME,
 # so the 12 names never change and never repeat (XHTTP -> HTTPUpgrade -> WebSocket, HTTPUpgrade -> WebSocket).
@@ -219,7 +227,7 @@ def in_family(tag):
 XH_TAGS = {"VMESS XHTTP", "VMESS XHTTP SU"}
 FALLBACK = {"VMESS XHTTP SU": ("VMESS XHTTP", "VLESS HTTPUPGRADE", "VLESS WS"),
             "VMESS XHTTP": ("VLESS HTTPUPGRADE", "VLESS WS"),
-            "VLESS HTTPUPGRADE": ("VLESS WS")}
+            "VLESS HTTPUPGRADE": ("VLESS WS",)}
 
 def _fallback_of(tag):
     return tuple(t for t in FALLBACK.get(tag, ()) if in_family(t))
@@ -299,7 +307,18 @@ def req(method, path, data=None, token=None, form=False):
 def sync(hosts, tag):
     want = wanted(tag)
     cur = hosts.get(tag) or []
-    if not want or (len(cur) == len(want) and all(same(c, w) for c, w in zip(cur, want))):
+    if not want:
+        # Nothing may be advertised for this inbound (its family was excluded,
+        # or Reality was switched off): the stale hosts must actually leave
+        # the subscription. Returning False here kept yesterday's routes in
+        # every subscription forever. Only our own hosts are cleared; a list
+        # the operator renamed is theirs and stays.
+        if cur and (tag == LOCKED_TAG or ours(tag, cur) or
+                    all(is_default(h) for h in cur)):
+            hosts[tag] = []
+            return True
+        return False
+    if len(cur) == len(want) and all(same(c, w) for c, w in zip(cur, want)):
         return False
     tmpl = cur[0] if cur else {}
     new = []
