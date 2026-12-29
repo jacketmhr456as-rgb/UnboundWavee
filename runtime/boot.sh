@@ -692,8 +692,6 @@ fi
 nginx
 sleep 1
 pub "web server: $(pgrep -c nginx 2>/dev/null || echo 0) processes, config $(nginx -t 2>&1 | tail -1)"
-pub "web listen: $(nginx -T 2>/dev/null | grep -E '^[[:space:]]*listen' | tr -s ' \n' ' ' | head -c 200)"
-pub "web conf.d: $(ls /etc/nginx/conf.d/ 2>/dev/null | tr '\n' ' ')"
 
 if [ "$WAVE_MODE" = "vps" ]; then
   if command -v caddy >/dev/null 2>&1; then
@@ -786,7 +784,6 @@ echo "[start] =================================================="
 # self-probe so the public log shows what a visitor actually gets on the root
 _probe="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8080/ 2>/dev/null || echo 000)"
 pub "site probe: $_probe"
-( sleep 45; pub "panel probe+45s: $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8000/dashboard/ 2>/dev/null || echo 000), account probe: $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8090/wave-api/health 2>/dev/null || echo 000), main alive: $(kill -0 $MAIN 2>/dev/null && echo yes || echo no)" ) &
 pub "listening on :${PORT:-8080}"
 set +e
 wait "$MAIN"
