@@ -1899,5 +1899,134 @@ class TestBatch2BugFixes(unittest.TestCase):
         self.assertIn("end-of-life", readme)
 
 
+
+class TestBatch3BugFixes(unittest.TestCase):
+    def test_config_bool_int_fail_safe(self):
+        from unittest import mock
+        from wave.config import wave_bool, wave_int
+        with mock.patch.dict(os.environ, {"WAVE_X": "ture"}):
+            self.assertFalse(wave_bool("X", default=False))   # typo != on
+            self.assertTrue(wave_bool("X", default=True))
+        with mock.patch.dict(os.environ, {"WAVE_X": "off"}):
+            self.assertFalse(wave_bool("X", default=True))
+        with mock.patch.dict(os.environ, {"WAVE_N": "-5"}):
+            self.assertEqual(wave_int("N", 7), 7)
+        with mock.patch.dict(os.environ, {"WAVE_N": "99999999999"}):
+            self.assertEqual(wave_int("N", 7), 7)
+        with mock.patch.dict(os.environ, {"WAVE_N": "42"}):
+            self.assertEqual(wave_int("N", 7), 42)
+
+    def test_dockerignore_keeps_secrets_out_of_context(self):
+        di = open(os.path.join(ROOT, ".dockerignore")).read()
+        for pat in ("bundle.key", "*.sqlite3", "wave_identity.json", "wave_backups/", ".env.*"):
+            self.assertIn(pat, di)
+
+    def test_emergency_nginx_uses_real_client_ip(self):
+        boot = open(os.path.join(ROOT, "runtime/boot.sh")).read()
+        emerg = boot.split("emergency config (panel only")[1]
+        self.assertIn("include /etc/nginx/runtime.d/client-ip.inc;", emerg)
+        self.assertIn("limit_req_zone \\$wave_client_ip", emerg)
+        self.assertIn("X-Wave-Remote \\$wave_client_ip", emerg)
+        self.assertNotIn("X-Wave-Remote \\$remote_addr", emerg)
+
+    def test_gate_rejects_chunked_and_duplicate_auth(self):
+        import email.message
+        from wave.api.server import H
+        h = H.__new__(H)
+        h.headers = email.message.Message()
+        h.headers["Transfer-Encoding"] = "chunked"
+        with self.assertRaises(ValueError):
+            h.body()
+        h2 = H.__new__(H)
+        h2.headers = email.message.Message()
+        h2.headers["Authorization"] = "Bearer a"
+        h2.headers["Authorization"] = "Bearer b"
+        h2.path = "/api/users"
+        sent = []
+        h2.send = lambda code, obj: sent.append(code)
+        h2.gate("GET")
+        self.assertEqual(sent, [400])
+
+    def test_operator_status_is_sudo_only(self):
+        import email.message
+        from unittest import mock
+        import wave.api.server as srv
+        tpl = open(os.path.join(ROOT, "runtime/nginx.tpl")).read()
+        self.assertIn("operator-status", tpl)
+        self.assertNotIn("alias /run/wave/status.json", tpl)
+        self.assertNotIn("alias /run/wave/metrics.json", tpl)
+        h = srv.H.__new__(srv.H)
+        h.headers = email.message.Message()
+        h.headers["Authorization"] = "Bearer x"
+        h.path = "/wave-api/operator-status"
+        sent = []
+        h.send = lambda code, obj: sent.append(code)
+        with mock.patch.object(srv, "who", return_value={"username": "r", "is_sudo": False}):
+            h.dispatch("GET")
+        self.assertEqual(sent, [403])
+
+    def test_backup_same_second_and_symlink(self):
+        import sqlite3
+        src = open(os.path.join(ROOT, "runtime/watchdog.py")).read()
+        with tempfile.TemporaryDirectory() as td:
+            vol = os.path.join(td, "vol"); os.makedirs(vol)
+            db = sqlite3.connect(os.path.join(vol, "db.sqlite3"))
+            db.execute("create table t (x)"); db.commit(); db.close()
+            open(os.path.join(vol, "wave_admin.txt"), "w").write("secret")
+            os.symlink("/etc/hostname", os.path.join(vol, "wave_identity.json"))
+            code = src.replace("/var/lib/marzban", vol)
+            # exec only the backup section, not the whole watchdog loop
+            start = code.index("BK_DIR =")
+            end = code.index("def token():")
+            ns = {"os": os, "time": time}
+            exec("import os, time\n" + code[start:end], ns)
+            ns["daily_backup"](); ns["daily_backup"]()
+            sets = sorted(os.listdir(os.path.join(vol, "wave_backups")))
+            self.assertEqual(len(sets), 2, sets)          # no same-second merge
+            for s in sets:
+                files = os.listdir(os.path.join(vol, "wave_backups", s))
+                self.assertNotIn("wave_identity.json", files)   # symlink skipped
+                self.assertIn("wave_admin.txt", files)
+
+    def test_site_drops_non_hostname_domain(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = run([PY, os.path.join(ROOT, "wave/site.py"), td, "0", 'evil"><script>alert(1)</script>'])
+            self.assertEqual(p.returncode, 0, p.stderr[-500:])
+            robots = open(os.path.join(td, "robots.txt")).read()
+            self.assertNotIn("evil", robots)
+            self.assertNotIn("Sitemap", robots)
+
+    def test_geosite_whole_token_match(self):
+        src = open(os.path.join(ROOT, "runtime/runtime_build.py")).read()
+        fn = src[src.index("def geosite_has"):src.index('if os.environ.get("WAVE_ADBLOCK"')]
+        with tempfile.TemporaryDirectory() as td:
+            open(os.path.join(td, "geosite.dat"), "wb").write(b"\x0a\x12CATEGORY-IRAN-EXTRA\x00CATEGORY-ADS-ALL\x00")
+            ns = {"os": os, "re": re}
+            with unittest.mock.patch.dict(os.environ, {"XRAY_ASSETS_PATH": td}):
+                exec(fn, ns)
+                self.assertFalse(ns["geosite_has"]("category-ir"))
+                self.assertTrue(ns["geosite_has"]("category-ads-all"))
+
+    def test_notify_rate_limited(self):
+        from unittest import mock
+        import wave.api.resellers as rs
+        started = []
+        class FakeThread:
+            def __init__(self, target=None, daemon=None): started.append(1)
+            def start(self): pass
+        rs._notify_times.clear()
+        with mock.patch.object(rs, "TG_TOKEN", "t"), mock.patch.object(rs, "TG_CHAT", "c"), \
+                mock.patch.object(rs.threading, "Thread", FakeThread):
+            for i in range(25):
+                rs.notify(f"m{i}")
+        self.assertLessEqual(len(started), 20)
+        rs._notify_times.clear()
+
+    def test_replica_count_parse_robust(self):
+        boot = open(os.path.join(ROOT, "runtime/boot.sh")).read()
+        self.assertIn("tr -cd '0-9'", boot)
+        self.assertIn("single-replica check skipped", boot)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
