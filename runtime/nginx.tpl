@@ -178,7 +178,7 @@ server {
     add_header X-Robots-Tag "noindex, nofollow" always;
   }
   # the subscription page's own helpers (ping + QR), on neutral asset names
-  location = /assets/ping { access_log off; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
+  location = /assets/ping { access_log off; limit_req zone=wave_helper burst=20 nodelay; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
   location = /assets/qr {
     access_log off;   # ?d= carries the secret subscription link
     limit_req zone=wave_helper burst=12 nodelay;
