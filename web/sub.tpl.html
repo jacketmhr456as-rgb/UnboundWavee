@@ -563,7 +563,7 @@ function WaveCfgList(m, op) {
     var fit = !!o.c && aizRank(op, m.remarks[i]) >= 0;
     h += '<div class="row cfg' + (fit ? " fit" : "") + '"><span class="idx ltr">' + (n < 9 ? "0" : "") + (n + 1) + '</span><span class="grow"><b title="' + E(m.remarks[i]) + '">' + E(cfgName(m.remarks[i])) + '</b><small><span class="pr pr-' + E(m.protos[i].slice(0, 6) || "cfg") + ' ltr">' + E(m.protos[i].slice(0, 6) || "cfg") + (m.nets[i] ? " · " + E(m.nets[i]) : "") + '</span><span class="rtb rt-' + E(m.routes[i]) + '">' + E(T.rt[m.routes[i]] || T.rt.other) + '</span>' +
          (m.routes[i] === "direct" || m.routes[i] === "frag" ? '<span class="pgc ltr" data-pg="1">…</span>' : '') +
-         (i === pick ? '<span class="pick">' + E(o.c ? (m.fa ? "⭐ اول این رو بزن" : "⭐ Try first") : (m.fa ? "⭐ پیشنهاد آیزن" : "⭐ WAVE pick")) + '</span>' :
+         (i === pick ? '<span class="pick">' + E(o.c ? (m.fa ? "⭐ اول این رو بزن" : "⭐ Try first") : (m.fa ? "⭐ پیشنهاد UnboundWavee" : "⭐ WAVE pick")) + '</span>' :
           fit ? '<span class="fitb">' + E(m.fa ? "مناسب " + o.fa : "Good on " + o.en) + '</span>' : '') + '</small></span><span class="acts">' +
          '<button type="button" class="b ic" data-a="qr-cfg" data-i="' + i + '" aria-label="QR">' + I("qr") + '</button>' +
          '<button type="button" class="b ic pri" data-a="copy-cfg" data-i="' + i + '" aria-label="' + E(T.copy) + '">' + I("copy") + '</button></span></div>';
@@ -769,11 +769,11 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
     var t0 = Math.floor(Date.now() / 1000);
     D = { username: "ali_wave", status: "active", used: 14.62 * 1073741824, limit: 50 * 1073741824, expire: t0 + 23 * 86400 + 5 * 3600 + 17 * 60,
       reset: "month", online: new Date(Date.now() - 40000).toISOString(), hold: 0, sub: "/sub/demo",
-      links: ["vless://demo@5.6.7.8:443?type=ws&security=tls&sni=" + location.hostname + "#" + encodeURIComponent("آیزن | 𝗔𝗜𝗭𝗘𝗡 ✦ 🚀 Turbo Iran · WAVE Core"),
-        "vless://demo@104.16.1.1:443?type=ws&security=tls&sni=cf.example.com#" + encodeURIComponent("آیزن | 𝗔𝗜𝗭𝗘𝗡 ✦ 🌩 Cloud Storm 443 · XHTTP"),
-        "vless://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls#" + encodeURIComponent("آیزن | 𝗔𝗜𝗭𝗘𝗡 ✦ 🇳🇱 Amsterdam Rocket · WAVE Core"),
-        "vless://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls&fragment=10-20%2C10-20%2Ctlshello#" + encodeURIComponent("آیزن | 𝗔𝗜𝗭𝗘𝗡 ✦ 👻 Ghost Anti-Filter · WAVE Core"),
-        "trojan://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls#" + encodeURIComponent("آیزن | 𝗔𝗜𝗭𝗘𝗡 ✦ 🔱 Trident · Trojan")] };
+      links: ["vless://demo@5.6.7.8:443?type=ws&security=tls&sni=" + location.hostname + "#" + encodeURIComponent("UnboundWavee ✦ 🚀 Turbo Iran · WAVE Core"),
+        "vless://demo@104.16.1.1:443?type=ws&security=tls&sni=cf.example.com#" + encodeURIComponent("UnboundWavee ✦ 🌩 Cloud Storm 443 · XHTTP"),
+        "vless://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls#" + encodeURIComponent("UnboundWavee ✦ 🇳🇱 Amsterdam Rocket · WAVE Core"),
+        "vless://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls&fragment=10-20%2C10-20%2Ctlshello#" + encodeURIComponent("UnboundWavee ✦ 👻 Ghost Anti-Filter · WAVE Core"),
+        "trojan://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls#" + encodeURIComponent("UnboundWavee ✦ 🔱 Trident · Trojan")] };
   }
   var S = { get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
   var ua = navigator.userAgent || "";
