@@ -273,7 +273,8 @@ $s
     #   * a manifest.json must be present and every listed file must be there
     #     with its recorded SHA-256 — that is the same manifest the daily backup
     #     writes, so a truncated or edited set is refused instead of restored
-    sh="${TMPDIR:-/tmp}/unboundwave-restore.$$"; rm -rf "$sh"; mkdir -p "$sh/set"
+    sh="$(mktemp -d "${TMPDIR:-/tmp}/unboundwave-restore.XXXXXX")" || die "could not create scratch dir"
+    mkdir -p "$sh/set"
     trap 'rm -rf "$sh"' EXIT INT TERM
     if ! $SUDO tar -tzf "$src" > "$sh/list.txt" 2>"$sh/list.err"; then
       die "not a readable tar.gz: $(head -1 "$sh/list.err")"
@@ -377,6 +378,9 @@ PY
     [ -d "$DIR/.git" ] || DIR="$LEGACY_DIR"     # an install made before the rename keeps its directory
     # an install on a tag is a detached HEAD: `pull --ff-only` refuses it. Move to
     # the pinned tag explicitly instead, and only from an origin that is reachable.
+    if [ -n "$($SUDO git -C "$DIR" status --porcelain 2>/dev/null)" ]; then
+      say "WARNING: local changes in $DIR will be discarded by the update"
+    fi
     cur="$($SUDO git -C "$DIR" describe --tags --exact-match 2>/dev/null || true)"
     if [ -n "$cur" ]; then
       say "updating from tag $cur to $BRANCH"
