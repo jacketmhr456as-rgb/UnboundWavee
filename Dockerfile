@@ -59,24 +59,23 @@ RUN echo 'include /etc/nginx/runtime.d/edge-stream.conf;' >> /etc/nginx/nginx.co
 # Caddy: automatic HTTPS for VPS mode (real certificate on port 443, self-signed on any other port).
 # Version-pinned download from the GitHub release, verified against a pinned SHA-256
 # before it is used; the binary must run or the stage fails loudly.
+# A pinned checksum is not optional: a mismatch (or a platform with no pinned
+# sum, e.g. armhf, unless WAVE_CADDY_UNVERIFIED=1 explicitly accepts an
+# unverified binary) fails the build instead of shipping without Caddy.
+# No comments inside the RUN below: Docker joins continuations into one line,
+# so an inline # would comment out the rest of the script.
 RUN ( CADDY_VERSION="2.11.9"; ARCH="$(dpkg --print-architecture)"; \
       case "$ARCH" in \
         amd64) CARCH="amd64"; WANT="5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb";; \
         arm64) CARCH="arm64"; WANT="5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165";; \
-        armhf) CARCH="armv7"; WANT="";;   # no published sum: the guard below refuses it unless WAVE_CADDY_UNVERIFIED=1 \
+        armhf) CARCH="armv7"; WANT="";; \
         *) CARCH=""; WANT="";; \
       esac; \
       URL="https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${CARCH}.tar.gz"; \
       if [ "${WAVE_VPS_CADDY:-1}" = "0" ]; then \
-        # edge-only image, asked for explicitly: no Caddy, and that is the expected state
         echo "caddy skipped on purpose (WAVE_VPS_CADDY=0, edge mode only)"; exit 0; \
       fi; \
       if [ -n "$CARCH" ]; then \
-        # A pinned checksum is not optional. A mismatch used to exit 0 and ship an
-        # image with no Caddy at all: VPS mode would then quietly fall back to a
-        # self-signed transport the operator never asked for. Here a mismatch (or a
-        # platform with no pinned sum, unless WAVE_CADDY_UNVERIFIED=1 says
-        # "accept the download unverified" explicitly) fails the build. \
         curl -fsSL --retry 3 --retry-delay 2 -o /tmp/caddy.tar.gz "$URL"; \
         if [ -n "$WANT" ]; then \
           echo "${WANT}  /tmp/caddy.tar.gz" | sha256sum -c - || { echo "caddy checksum MISMATCH -> refusing to build"; rm -f /tmp/caddy.tar.gz; exit 1; }; \
