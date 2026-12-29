@@ -57,7 +57,6 @@ def candidates():
         # Once a key is configured, they are NOT tried: otherwise the key that ships
         # in the repository would open every install, which defeats the point.
         out.append((DEFAULT_KEY, False))
-        out.append(("aizen-bundle-v2", False))
     return out
 
 
