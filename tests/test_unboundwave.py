@@ -119,6 +119,54 @@ class TestLinkPath(unittest.TestCase):
             self.assertEqual(len({cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")}), 7)
 
 
+class TestWebProfile(unittest.TestCase):
+    """The per-deploy web-edge fingerprint: headers + TLS policy."""
+
+    def test_headers_are_complete_and_nginx_safe(self):
+        from wave import webprofile
+        h = webprofile.headers("seed-1")
+        self.assertRegex(h["hsts"], r"^max-age=\d+; includeSubDomains(; preload)?$")
+        self.assertIn("frame-ancestors", h["csp"])
+        self.assertNotIn('"', h["csp"])
+        self.assertIn(h["xfo"], ("SAMEORIGIN", "DENY"))
+        self.assertRegex(h["permissions"], r"^[a-z-]+=\(\)")
+        self.assertNotIn("\n", h["permissions"])
+
+    def test_headers_vary_between_deployments(self):
+        from wave import webprofile
+        blocks = {json.dumps(webprofile.headers(), sort_keys=True) for _ in range(20)}
+        self.assertGreater(len(blocks), 5, "header set is too uniform across installs")
+
+    def test_headers_are_stable_for_one_seed(self):
+        from wave import webprofile
+        self.assertEqual(webprofile.headers("s"), webprofile.headers("s"))
+
+    def test_tls_policy_is_valid(self):
+        from wave import webprofile
+        t = webprofile.tls("seed-1")
+        self.assertIn(t["protocols"], ("h1 h2", "h1 h2 h3"))
+        self.assertIn(t["key_type"], ("p256", "p384"))
+        self.assertIn(t["min_version"], ("tls1.2", "tls1.3"))
+
+    def test_identity_stores_and_exports_the_profile(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            import shlex
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("web", cfg)
+            self.assertEqual(exports["WAVE_HSTS"], cfg["web"]["headers"]["hsts"])
+            self.assertEqual(exports["WAVE_XFO"], cfg["web"]["headers"]["xfo"])
+            self.assertEqual(exports["WAVE_TLS_MIN"], cfg["web"]["tls"]["min_version"])
+
+
 class TestCrypto(unittest.TestCase):
     def setUp(self):
         self.key = hashlib.sha256(b"unit-test-key").digest()

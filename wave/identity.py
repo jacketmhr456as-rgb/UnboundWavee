@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from wave.config import wave_env  # noqa: E402
 from wave.personas import PERSONAS  # noqa: E402
 from wave import linkpath  # noqa: E402
+from wave import webprofile  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -70,6 +71,10 @@ def fresh():
     cfg = {
         "version": 2,
         "panel": panel,
+        # per-deploy web-edge fingerprint: the security header set (HSTS max-age,
+        # CSP directives, Permissions-Policy features, X-Frame-Options) and the
+        # VPS TLS policy. Same shape every restart, new for every deploy.
+        "web": webprofile.fresh(),
         # Two halves: the key that signs gate cookies and a separate gateway half.
         # The cookie carries both; nginx compares the whole string, so neither half
         # alone opens the console and a leaked one does not replay the other.
@@ -115,6 +120,17 @@ def valid(c):
             return False
         if "shape" in c and not re.fullmatch(r"[a-z0-9]+:[a-z0-9]+", str(c["shape"])):
             return False
+        if "web" in c:
+            h = (c["web"] or {}).get("headers") or {}
+            t = (c["web"] or {}).get("tls") or {}
+            if not (re.fullmatch(r"max-age=\d+; includeSubDomains(; preload)?", str(h.get("hsts", "")))
+                    and isinstance(h.get("csp", ""), str) and h.get("csp")
+                    and h.get("xfo") in ("SAMEORIGIN", "DENY")
+                    and isinstance(h.get("permissions", ""), str) and h.get("permissions")
+                    and t.get("protocols") in ("h1 h2", "h1 h2 h3")
+                    and t.get("key_type") in ("p256", "p384")
+                    and t.get("min_version", "tls1.2") in ("tls1.2", "tls1.3")):
+                return False
         return (bool(re.fullmatch(r"[a-f0-9]{32,64}", c["key"]))
                 and bool(re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", c["sub"]))
                 and isinstance(c.get("tag"), str) and bool(c.get("tag")))
@@ -146,6 +162,9 @@ made = cfg is None
 if made:
     cfg = fresh()
 changed = False
+if not isinstance(cfg.get("web"), dict) or not (cfg["web"].get("headers") or {}).get("hsts"):
+    cfg["web"] = webprofile.fresh()
+    changed = True
 # ROTATE=1 (a deploy-time variable): mint a brand-new URL shape for this boot.
 # The old paths are kept in wave_identity.rotated-<n>.json so the previous links
 # can still be matched by the nginx legacy route, while every new subscription
@@ -225,6 +244,13 @@ env = {
     "WAVE_SITE_NAME": persona["name"],
     "WAVE_LEGACY": "1" if cfg.get("legacy") else "0",
     "WAVE_PATH_SHAPE": cfg.get("shape", ""),
+    "WAVE_HSTS": (cfg.get("web") or {}).get("headers", {}).get("hsts", "max-age=31536000; includeSubDomains"),
+    "WAVE_CSP": (cfg.get("web") or {}).get("headers", {}).get("csp", ""),
+    "WAVE_XFO": (cfg.get("web") or {}).get("headers", {}).get("xfo", "SAMEORIGIN"),
+    "WAVE_PERMISSIONS": (cfg.get("web") or {}).get("headers", {}).get("permissions", ""),
+    "WAVE_TLS_PROTOCOLS": (cfg.get("web") or {}).get("tls", {}).get("protocols", "h1 h2"),
+    "WAVE_TLS_KEYTYPE": (cfg.get("web") or {}).get("tls", {}).get("key_type", "p256"),
+    "WAVE_TLS_MIN": (cfg.get("web") or {}).get("tls", {}).get("min_version", "tls1.2"),
 }
 for k in ("core", "v", "m", "t", "u", "x", "s"):
     env["WAVE_P_" + k.upper()] = cfg[k]

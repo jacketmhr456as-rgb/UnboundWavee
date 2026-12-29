@@ -49,6 +49,25 @@ learned one install's shape learns nothing about the next.
 boot and keeps the old one in `wave_identity.json.rotated-N` so previously
 handed-out links can still be matched by the legacy route.
 
+## The web-edge profile (headers + TLS per deploy)
+
+`wave/webprofile.py` draws a second per-deploy fingerprint, stored next to the
+path shape in `wave_identity.json` as `"web"`:
+
+- **HSTS** — `max-age` picked from 30d/90d/180d/1y/2y, `preload` on about a
+  third of installs;
+- **Content-Security-Policy** — one of six directive sets a real product site
+  ships (frame-ancestors, base-uri, connect-src, …);
+- **X-Frame-Options** — `SAMEORIGIN` or `DENY`;
+- **Permissions-Policy** — 4–7 denied features, shuffled per install;
+- **TLS policy** (VPS mode, Caddy) — certificate key type (`p256`/`p384`),
+  minimum version (TLS 1.2 or 1.3) and the advertised protocols.
+
+A fixed header block is the easiest thing for a scanner to match across
+installs; this makes two deployments answer differently without changing a
+single line of source. The header values are plain strings rendered by
+`boot.sh` into `site.inc`; a bad value falls back to the defaults.
+
 ## What we do
 
 1. nginx keeps connections to the core warm (upstream keepalive) so each user is one TLS session, not many

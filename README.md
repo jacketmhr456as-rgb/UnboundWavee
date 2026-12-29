@@ -109,6 +109,10 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 - **Single replica.** The data store is SQLite on a volume; run one container.
 - **Persona-driven.** Every install is one coherent web product: site content,
   artwork, transport shape, caching and headers all come from a single choice.
+- **A fresh web-edge profile per deployment.** HSTS max-age, CSP directives,
+  X-Frame-Options, the Permissions-Policy feature list and (VPS) the TLS key
+  type / minimum version come from `wave/webprofile.py` and are drawn per
+  install, so no two deployments answer a header probe identically.
 - **A fresh URL shape per deployment.** Config paths come from `wave/linkpath.py`:
   the URL family, prefix depth, leaf words, id format (UUID / hex / base32 /
   word-6) and query string are drawn anew on every install, so two deployments
