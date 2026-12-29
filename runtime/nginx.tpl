@@ -310,7 +310,7 @@ server {
   # everything below exists only for a browser that opened the panel (cookie) or a tool with the X-Wave-Key header
   location = /wave.css { if ($wave_auth = 0) { return 404; } alias /opt/unboundwave/wave.css; default_type text/css; add_header Cache-Control "no-cache";  }
   location = /wave.js  { if ($wave_auth = 0) { return 404; } alias /opt/unboundwave/wave.js;  default_type application/javascript; add_header Cache-Control "no-cache";  }
-  location = /wave-status { if ($wave_auth = 0) { return 404; } access_log off; alias /run/wave/status.json; default_type application/json; charset utf-8; add_header Cache-Control "no-store";  }
+  location = /wave-status { if ($wave_auth = 0) { return 404; } access_log off; proxy_pass http://127.0.0.1:8090/wave-api/operator-status; proxy_set_header Authorization $http_authorization; add_header Cache-Control "no-store" always; error_page 502 504 = @gate_down; }
   # 📊 operator metrics, in the shape a normal admin dashboard exposes them: plain
   # JSON counters behind the panel cookie. It says nothing about what runs here
   # (no product name, no protocol) and it is not linked from the public site.
@@ -320,7 +320,9 @@ server {
     default_type application/json; charset utf-8;
     add_header Cache-Control "no-store" always;
     add_header X-Content-Type-Options "nosniff" always;
-    alias /run/wave/metrics.json;
+    proxy_pass http://127.0.0.1:8090/wave-api/operator-metrics;
+    proxy_set_header Authorization $http_authorization;
+    error_page 502 504 = @gate_down;
   }
   # the panel's own scripts and icons (Marzban serves them on /statics/)
   location ^~ /statics/ {
