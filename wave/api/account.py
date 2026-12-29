@@ -128,7 +128,7 @@ def blocked(key):
     with _lock:
         f = [t for t in _fails.get(key, []) if time.time() - t < 300]
         _fails[key] = f
-        return len(f) >= 5
+        return len(f) >= (50 if key.startswith("global:") else 5)
 
 
 def failed(key):
@@ -177,7 +177,7 @@ def change_account(body, ip="?"):
     if not cu or not cp:
         return 400, "current_required"
     key = cu.lower() + "@" + str(ip)
-    if blocked(key):
+    if blocked(key) or blocked("global:" + cu.lower()):
         return 429, "too_many"
     if cu == SYSTEM or nu == SYSTEM:
         return 403, "reserved"
@@ -187,6 +187,7 @@ def change_account(body, ip="?"):
         return 503, "network"
     if not ok_login:
         failed(key)
+        failed("global:" + cu.lower())   # distributed guessing hits a ceiling too
         return 401, "wrong_current"
     # A reseller whose panel is disabled or expired must not be able to mint a fresh
     # token by changing its own password: that path skipped the gate entirely. The
@@ -215,7 +216,13 @@ def change_account(body, ip="?"):
     # (and swallowing the error) left the new name unregistered, so the gate
     # adopted it with default limits — a rename quietly reset the quota.
     reg_before = None
+    _rename_lock = None
     if nu != cu:
+        # hold the register lock across move+commit so the gate cannot adopt
+        # the old name with default limits in between
+        from wave.api.resellers import rs_lock as _rl
+        _rename_lock = _rl
+        _rename_lock.acquire()
         try:
             from wave.api.resellers import rs_lock, rs_load, rs_save
             with rs_lock:
@@ -247,10 +254,16 @@ def change_account(body, ip="?"):
                 raise
     except _RenameAbort as e:
         _restore_register(reg_before)
+        if _rename_lock:
+            _rename_lock.release()
         return e.args
     except Exception:
         _restore_register(reg_before)
+        if _rename_lock:
+            _rename_lock.release()
         raise
+    if _rename_lock:
+        _rename_lock.release()
     tok = None
     for _ in range(3):
         try:
