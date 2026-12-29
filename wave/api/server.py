@@ -156,10 +156,12 @@ class H(BaseHTTPRequestHandler):
         try:
             deny = gate_check(method, path, auth, raw, want_ws=want_ws)
         except StoreBroken:
-            deny = (503, "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید.") if not is_login else None
+            # fail closed for login too: a broken register must not wave a
+            # disabled/expired reseller (or anyone) straight through to the panel
+            deny = (503, "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید.")
         except Exception as e:
             print(f"[gate] check error: {e}", flush=True)
-            deny = None if is_login else (503, "در حال حاضر امکان بررسی دسترسی وجود ندارد. چند لحظه دیگر دوباره امتحان کنید.")
+            deny = (503, "در حال حاضر امکان بررسی دسترسی وجود ندارد. چند لحظه دیگر دوباره امتحان کنید.")
         if deny:
             return self.send(deny[0], {"detail": deny[1]})
         burn = None
