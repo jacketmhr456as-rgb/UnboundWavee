@@ -12,11 +12,10 @@ import json, os, re, secrets, sys
 from datetime import datetime, timezone
 sys.path.insert(0, "/code")
 PW_FILE = "/var/lib/marzban/wave_admin.txt"
-PW_FILE_LEGACY = "/var/lib/marzban/aizen_admin.txt"      # old installs keep their login there until the next save
-ENV_U = (os.environ.get("WAVE_ADMIN_USER") or os.environ.get("AIZEN_ADMIN_USER") or "").strip() or "admin"
-ENV_P = (os.environ.get("WAVE_ADMIN_PASS") or os.environ.get("AIZEN_ADMIN_PASS") or "").strip()
+ENV_U = (os.environ.get("WAVE_ADMIN_USER") or "").strip() or "admin"
+ENV_P = (os.environ.get("WAVE_ADMIN_PASS") or "").strip()
 # a fixed login is only enforced when BOTH the username and the password are given
-_FIXED = bool((os.environ.get("WAVE_ADMIN_USER") or os.environ.get("AIZEN_ADMIN_USER")) and ENV_P)
+_FIXED = bool(os.environ.get("WAVE_ADMIN_USER") and ENV_P)
 # one password rule for the whole service (same as wave/api/account.py):
 # 8+ characters, no more than bcrypt takes, no surrounding spaces. A weak env
 # password is never used silently — it is replaced by a random one and reported,
@@ -65,8 +64,7 @@ def set_pw(a, password):
 RESELLERS = set()                                   # reseller panels are never promoted / reset
 STORE_BROKEN = False                                # reseller file exists but can't be read -> touch no roles at all
 _seen = False
-for _p in ("/var/lib/marzban/wave_resellers.json", "/var/lib/marzban/wave_resellers.json.bak",
-           "/var/lib/marzban/aizen_resellers.json"):     # legacy name from older installs
+for _p in ("/var/lib/marzban/wave_resellers.json", "/var/lib/marzban/wave_resellers.json.bak"):
     if not os.path.exists(_p):
         continue
     _seen = True
@@ -129,12 +127,7 @@ with GetDB() as db:
     sys_pw = secrets.token_urlsafe(24)
     s = db.query(Admin).filter(Admin.username == SYSTEM).first()
     if s is None:
-        legacy_s = db.query(Admin).filter(Admin.username == "aizen-system").first()
-        if legacy_s is not None:
-            legacy_s.username = SYSTEM              # migrate the hidden support admin to the new name
-            s = legacy_s
-        else:
-            db.add(Admin(username=SYSTEM, hashed_password=pwd.hash(sys_pw), is_sudo=True))
+        db.add(Admin(username=SYSTEM, hashed_password=pwd.hash(sys_pw), is_sudo=True))
     if s is not None:
         set_pw(s, sys_pw)
     db.commit()
