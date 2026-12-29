@@ -51,9 +51,8 @@ client_max_body_size 50m;
 charset utf-8;
 charset_types text/css application/javascript application/json image/svg+xml text/plain text/xml;
 map $http_upgrade $conn_up { default upgrade; '' close; }
-# panel gate: accepts the current cookie/header AND the legacy ones from before the rename,
-# so an upgraded install never logs its visitors out
-map "$cookie_wave_k:$cookie_aizen_k:$http_x_wave_key" $wave_auth { default 0; "~^__KEY__:" 1; ":__KEY__:" 1; "~:__KEY__$" 1; }
+# panel gate: the wave_k cookie or the X-Wave-Key header, nothing else
+map "$cookie_wave_k:$http_x_wave_key" $wave_auth { default 0; "~^__KEY__$" 1; "~^:__KEY__$" 1; }
 # the subscription page's helpers (ping, QR, fonts).
 # A visitor who opened the subscription link must get them: the panel cookie is
 # about the CONSOLE, not about a user's own subscription page. So they are public
