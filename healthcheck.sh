@@ -12,13 +12,15 @@
 set -e
 
 PUB="${WAVE_INNER_PORT:-8080}"
-T1=2; T2=3; T3=3
+T1=3; T2=3; T3=3
 
 fail() { echo "unhealthy: $1"; exit 1; }
 
-# 1) the account service answers on its own port (it also is the nginx healthz backend)
-curl -fsS --max-time "$T1" "http://127.0.0.1:8090/wave-api/health" >/dev/null 2>&1 \
-  || fail "account service"
+# 1) the account service AND the panel behind it: /wave-api/healthz is the
+# account service asking the panel's dashboard, so a dead panel fails here
+# (the plain /health line only proved the account service itself was up)
+curl -fsS --max-time "$T1" "http://127.0.0.1:8090/wave-api/healthz" >/dev/null 2>&1 \
+  || fail "panel/account service"
 
 # 2) the public listener really serves the site's own 404 page (nginx -> volume ->
 #    static files, the chain that matters for a visitor)
