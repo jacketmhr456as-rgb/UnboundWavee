@@ -110,7 +110,13 @@ jobs:
           done
           echo "--- container log ---"; docker logs uw | tail -40
           [ "$ok" = "1" ] || { docker rm -f uw || true; echo "plain docker run never served the site"; exit 1; }
-          curl -fsS -o /dev/null http://127.0.0.1:18080/healthz
+          # healthz asks the panel, which boots after nginx: retry, do not race it
+          ok=0
+          for i in $(seq 1 40); do
+            if curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:18080/healthz; then ok=1; break; fi
+            sleep 3
+          done
+          [ "$ok" = "1" ] || { echo "--- container log ---"; docker logs uw | tail -40; docker rm -f uw || true; echo "plain docker run served the site but /healthz never passed"; exit 1; }
           echo "plain docker run: site and health probe okay"
           docker rm -f uw; docker volume rm -f ci-data || true
 
@@ -119,10 +125,23 @@ jobs:
           # The published deployment path: `docker compose up`, read_only rootfs,
           # tmpfs mounts. Nothing checked this before, so a read-only failure could
           # ship while the plain-run job stayed green.
+          # Use the image built above: compose wants unboundwave:local, and the
+          # old step's --no-build failure silently fell back to a second build.
+          docker tag unboundwave:ci unboundwave:local
+          # compose only passes a few shell variables through `environment:`;
+          # the admin/inner-port settings reach the container via .env, exactly
+          # as install.sh writes them
+          cat > .env <<'ENV'
+          WAVE_MODE=edge
+          WAVE_PUBLIC_PORT=18081
+          WAVE_INNER_PORT=8080
+          PANEL_DOMAIN=ci.example.com
+          WAVE_ADMIN_USER=ci
+          WAVE_ADMIN_PASS=ci-password-1234
+          ENV
           WAVE_MODE=edge WAVE_PUBLIC_PORT=18081 WAVE_INNER_PORT=8080 \
-            PANEL_DOMAIN=ci.example.com WAVE_ADMIN_USER=ci WAVE_ADMIN_PASS=ci-password-1234 \
-            docker compose -f docker-compose.yml --project-directory . up -d --no-build 2>/dev/null \
-            || docker compose -f docker-compose.yml --project-directory . up -d
+            PANEL_DOMAIN=ci.example.com \
+            docker compose -f docker-compose.yml --project-directory . up -d --no-build
           ok=0
           for i in $(seq 1 60); do
             code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:18081/ || true)"
@@ -131,7 +150,15 @@ jobs:
           done
           echo "--- compose log ---"; docker compose -f docker-compose.yml --project-directory . logs --tail 40
           [ "$ok" = "1" ] || { docker compose -f docker-compose.yml --project-directory . down -v || true; echo "compose stack never served the site"; exit 1; }
-          echo "compose: read-only rootfs boots and serves"
+          # the site alone is not the stack: the health line (account service +
+          # panel) must answer too
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:18081/healthz; then ok=1; break; fi
+            sleep 3
+          done
+          [ "$ok" = "1" ] || { docker compose -f docker-compose.yml --project-directory . down -v || true; echo "compose stack served the site but /healthz never passed"; exit 1; }
+          echo "compose: read-only rootfs boots, serves and is healthy"
 
       - name: Tear down
         if: always()
