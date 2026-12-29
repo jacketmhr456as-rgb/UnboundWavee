@@ -23,9 +23,27 @@ map $request_uri $wave_log_path {
     "~^__P_U__"                      "/[realtime]";
     "~^__P_X__"                      "/[realtime]";
     "~^__P_S__"                      "/[realtime]";
+    # the QR helper takes the whole subscription link in ?d= — logging the
+    # request URI wrote that secret link into the access log verbatim
+    "~^/assets/qr"                   "/[qr]";
+}
+# the Referer of an ordinary page load can be the subscription or console
+# URL itself, so it is redacted by the same rules before it reaches the log
+map $http_referer $wave_log_referer {
+    default                          $http_referer;
+    "~__PANEL__"                     "/[console]";
+    "~__P_CORE__"                    "/[realtime]";
+    "~__P_V__"                       "/[realtime]";
+    "~__P_M__"                       "/[realtime]";
+    "~__P_T__"                       "/[realtime]";
+    "~__P_U__"                       "/[realtime]";
+    "~__P_X__"                       "/[realtime]";
+    "~__P_S__"                       "/[realtime]";
+    "~/__SUB__/"                     "/[subscription]";
+    "~/assets/qr"                    "/[qr]";
 }
 log_format wave_safe '$remote_addr - $remote_user [$time_local] "$request_method $wave_log_path $server_protocol" '
-                     '$status $body_bytes_sent "$http_referer" "$http_user_agent"';
+                     '$status $body_bytes_sent "$wave_log_referer" "$http_user_agent"';
 access_log /var/log/nginx/access.log wave_safe;
 # real-origin body/range behaviour (http level, where nginx expects it)
 max_ranges 8;
@@ -158,6 +176,7 @@ server {
   # the subscription page's own helpers (ping + QR), on neutral asset names
   location = /assets/ping { access_log off; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
   location = /assets/qr {
+    access_log off;   # ?d= carries the secret subscription link
     limit_req zone=wave_helper burst=12 nodelay;
     limit_req_status 429;
     proxy_pass http://127.0.0.1:8090/wave-api/qr$is_args$args;
