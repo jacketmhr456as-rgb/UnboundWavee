@@ -32,7 +32,7 @@ if _PARENT not in sys.path:
 from wave.api.account import (DON_FILES, DONCFG_FILES, DON_FALLBACK, PANEL, DASH,  # noqa: E402
                               change_account, client_ip, qr_svg)
 from wave.api.resellers import (StoreBroken, Unknown, agency_lock, burn_before, burn_commit,  # noqa: E402
-                                gate_check, login_failed, login_keys, login_left,
+                                gate_check, login_failed, normalize_path, login_keys, login_left,
                                 login_ok, login_wait, rs_charge, rs_create, rs_delete,
                                 rs_history, rs_list, rs_me, rs_update, rs_watch, who,
                                 LOGIN_MAX, LOGIN_WINDOW)
@@ -125,7 +125,7 @@ class H(BaseHTTPRequestHandler):
 
     # ---------- transparent gate in front of a few panel API calls ----------
     def gate(self, method):
-        path = self.path.partition("?")[0]
+        path = normalize_path(self.path.partition("?")[0])
         # duplicate Authorization: headers.get() reads the first, the forwarded
         # dict would keep the last — gate and panel must never see different
         # credentials for the same request
@@ -181,7 +181,7 @@ class H(BaseHTTPRequestHandler):
             burn = burn_before(method, path, auth)
         except Exception as e:
             print(f"[gate] burn error: {e}", flush=True)
-            if not is_login and method in ("DELETE", "POST") and re.match(r"^/api/user/[^/]+(/reset)?$", path):
+            if not is_login and method in ("DELETE", "POST") and re.match(r"^/api/user/[^/]+(/reset|/active-next)?$", path):
                 return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
         hdr = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != "accept-encoding"}   # plain body, never a gzip mismatch
         req = urllib.request.Request(PANEL + self.path, data=raw if raw else None, headers=hdr, method=method)
@@ -225,10 +225,15 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 print(f"[gate] activity log error: {e}", flush=True)
         if 200 <= code < 300 and burn:
-            try:
-                burn_commit(burn)
-            except Exception as e:
-                print(f"[gate] burn commit error: {e}", flush=True)
+            for _try in range(3):
+                try:
+                    burn_commit(burn)
+                    break
+                except Exception as e:
+                    print(f"[gate] burn commit error: {e}", flush=True)
+                    time.sleep(0.3)
+            else:
+                return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
         self.send_response(code)
         for k, v in rh.items():
             if k.lower() not in HOP and k.lower() not in ("date", "server"):
@@ -415,7 +420,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, "bad_request")
         if not isinstance(body, dict):
             return self.send(400, "bad_request")
-        code, res = change_account(body)
+        code, res = change_account(body, self.client_ip())
         self.send(code, res)
 
 
