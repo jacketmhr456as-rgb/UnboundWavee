@@ -690,6 +690,8 @@ NGX
   nginx -t
 fi
 nginx
+sleep 1
+pub "web server: $(pgrep -c nginx 2>/dev/null || echo 0) processes, config $(nginx -t 2>&1 | tail -1)"
 
 if [ "$WAVE_MODE" = "vps" ]; then
   if command -v caddy >/dev/null 2>&1; then
