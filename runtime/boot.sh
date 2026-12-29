@@ -692,6 +692,8 @@ fi
 nginx
 sleep 1
 pub "web server: $(pgrep -c nginx 2>/dev/null || echo 0) processes, config $(nginx -t 2>&1 | tail -1)"
+pub "web listen: $(nginx -T 2>/dev/null | grep -E '^[[:space:]]*listen' | tr -s ' \n' ' ' | head -c 200)"
+pub "web conf.d: $(ls /etc/nginx/conf.d/ 2>/dev/null | tr '\n' ' ')"
 
 if [ "$WAVE_MODE" = "vps" ]; then
   if command -v caddy >/dev/null 2>&1; then
