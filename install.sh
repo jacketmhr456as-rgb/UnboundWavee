@@ -19,7 +19,6 @@ REPO="${WAVE_REPO:-https://github.com/jacketmhr456as-rgb/UnboundWavee}"
 # by its object — see NOTES in CHANGELOG. Bump this line with every release.
 BRANCH="${WAVE_BRANCH:-v1.5.2}"
 DIR="${WAVE_DIR:-/opt/unboundwave}"
-LEGACY_DIR="/opt/aizen-panel"
 MODE="vps"; PORT=""; DOMAIN=""; BRAND=""; CHANNEL=""; REALITY_SNI=""; PANEL_PATH=""; ADMIN_USER="${WAVE_ADMIN_USER:-}"; ADMIN_PASS="${WAVE_ADMIN_PASS:-}"; HTTP3=""; CMD="install"; ARG=""
 # --admin-user/--admin-pass still work, but WAVE_ADMIN_USER/WAVE_ADMIN_PASS in
 # the environment keep the password out of the process list (argv is readable
@@ -94,36 +93,17 @@ fi
 
 dc() { $SUDO docker compose --project-directory "$DIR" -f "$DIR/docker-compose.yml" "$@"; }
 
-# the container of this install (new name first, the old one for installs upgraded in place)
-cn() { $SUDO docker ps -a --format '{{.Names}}' | grep -Ex 'unboundwave|aizen' | head -1; }
-
-# one-time volume migration for installs upgraded in place: the data volume was
-# renamed with the project, so carry the old data over before the new container starts
-migrate_volume() {
-  local old new
-  new="unboundwave_unboundwave-data"
-  $SUDO docker volume ls --format '{{.Name}}' | grep -qx "$new" && return 0
-  for old in aizen-panel_aizen-data aizen_aizen-data; do
-    $SUDO docker volume ls --format '{{.Name}}' | grep -qx "$old" || continue
-    say "migrating volume $old -> $new (one time)"
-    $SUDO docker volume create "$new" >/dev/null || { say "WARNING: could not create $new"; return 0; }
-    if ! $SUDO docker run --rm -v "$old:/old" -v "$new:/new" "${WAVE_HELPER_IMAGE:-busybox:1.36.1}" cp -a /old/. /new/ 2>/dev/null; then
-      say "WARNING: volume copy failed; your old data stays in $old"
-    fi
-    return 0
-  done
-}
+# the container of this install
+cn() { $SUDO docker ps -a --format '{{.Names}}' | grep -Ex 'unboundwave' | head -1; }
 
 show_info() {
   local url c; c="$(cn)"
-  url="$($SUDO docker exec "${c:-unboundwave}" cat /var/lib/marzban/wave_panel.txt 2>/dev/null \
-        || $SUDO docker exec "${c:-unboundwave}" cat /var/lib/marzban/aizen_panel.txt 2>/dev/null || true)"
+  url="$($SUDO docker exec "${c:-unboundwave}" cat /var/lib/marzban/wave_panel.txt 2>/dev/null || true)"
   [ -n "$url" ] || url="$($SUDO docker logs "${c:-unboundwave}" 2>&1 | grep -o 'panel:  https\?://[^ ]*' | tail -1 | sed 's/panel:  //')"
   echo
   say "panel:    ${url:-not ready yet, wait a minute and run: bash install.sh info}"
-  if $SUDO docker exec "${c:-unboundwave}" test -f /var/lib/marzban/wave_admin.txt 2>/dev/null \
-     || $SUDO docker exec "${c:-unboundwave}" test -f /var/lib/marzban/aizen_admin.txt 2>/dev/null; then
-    $SUDO docker exec "${c:-unboundwave}" sh -c 'cat /var/lib/marzban/wave_admin.txt 2>/dev/null || cat /var/lib/marzban/aizen_admin.txt' | sed 's/^/[unboundwave] /'
+  if $SUDO docker exec "${c:-unboundwave}" test -f /var/lib/marzban/wave_admin.txt 2>/dev/null; then
+    $SUDO docker exec "${c:-unboundwave}" cat /var/lib/marzban/wave_admin.txt | sed 's/^/[unboundwave] /'
   else
     say "login:    the one you set in the panel (forgot it? add RESET_ADMIN_PASSWORD=1 to $DIR/.env and run: bash install.sh restart)"
   fi
@@ -196,7 +176,7 @@ PY
     if $SUDO docker exec "${c:-unboundwave}" test -f /var/lib/marzban/logs/app.log 2>/dev/null; then
       exec $SUDO docker exec "${c:-unboundwave}" tail -n 200 -F /var/lib/marzban/logs/app.log
     else exec $SUDO docker logs -f --tail 200 "${c:-unboundwave}"; fi;;
-  restart) migrate_volume; dc up -d --force-recreate; sleep 20; show_info; exit 0;;
+  restart) dc up -d --force-recreate; sleep 20; show_info; exit 0;;
   uninstall)
     # the directory comes from the environment (WAVE_DIR), so it is checked before
     # anything is deleted: an empty, "/" or "~" value would remove the wrong tree
@@ -374,8 +354,7 @@ PY
     say "restored and verified; run: bash install.sh info"
     exit 0;;
   update)
-    [ -d "$DIR/.git" ] || [ -d "$LEGACY_DIR/.git" ] || die "not installed in $DIR"
-    [ -d "$DIR/.git" ] || DIR="$LEGACY_DIR"     # an install made before the rename keeps its directory
+    [ -d "$DIR/.git" ] || die "not installed in $DIR"
     # an install on a tag is a detached HEAD: `pull --ff-only` refuses it. Move to
     # the pinned tag explicitly instead, and only from an origin that is reachable.
     if [ -n "$($SUDO git -C "$DIR" status --porcelain 2>/dev/null)" ]; then
@@ -390,7 +369,6 @@ PY
     else
       $SUDO git -C "$DIR" pull --ff-only
     fi
-    migrate_volume
     dc up -d --build; sleep 20; show_info; exit 0;;
 esac
 
@@ -474,7 +452,7 @@ $SUDO docker compose version >/dev/null 2>&1 \
 command -v git >/dev/null 2>&1 || { say "installing git"; ($SUDO apt-get update -qq && $SUDO apt-get install -y -qq git) || ($SUDO dnf install -y git) || ($SUDO yum install -y git) || die "install git first"; }
 
 # the port must be free (an older UnboundWavee on it is fine)
-if command -v ss >/dev/null 2>&1 && $SUDO ss -ltnH "sport = :$PORT" | grep -q . && ! $SUDO docker ps --format '{{.Names}}' | grep -Eq '^(unboundwave|aizen)$'; then
+if command -v ss >/dev/null 2>&1 && $SUDO ss -ltnH "sport = :$PORT" | grep -q . && ! $SUDO docker ps --format '{{.Names}}' | grep -Eq '^unboundwave$'; then
   die "port $PORT is already used on this server: $($SUDO ss -ltnpH "sport = :$PORT" | head -1)"
 fi
 
@@ -506,11 +484,11 @@ TMP="$(mktemp)"
   [ -n "$ADMIN_USER" ] && echo "WAVE_ADMIN_USER=$ADMIN_USER"
   [ -n "$ADMIN_PASS" ] && echo "WAVE_ADMIN_PASS=$ADMIN_PASS"
   [ -n "$HTTP3" ] && echo "WAVE_HTTP3=$HTTP3"
-  # keep any extra settings the user added by hand (old and new names both).
+  # keep any extra settings the user added by hand.
   # The pattern needs its closing paren and "=" anchor: without them grep
   # errored, `|| true` swallowed it, and every hand-added setting was lost
   # on reinstall; PANEL_DOMAIN was missing, so it was duplicated instead.
-  [ -f "$DIR/.env" ] && grep -vE '^(WAVE_TZ|WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|PANEL_DOMAIN|AIZEN_MODE|AIZEN_PUBLIC_PORT|AIZEN_INNER_PORT|AIZEN_BRAND|AIZEN_CHANNEL|AIZEN_REALITY_SNI|AIZEN_PANEL_PATH|AIZEN_ADMIN_USER|AIZEN_ADMIN_PASS)=' "$DIR/.env" || true
+  [ -f "$DIR/.env" ] && grep -vE '^(WAVE_TZ|WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|PANEL_DOMAIN)=' "$DIR/.env" || true
 } > "$TMP"
 $SUDO install -m 600 "$TMP" "$DIR/.env"; rm -f "$TMP"
 
@@ -538,7 +516,6 @@ if command -v firewall-cmd >/dev/null 2>&1 && $SUDO firewall-cmd -q --state 2>/d
 fi
 
 say "building and starting (first time takes a few minutes)"
-migrate_volume
 dc up -d --build
 
 say "waiting for the panel"
