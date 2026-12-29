@@ -1,11 +1,5 @@
 #!/bin/bash
 set -e
-# legacy env names: AIZEN_* still works everywhere (WAVE_* wins when both are set)
-for _n in MODE PUBLIC_PORT INNER_PORT BIND BRAND BRAND_FA ADMIN_USER ADMIN_PASS PANEL_PATH PANEL_PATH_DEFAULT CHANNEL CHANNEL_HANDLE REALITY_SNI REALITY EXTRA_DOMAINS QUIET TLS_SELF PUBLIC_IP XPADDING HEARTBEAT FAST XHTTP BBR TFO ADBLOCK BLOCK_IR MUX FRAGMENT FRAGMENT_LIGHT REGION REGION_LABEL RELAY_IP RELAY_PORT RELAY_TARGET RELAY_PATH RELAY_UPSTREAM_PATH RELAY_KEY RELAY_MAX_CONN OLD_PATHS SITE SITE_SOURCE DECOY_UPSTREAM REPO SUPPORT_URL HTTP3 DATA_DIR RUN_DIR SUB_PATH SUB_FAMILIES; do
-  _v="$(printenv "WAVE_$_n" 2>/dev/null || true)"
-  [ -n "$_v" ] || _v="$(printenv "AIZEN_$_n" 2>/dev/null || true)"
-  if [ -n "$_v" ]; then export "WAVE_$_n=$_v"; fi
-done
 # 🤫 quiet log (default): the platform / docker log shows only an ordinary web server starting.
 #    Everything real (panel, xray, helpers) goes to a private file in the Volume: /var/lib/marzban/logs/app.log
 #    WAVE_QUIET=0 brings the full log back to the platform (for debugging a failing deploy).
@@ -628,7 +622,7 @@ if ! nginx -t; then
 map_hash_bucket_size 128;
 map_hash_max_size 512;
 map \$http_upgrade \$conn_up { default upgrade; '' close; }
-map "\$cookie_wave_k:\$cookie_aizen_k:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}:" 1; ":${WAVE_KEY}:" 1; "~:${WAVE_KEY}\$" 1; }
+map "\$cookie_wave_k:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}$" 1; "~^:${WAVE_KEY}$" 1; }
 map \$request_uri \$wave_log_path {
     default                    \$request_uri;
     "~^${WAVE_PANEL}"          "/[console]";
