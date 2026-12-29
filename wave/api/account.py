@@ -113,10 +113,9 @@ def client_ip(headers, peer):
     address resolved from the trusted edge ranges, or the peer that really
     connected when no edge is in front. Inbound X-Forwarded-For / X-Real-IP are
     never read here — a visitor must not be able to fake an identity and dodge
-    the per-IP login lock. The old header names are honoured only when the
-    rebuilt value is absent (an install upgraded in the middle of a request).
+    the per-IP login lock.
     """
-    remote = (headers.get("X-Wave-Remote") or headers.get("X-Aizen-Remote") or "").strip()
+    remote = (headers.get("X-Wave-Remote") or "").strip()
     return remote or (peer or "?").strip() or "?"
 
 
