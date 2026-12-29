@@ -156,7 +156,7 @@ def _restore_register(before):
         print(f"[account] register restore failed: {e}", flush=True)
 
 
-def change_account(body):
+def change_account(body, ip="?"):
     """Rename / re-password the admin safely:
        1) checks the CURRENT username + password with the panel itself
        2) validates the new values (clear errors, nothing half-done)
@@ -176,7 +176,7 @@ def change_account(body):
     np = str(body.get("new_password", ""))
     if not cu or not cp:
         return 400, "current_required"
-    key = cu.lower()
+    key = cu.lower() + "@" + str(ip)
     if blocked(key):
         return 429, "too_many"
     if cu == SYSTEM or nu == SYSTEM:
@@ -260,6 +260,11 @@ def change_account(body):
         if tok:
             break
         time.sleep(0.5)
+    try:
+        from wave.api.resellers import who_cache_clear
+        who_cache_clear()   # old tokens must not stay valid in the gate cache
+    except Exception:
+        pass
     print(f"[account] admin '{cu}' -> '{nu}' updated", flush=True)
     return 200, {"ok": True, "username": nu, "access_token": tok}
 
