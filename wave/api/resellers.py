@@ -22,7 +22,6 @@ from datetime import datetime, timedelta, timezone
 from wave.config import wave_env
 
 RS_FILE = wave_env("DATA_DIR", "/var/lib/marzban") + "/wave_resellers.json"
-RS_LEGACY = os.path.join(os.path.dirname(RS_FILE), "aizen_resellers.json")   # old installs keep working
 rs_lock = threading.RLock()
 GB = 1073741824
 PANEL = "http://127.0.0.1:8000"
@@ -44,8 +43,8 @@ def _db():
 
 def rs_load():
     """agency data; a corrupt file is NEVER treated as empty (that would erase
-    every agency on the next save). New file first, legacy file as fallback."""
-    for path in (RS_FILE, RS_FILE + ".bak", RS_LEGACY):
+    every agency on the next save). Main file first, backup copy as fallback."""
+    for path in (RS_FILE, RS_FILE + ".bak"):
         try:
             d = json.load(open(path, encoding="utf-8"))
         except FileNotFoundError:
@@ -57,7 +56,7 @@ def rs_load():
             if path != RS_FILE:
                 print("[reseller] restored agency data from the backup copy", flush=True)
             return d
-    if os.path.exists(RS_FILE) or os.path.exists(RS_FILE + ".bak") or os.path.exists(RS_LEGACY):
+    if os.path.exists(RS_FILE) or os.path.exists(RS_FILE + ".bak"):
         raise StoreBroken("agency data unreadable")
     return {}
 
