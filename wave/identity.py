@@ -118,8 +118,15 @@ def valid(c):
         # key is kept, so an upgraded install does not invalidate what it handed out.
         if "sig" in c and not re.fullmatch(r"[a-f0-9]{32,64}", c["sig"]):
             return False
+        if not isinstance(c.get("site", 0), int) or isinstance(c.get("site"), bool):
+            return False
+        if not isinstance(c.get("legacy", False), bool):
+            return False
+        if not isinstance(c.get("version", 2), int):
+            return False
         return (bool(re.fullmatch(r"[a-f0-9]{32,64}", c["key"]))
-                and bool(re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", c["sub"])) and bool(c.get("tag")))
+                and bool(re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", c["sub"]))
+                and isinstance(c.get("tag"), str) and bool(c.get("tag")))
     except Exception:
         return False
 
