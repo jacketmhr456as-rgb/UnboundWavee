@@ -53,14 +53,25 @@ export SQLALCHEMY_DATABASE_URL=sqlite:////var/lib/marzban/db.sqlite3
 # One container owns one SQLite file. Two replicas would open the same file and
 # silently corrupt it, so the image says so out loud instead of failing later:
 # scale this service to exactly one instance.
-if [ -n "${RAILWAY_REPLICA_COUNT:-}" ] && [ "${RAILWAY_REPLICA_COUNT}" -gt 1 ] 2>/dev/null; then
+_REPLICAS="$(printf '%s' "${RAILWAY_REPLICA_COUNT:-}" | tr -cd '0-9')"
+if [ -n "$_REPLICAS" ] && [ "$_REPLICAS" -gt 1 ]; then
   echo "[start] FATAL: ${RAILWAY_REPLICA_COUNT} replicas share one SQLite volume; run a single replica"
   exit 1
+fi
+if [ -n "${RAILWAY_REPLICA_COUNT:-}" ] && [ -z "$_REPLICAS" ]; then
+  echo "[start] WARNING: RAILWAY_REPLICA_COUNT='${RAILWAY_REPLICA_COUNT}' is not a number; single-replica check skipped"
 fi
 # The console keeps its token in localStorage (the panel's own admin UI does), so a
 # stolen token is a stolen session. Seven days was too generous: one day is enough
 # for a working session and cheap to replace. Override only if you really need more.
-export JWT_ACCESS_TOKEN_EXPIRE_MINUTES="${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}"
+JWT_ACCESS_TOKEN_EXPIRE_MINUTES="${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}"
+case "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" in ''|*[!0-9]*) JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440;; esac
+# a token in localStorage is a stolen session waiting to happen: cap the
+# lifetime at one day even when the environment asks for more (revocation on
+# password change/rename already happens via password_reset_at)
+[ "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" -gt 1440 ] && JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440
+[ "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" -lt 5 ] && JWT_ACCESS_TOKEN_EXPIRE_MINUTES=5
+export JWT_ACCESS_TOKEN_EXPIRE_MINUTES
 export DOCS=False
 export CUSTOM_TEMPLATES_DIRECTORY=/opt/unboundwave/templates/
 export SUBSCRIPTION_PAGE_TEMPLATE=subscription/index.html
@@ -149,6 +160,8 @@ if ! python $RT/runtime_build.py; then
   echo "[lock] WARNING: config builder failed -> using the last good config"
   [ -s /var/lib/marzban/runtime.json ] || cp $RT/runtime.json /var/lib/marzban/runtime.json
 fi
+# runtime.json carries the Reality private key: owner-only, whichever path wrote it
+chmod 600 /var/lib/marzban/runtime.json 2>/dev/null || true
 
 PUBLIC_DOMAIN="${PANEL_DOMAIN:-${RAILWAY_PUBLIC_DOMAIN:-}}"
 PUBLIC_DOMAIN="$(printf '%s' "$PUBLIC_DOMAIN" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##' | tr 'A-Z' 'a-z')"
@@ -198,6 +211,10 @@ location / {
   proxy_set_header Host ${UP};
   proxy_set_header Accept-Encoding "";
   proxy_set_header X-Forwarded-For "";
+  # the gate cookie is this install's console key: it must never be sent to
+  # the mirrored upstream, which is somebody else's server
+  proxy_set_header Cookie "";
+  proxy_set_header Authorization "";
   proxy_redirect https://${UP}/ /;
   proxy_cookie_domain ${UP} \$host;
   proxy_hide_header Strict-Transport-Security;
@@ -323,31 +340,36 @@ _cfg_prefixes = "|".join(os.environ.get("WAVE_P_" + k, "")
 # an empty alternation would contribute a bare "|" to the regex, and a trailing "|"
 # matches everything — the redirect would then never fire. Only add the group when
 # it actually has entries.
-_keep = ["/healthz", "/assets/", "/api/", "/wave-api/", "/statics/",
-         "/" + _sub_path + "/", "/" + _panel_path + "/", "/wave.css", "/wave.js"]
+# Only paths that must answer on another Host stay exempt: the health probe,
+# the subscription helpers and link (token-protected, an app may resolve the
+# name differently) and the config paths below. The panel, its API and its
+# assets are NOT exempt: with a domain configured they must not be served on
+# an arbitrary Host — a scanner cycling Host values got the full console.
+_keep = ["/healthz", "/assets/", "/" + _sub_path + "/"]
 if _cfg_prefixes:
     _keep.append(_cfg_prefixes)
 _keep_re = "|".join(x for x in _keep if x and x != "//")
 # The redirect must never get in the way of the things that legitimately arrive
 # with another Host:
 #   * the platform health probe (Railway asks 127.0.0.1:PORT with no or an IP Host)
-#   * a direct IP visit, which a real origin answers rather than redirecting
+#   * the subscription link and its helpers (token-protected)
 #   * the config paths themselves, whose clients (Xray WebSocket / XHTTP) send
 #     whatever Host the app chose; a 301 there would break every existing config
+# Everything else — panel, API, assets — answers on the configured name only.
 if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", _dom):
     rep["__HOST_REDIRECT__"] = (
         "set $wave_bad_host 0;\n"
         "  if ($host != \"" + _dom + "\") { set $wave_bad_host 1; }\n"
-        # a literal IPv4 address is a valid way to reach an origin: do not redirect it
-        "  if ($host ~* \"^[0-9.]+$\") { set $wave_bad_host 0; }\n"
-        # an IPv6 literal arrives as [::1] or [::1]:8080; no redirect either
-        "  if ($host ~* \"^\\[[0-9a-fA-F:]+\\]\") { set $wave_bad_host 0; }\n"
+        # No IP-literal exemption: with a domain configured, the panel and API
+        # answer on that name only, so a bare-IP Host redirects like any other
+        # wrong name. (The health probe and config paths stay exempt by path
+        # below, which is what legitimately arrives with an IP Host.)
         "  if ($host = \"\") { set $wave_bad_host 0; }\n"
         "  set $wave_keep 0;\n"
         # Paths a client reaches with the Host it was configured with, not with the
-        # site's own name: the health probe, static assets, the API, the subscription
-        # link (an app on another network may resolve the domain differently), the
-        # console and every config path. A 301 there would break existing clients.
+        # site's own name: the health probe, the subscription link and helpers, and
+        # every config path. A 301 there would break existing clients. The panel
+        # and its API are deliberately not in this list.
         "  if ($request_uri ~* \"^(" + _keep_re + ")\") { set $wave_keep 1; }\n"
         "  if ($wave_keep = 1) { set $wave_bad_host 0; }\n"
         "  if ($wave_bad_host = 1) {\n"
@@ -606,10 +628,18 @@ map \$request_uri \$wave_log_path {
     default                    \$request_uri;
     "~^${WAVE_PANEL}"          "/[console]";
     "~^/${WAVE_SUB}/"          "/[subscription]";
+    "~^/assets/qr"             "/[qr]";
+}
+map \$http_referer \$wave_log_referer {
+    default                    \$http_referer;
+    "~${WAVE_PANEL}"           "/[console]";
+    "~/${WAVE_SUB}/"           "/[subscription]";
+    "~/assets/qr"              "/[qr]";
 }
 log_format wave_safe '\$remote_addr - \$remote_user [\$time_local] "\$request_method \$wave_log_path \$server_protocol" '
-                     '\$status \$body_bytes_sent "\$http_referer" "\$http_user_agent"';
-limit_req_zone \$binary_remote_addr zone=wave_login:10m rate=12r/m;
+                     '\$status \$body_bytes_sent "\$wave_log_referer" "\$http_user_agent"';
+include /etc/nginx/runtime.d/client-ip.inc;
+limit_req_zone \$wave_client_ip zone=wave_login:10m rate=12r/m;
 limit_req_status 429;
 server {
   listen 8080 default_server;
@@ -636,7 +666,7 @@ server {
     # attempt arrives from 127.0.0.1 (the account service is the only hop) and the
     # per-IP lock becomes a service-wide lock an attacker can trip at will
     limit_req zone=wave_login burst=10 nodelay;
-    proxy_set_header X-Wave-Remote \$remote_addr;
+    proxy_set_header X-Wave-Remote \$wave_client_ip;   # real visitor, not the shared Caddy/edge peer
     proxy_set_header X-Wave-Real "";
     proxy_set_header X-Wave-XFF "";
     proxy_pass http://127.0.0.1:8090;

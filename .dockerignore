@@ -4,3 +4,25 @@ README*.md
 docker-compose.yml
 .env
 __pycache__/
+# secrets/local state must never enter the build context (a build from a
+# directory that also holds a live install would bake them into a layer)
+.env.*
+!.env.example
+bundle.dat
+bundle.dat.*
+bundle.key
+*.key
+*.sqlite3
+*.sqlite3-*
+wave_identity.json*
+wave_resellers.json*
+wave_reality.json
+wave_admin.txt
+wave_panel.txt
+aizen*.json
+aizen*.txt
+wave_backups/
+*.tar.gz
+*.tgz
+logs/
+app.log

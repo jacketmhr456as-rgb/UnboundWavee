@@ -308,6 +308,12 @@ def rs_update(caller, name, body):
         if a is None or a.is_sudo or name == SYSTEM:
             return 404, "not_found"
         d = rs_load()
+        if name not in d:
+            # No register record: editing (above all renaming) must not invent
+            # limits. rs_meta() defaults are "unlimited", and saving them under
+            # the new name would hand an unregistered admin an unbounded panel.
+            # Fail closed; listing the resellers adopts it with defaults first.
+            return 409, "register_missing"
         m = rs_meta(d, name)
         old = dict(m)
         m.update(f)
@@ -424,9 +430,11 @@ def rs_delete(caller, name):
         if a is None or a.is_sudo or name == SYSTEM:
             return 404, "not_found"
         me = db.query(Admin).filter(Admin.username == caller["username"]).first()
+        if me is None:
+            return 503, "caller_missing"   # never orphan users to admin_id=None
         moved = 0
         for u in db.query(User).filter(User.admin_id == a.id).all():   # users are kept: moved to you
-            u.admin_id = me.id if me else None
+            u.admin_id = me.id
             moved += 1
         db.delete(a)
         db.commit()
@@ -456,11 +464,20 @@ def rs_me(caller):
 TG_TOKEN, TG_CHAT = os.environ.get("DOCTOR_TG_TOKEN"), os.environ.get("DOCTOR_TG_CHAT")
 
 
+_notify_lock = threading.Lock()
+_notify_times = []
+
 def notify(msg):
     """alert to the admin's Telegram (same bot as the doctor); never blocks or breaks the service"""
     print(f"[alert] {msg}", flush=True)
     if not (TG_TOKEN and TG_CHAT):
         return
+    with _notify_lock:      # a flapping condition must not spawn a thread per alert
+        now = time.time()
+        _notify_times[:] = [t for t in _notify_times if now - t < 3600]
+        if len(_notify_times) >= 20:
+            return
+        _notify_times.append(now)
     def go():
         try:
             urllib.request.urlopen(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
@@ -553,6 +570,7 @@ MSG = {"disabled": "پنل نمایندگی شما غیرفعال است. با �
        "gated": "این عملیات در پنل نمایندگی مجاز نیست. از مسیرهای عادی پنل استفاده کنید.",
        "unknown": "در حال حاضر امکان بررسی دسترسی وجود ندارد. چند لحظه دیگر دوباره امتحان کنید.",
        "next_plan": "در پنل نمایندگی با سقف حجم، «پلن بعدی» مجاز نیست. بعد از اتمام، کاربر را ویرایش یا شارژ کنید.",
+       "reset_strategy": "در پنل نمایندگی با سقف حجم، ریست خودکار حجم مجاز نیست. حجم کاربر را مشخص کنید و بعد از اتمام، آن را ویرایش یا شارژ کنید.",
        "expire_cap": "تاریخ انقضای کاربر نمی‌تواند از اعتبار پنل نمایندگی ({t}) جلوتر باشد."}
 
 
@@ -655,7 +673,12 @@ def login_keys(body, ip):
         name = urllib.parse.parse_qs(body.decode("utf-8", "ignore")).get("username", [""])[0].strip().lower()
     except Exception:
         name = ""
-    return ["ip:" + (ip or "?"), "u:" + name]
+    # The account counter is keyed by (account, address), never by account alone:
+    # a bare username key let anyone who knew the owner's name lock the owner out
+    # from anywhere with ten bad passwords. Now an attacker only locks their own
+    # address out of that account; the per-IP key still stops a spray from one
+    # address, and the service-wide ceiling stops a distributed one.
+    return ["ip:" + (ip or "?"), "u:" + name + "@" + (ip or "?")]
 
 
 def login_wait(keys):
@@ -716,6 +739,44 @@ def login_failed(keys, ip=None):
                 notify(("🔐 10 رمز اشتباه پشت سر هم برای نام کاربری «%s». ورود 5 دقیقه بسته شد." if k.startswith("u:") else "🔐 10 تلاش ورود ناموفق از IP %s. ورود 5 دقیقه بسته شد.") % who_)
 
 
+def _next_plan_deny(data, m):
+    """A stored "next plan" grants a fresh allowance later, outside this gate.
+    With a quota cap it is refused outright (its size cannot be charged here).
+    With only an expiry cap it is refused unless the plan itself ends inside
+    the cap — an absent/zero plan expiry means "never expires"."""
+    np_ = data.get("next_plan") if isinstance(data, dict) else None
+    if not (isinstance(np_, dict) and np_):
+        return None
+    if m["quota"]:
+        return 403, MSG["next_plan"]
+    if m["expire"]:
+        try:
+            np_exp = int(float(np_.get("expire") or 0))
+        except (TypeError, ValueError):
+            np_exp = 0
+        if not np_exp or np_exp > int(m["expire"]):
+            return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(int(m["expire"]))))
+    return None
+
+
+_SENSITIVE_PREFIXES = ("/api/admins", "/api/admin/", "/api/core", "/api/node",
+                       "/api/nodes", "/api/system", "/api/inbounds",
+                       "/api/hosts", "/api/logs")
+
+
+def _sensitive_read(path):
+    """Panel routes a non-sudo admin must never reach, read or websocket.
+
+    /api/admin (own profile) and /api/admin/token (login) are not in the set:
+    the prefix is "/api/admin/" with the slash, and the token route is
+    excluded explicitly because it is a write every admin needs."""
+    if path == "/api/admin/token":
+        return False
+    return any(path == p or path.startswith(p + "/") or
+               (p.endswith("/") and path.startswith(p))
+               for p in _SENSITIVE_PREFIXES)
+
+
 def gate_check(method, path, auth, body, want_ws=False):
     """None = allowed; otherwise (status, detail) shown by the panel as its normal error toast
 
@@ -724,6 +785,35 @@ def gate_check(method, path, auth, body, want_ws=False):
     is judged exactly like any other write below. (Treating every upgrade as
     read-only let a reseller POST /api/user with an Upgrade header and skip both
     the ownership check and the quota.)"""
+    # A non-UTF-8 body (UTF-16 JSON, a BOM, NUL bytes) is refused outright.
+    # The gate reads the body as UTF-8; the panel's JSON parser may accept
+    # other encodings, so a UTF-16 write used to be forwarded with every
+    # quota/expiry check reading an empty dict. Rejecting is the only reading
+    # both sides agree on. (Login is a form body, judged the same way.)
+    if method != "GET" and body:
+        if body.startswith(b"\xef\xbb\xbf") or b"\x00" in body:
+            return 400, MSG["gated"]
+        try:
+            body.decode("utf-8")
+        except UnicodeDecodeError:
+            return 400, MSG["gated"]
+    # Sensitive panel reads are sudo-only, judged before the websocket
+    # exemption so an Upgrade header cannot wave a reseller through: the core
+    # config carries the Reality private key, and admins/nodes/system/hosts/
+    # inbounds/logs expose the whole install (other tenants included). A
+    # reseller's own reads stay open (/api/admin, /api/users, /api/user/...),
+    # which is all its dashboard needs. An unauthenticated caller falls
+    # through and the panel itself answers 401.
+    if path == "/api/core/config" and method != "GET":
+        return 403, MSG["gated"]          # read-only for everyone, sudo included
+    if method == "GET" and _sensitive_read(path):
+        try:
+            r = reseller_of(auth)
+        except Unknown:
+            return 503, MSG["unknown"]
+        if r:
+            return 403, MSG["gated"]
+        return None
     if want_ws and method == "GET":
         return None
     if path == "/api/admin/token" and method == "POST":
@@ -768,9 +858,10 @@ def gate_check(method, path, auth, body, want_ws=False):
             data = json.loads(body.decode("utf-8") or "{}")
         except Exception:
             data = {}
-        if isinstance(data, dict) and m["quota"]:
-            if isinstance(data.get("next_plan"), dict) and data["next_plan"]:
-                return 403, MSG["next_plan"]
+        if isinstance(data, dict):
+            deny = _next_plan_deny(data, m)
+            if deny:
+                return deny
     # every other write outside the modelled user routes is refused: a panel version
     # with new endpoints can never grant capacity without passing this gate.
     # DELETE of one own user IS modelled (its used traffic stays charged via
@@ -783,7 +874,10 @@ def gate_check(method, path, auth, body, want_ws=False):
     # allowance later without passing the create/edit path: it has to be charged
     # like a data-limit change, so it is NOT in the "nothing to check" set below.
     is_active_next = bool(re.match(r"^/api/user/[^/]+/active-next$", path)) and method == "POST"
-    if not (path == "/api/user" and method == "POST") and not is_active_next and not (
+    # reset hands the user a fresh allowance and reactivates it, so it is
+    # charged and expiry-checked like an edit, not waved through
+    is_reset = bool(re.match(r"^/api/user/[^/]+/reset$", path)) and method == "POST"
+    if not (path == "/api/user" and method == "POST") and not is_active_next and not is_reset and not (
             re.match(r"^/api/user/[^/]+$", path) and method in ("PUT", "DELETE")):
         return None
     try:
@@ -793,8 +887,12 @@ def gate_check(method, path, auth, body, want_ws=False):
     if not isinstance(data, dict):
         return None
     # a "next plan" would give a fresh data limit later without passing this gate
-    if m["quota"] and isinstance(data.get("next_plan"), dict) and data["next_plan"]:
-        return 403, MSG["next_plan"]
+    deny = _next_plan_deny(data, m)
+    if deny:
+        return deny
+    # a recurring data-limit reset is the same uncharged fresh allowance
+    if m["quota"] and str(data.get("data_limit_reset_strategy") or "no_reset") != "no_reset":
+        return 403, MSG["reset_strategy"]
     # A reseller is a tenant of THIS install with its own expiry: it may not hand
     # out an account that outlives its own panel, and it may not flip a user back
     # into service outside the create/edit path that charges for it.
@@ -810,7 +908,7 @@ def gate_check(method, path, auth, body, want_ws=False):
             return None
         u = usage_of(db, a)
         cur = None
-        if method in ("PUT", "DELETE") or is_active_next:
+        if method in ("PUT", "DELETE") or is_active_next or is_reset:
             cur = db.query(User).filter(User.username == _uname(path), User.admin_id == a.id).first()
             if cur is None:
                 return None                           # not its user: the panel itself refuses
@@ -832,23 +930,26 @@ def gate_check(method, path, auth, body, want_ws=False):
             # panel was renewed shorter) must not be bricked: an edit that leaves the
             # expiry alone is allowed, because it cannot make the situation worse and
             # refusing it would stop the reseller from even disabling the account.
-            unchanged = cur is not None and "expire" not in data and "on_hold_expire_duration" not in data
+            # A timeout-only edit DOES move the expiry, so it is not "unchanged".
+            unchanged = cur is not None and "expire" not in data \
+                and "on_hold_expire_duration" not in data and "on_hold_timeout" not in data
             if not unchanged:
                 if wanted is None or wanted > cap:
                     return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
-            if unchanged:
-                # The row is already past the cap. Editing the volume or shrinking
-                # the limit is allowed (the reseller has to be able to bring an old
-                # user under control), but NOT re-activating it: without this, a
-                # `{status: "active"}` PUT resurrected an expired account and the
-                # "already past the cap" exemption became a way around it.
-                try:
-                    cur_exp = int(getattr(cur, "expire", 0) or 0)
-                except (TypeError, ValueError):
-                    cur_exp = 0
-                if cur_exp and cur_exp > cap:
-                    if str(data.get("status") or "") in ("active", "on_hold"):
-                        return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
+            # Reactivation routes (status flip, reset, active-next) may not
+            # resurrect a row that outlives the cap — including expire=0, which
+            # is "never expires", not "already fine". active-next applies a
+            # stored plan this gate cannot see, so for an expiry-capped panel
+            # it stays closed like it already was for a quota-capped one.
+            try:
+                cur_exp = int(getattr(cur, "expire", 0) or 0) if cur is not None else 0
+            except (TypeError, ValueError):
+                cur_exp = 0
+            past_cap = cur is not None and (not cur_exp or cur_exp > cap)
+            if is_active_next:
+                return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
+            if past_cap and (is_reset or str(data.get("status") or "") in ("active", "on_hold")):
+                return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(cap)))
 
         # ---- status: only a status this account could legitimately hold
         st_ = data.get("status")
@@ -858,12 +959,15 @@ def gate_check(method, path, auth, body, want_ws=False):
             if str(st_) not in allowed:
                 return 403, MSG["gated"]
 
-    if method == "POST" and m["max_users"] and u["users"] >= m["max_users"]:
+    if path == "/api/user" and method == "POST" and m["max_users"] and u["users"] >= m["max_users"]:
         return 403, MSG["max_users"].format(n=m["max_users"])
     status_flip = str(data.get("status") or "") in ("active",) and cur is not None and \
         str(getattr(cur, "status", "") or "") != "active"
     # "on hold for N days" also hands out a fresh allowance later, so it is charged
     on_hold_set = bool(data.get("on_hold_expire_duration"))
+    if m["quota"] and cur is not None and (is_reset or status_flip) \
+            and str(getattr(cur, "data_limit_reset_strategy", "") or "no_reset") != "no_reset":
+        return 403, MSG["reset_strategy"]
     if m["quota"] and (method == "POST" or "data_limit" in data or status_flip or on_hold_set):
         try:
             new = int(float(data.get("data_limit") or 0))
@@ -878,14 +982,15 @@ def gate_check(method, path, auth, body, want_ws=False):
             # number to charge against, the route stays closed for a capped
             # reseller; the main admin can grant the next plan from the panel.
             return 403, MSG["next_needs_quota"]
-        if new <= 0 and not on_hold_set:
-            # an explicit "unlimited" or a missing limit on a create/edit is refused:
-            # it would let a capped reseller hand out an uncapped account.
-            return 403, MSG["unlimited"]
+        if new <= 0 and cur is not None and "data_limit" not in data:
+            # the edit does not touch the limit (reset / status flip / hold):
+            # charge the row's existing limit, which is the fresh allowance
+            new = int(cur.data_limit or 0)
         if new <= 0:
-            # on_hold carries its own allowance path; nothing to charge against
-            # data_limit here, so the money check below runs with a zero delta
-            new = 0
+            # an explicit "unlimited" or a missing limit is refused, on hold or
+            # not: waiving it for on_hold let a capped reseller hand out an
+            # uncapped account that merely starts later.
+            return 403, MSG["unlimited"]
         charge = u["charge"] + m["burned"]
         if cur is not None:
             charge -= max(int(cur.data_limit or 0), int(getattr(cur, "used_traffic", 0) or 0))
@@ -925,9 +1030,12 @@ def _expiry_of(data, current=None, cap=None):
     """The unix expiry an edit asks for, or None when it asks for none.
 
     `cap` is the reseller panel's own end (or None when the panel never expires).
-    When it is set, two things that would otherwise be unbounded are pinned to it:
-    an "on hold" account with no timeout (Marzban keeps it waiting until the first
-    connection, which could be a year away) and one with a timeout we cannot read.
+    When it is set, two things that would otherwise be unbounded are reported as
+    unbounded (None), so the cap refuses them: an "on hold" account with no
+    timeout (Marzban keeps it waiting until the first connection, which could
+    be a year away — modelling that as "ends at the cap" wrote nothing back, so
+    the real account still outlived the panel) and one with a timeout we cannot
+    read. The reseller must give an explicit timeout inside the cap.
 
     Rules, and why:
       * `expire` absent from the body -> the edit does not touch the expiry. The
@@ -957,35 +1065,42 @@ def _expiry_of(data, current=None, cap=None):
         secs = int(float(data.get("on_hold_expire_duration") or 0))
     except (TypeError, ValueError):
         secs = 0
-    if secs > 0:
+    raw_to = data.get("on_hold_timeout")
+    # a null timeout in an ordinary edit is not a hold; it only matters when a
+    # duration is being set, a real timeout is being moved, or the row is /
+    # becomes on_hold (clearing the timeout of a held row makes it indefinite)
+    hold_relevant = secs > 0 or raw_to not in (None, "") \
+        or str(data.get("status") or "") == "on_hold" \
+        or (current is not None and str(getattr(current, "status", "") or "") == "on_hold"
+            and "on_hold_timeout" in data)
+    if hold_relevant:
         # Marzban 0.8.4 keeps on_hold_timeout as a DATETIME (an ISO string), not a
         # number of seconds. int(float(...)) on a date string raised, the except set
         # it to 0, and the account's real reactivation was then assumed to be "now"
         # — so a date years in the future sailed past the cap. Both forms are
         # accepted now: a datetime (reactivates at that moment) or a number of
-        # seconds from now.
-        raw_to = data.get("on_hold_timeout")
+        # seconds from now. A timeout-only edit (no duration in the body) moves
+        # the reactivation too, so it is judged here as well.
         if raw_to in (None, ""):
             if cap:
                 # no timeout, but a capped panel: the account waits for its first
-                # connection, which could be any time at all. Pin it to the panel's
-                # own end (minus the duration) rather than assume "now".
-                return int(cap)
+                # connection, which could be any time at all. That is unbounded,
+                # not "ends at the cap" — nothing writes the cap back to the row.
+                return None
             reactivates = int(time.time())
         else:
             at = _parse_when(raw_to)
             if at is None:
                 # unparseable is not "now": for a capped reseller that would be the
                 # most permissive reading of a field we do not understand
-                return cap if cap else int(time.time()) + 10 ** 10
+                return None if cap else int(time.time()) + 10 ** 10
             reactivates = at
         on_hold_end = reactivates + secs
         if exp:
             return max(exp, on_hold_end)
         if has_expire:
             return on_hold_end            # explicit "no expire" plus a hold
-        # neither field present at all: only the hold moves the expiry
-        return on_hold_end if ("on_hold_expire_duration" in data) else None
+        return on_hold_end
 
     if has_expire:
         # an explicit 0 means "never expires": the most permissive answer there is,

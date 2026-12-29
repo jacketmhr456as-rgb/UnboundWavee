@@ -137,6 +137,22 @@ def failed(key):
         _fails.setdefault(key, []).append(now)
 
 
+class _RenameAbort(Exception):
+    pass
+
+
+def _restore_register(before):
+    """put the reseller register back after a rename that did not commit"""
+    if before is None:
+        return
+    try:
+        from wave.api.resellers import rs_lock, rs_save
+        with rs_lock:
+            rs_save(before)
+    except Exception as e:
+        print(f"[account] register restore failed: {e}", flush=True)
+
+
 def change_account(body):
     """Rename / re-password the admin safely:
        1) checks the CURRENT username + password with the panel itself
@@ -191,21 +207,47 @@ def change_account(body):
     _pw = password_problem(np)
     if _pw:
         return 400, _pw
-    with GetDB() as db:
-        a = db.query(Admin).filter(Admin.username == cu).first()
-        if a is None:
-            return 404, "not_found"
-        if nu != cu and db.query(Admin).filter(Admin.username == nu).first() is not None:
-            return 409, "username_taken"
+    # A renamed reseller keeps its limits: the register record moves FIRST and
+    # a failure there aborts the rename. Moving it after the database commit
+    # (and swallowing the error) left the new name unregistered, so the gate
+    # adopted it with default limits — a rename quietly reset the quota.
+    reg_before = None
+    if nu != cu:
         try:
-            a.username = nu
-            a.hashed_password = pwd.hash(np)          # role is NOT touched: a reseller stays a reseller
-            if hasattr(a, "password_reset_at"):
-                a.password_reset_at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
+            from wave.api.resellers import rs_lock, rs_load, rs_save
+            with rs_lock:
+                d = rs_load()
+                if cu in d:
+                    reg_before = json.loads(json.dumps(d))
+                    d[nu] = d.pop(cu)
+                    rs_save(d)
+        except Exception as e:
+            print(f"[account] reseller rename refused, register not moved: {e}", flush=True)
+            return 503, "network"
+    try:
+        with GetDB() as db:
+            a = db.query(Admin).filter(Admin.username == cu).first()
+            if a is None:
+                raise _RenameAbort(404, "not_found")
+            if nu != cu and db.query(Admin).filter(Admin.username == nu).first() is not None:
+                raise _RenameAbort(409, "username_taken")
+            try:
+                a.username = nu
+                a.hashed_password = pwd.hash(np)      # role is NOT touched: a reseller stays a reseller
+                if hasattr(a, "password_reset_at"):
+                    a.password_reset_at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+                db.commit()
+            except _RenameAbort:
+                raise
+            except Exception:
+                db.rollback()
+                raise
+    except _RenameAbort as e:
+        _restore_register(reg_before)
+        return e.args
+    except Exception:
+        _restore_register(reg_before)
+        raise
     tok = None
     for _ in range(3):
         try:
@@ -215,16 +257,6 @@ def change_account(body):
         if tok:
             break
         time.sleep(0.5)
-    if nu != cu:                                   # a renamed reseller keeps its limits
-        try:
-            from wave.api.resellers import rs_lock, rs_load, rs_save
-            with rs_lock:
-                d = rs_load()
-                if cu in d:
-                    d[nu] = d.pop(cu)
-                    rs_save(d)
-        except Exception as e:
-            print(f"[account] reseller rename error: {e}", flush=True)
     print(f"[account] admin '{cu}' -> '{nu}' updated", flush=True)
     return 200, {"ok": True, "username": nu, "access_token": tok}
 

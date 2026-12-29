@@ -32,9 +32,33 @@ except Exception as e:
     _b = "/cdn/" + (open(_bp).read().strip() if _bp else "wave")
     WS_PATHS.update({"wave-inbound": _b, "vless": _b + "/v", "vmess": _b + "/m", "trojan": _b + "/t"})
 
+_tg_sent = {}          # message -> last sent time (dedupe)
+_tg_times = []         # recent send times (rate limit)
+TG_DEDUPE, TG_MAX, TG_WINDOW = 600, 20, 3600
+
+
+def _tg_allowed(msg, now=None):
+    """One alert per distinct message per 10 minutes, at most 20 an hour.
+
+    A flapping part used to send a Telegram message every check cycle, which
+    buries the one alert that matters and can get the bot rate-limited."""
+    now = time.time() if now is None else now
+    if now - _tg_sent.get(msg, 0) < TG_DEDUPE:
+        return False
+    _tg_times[:] = [t for t in _tg_times if now - t < TG_WINDOW]
+    if len(_tg_times) >= TG_MAX:
+        return False
+    _tg_sent[msg] = now
+    _tg_times.append(now)
+    if len(_tg_sent) > 500:
+        for k in [k for k, v in _tg_sent.items() if now - v >= TG_DEDUPE]:
+            _tg_sent.pop(k, None)
+    return True
+
+
 def log(msg):
     print(f"[doctor] {msg}", flush=True)
-    if TG_TOKEN and TG_CHAT:
+    if TG_TOKEN and TG_CHAT and _tg_allowed(msg):
         try:
             urllib.request.urlopen(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
                 urllib.parse.urlencode({"chat_id": TG_CHAT, "text": "⚡ " + (os.environ.get("WAVE_BRAND") or "WAVE") + "\n" + msg}).encode(), timeout=8)
@@ -145,7 +169,11 @@ def daily_backup():
         pass
     stamp = time.strftime("%Y%m%d-%H%M%S")
     setdir = os.path.join(BK_DIR, f"set-{stamp}")
-    os.makedirs(setdir, mode=0o700, exist_ok=True)
+    _n = 1
+    while os.path.lexists(setdir):   # same-second run: never merge into/overwrite a set
+        _n += 1
+        setdir = os.path.join(BK_DIR, f"set-{stamp}-{_n}")
+    os.makedirs(setdir, mode=0o700)
     manifest = {"created": stamp, "files": {}}
     tmp = os.path.join(setdir, "db.sqlite3.tmp")
     src = sqlite3.connect(db, timeout=30)
@@ -166,6 +194,9 @@ def daily_backup():
     os.replace(tmp, os.path.join(setdir, "db.sqlite3"))
     for f in BK_FILES:
         p = os.path.join("/var/lib/marzban", f)
+        if os.path.islink(p):
+            print(f"[doctor] backup: {f} is a symlink -> skipped (never copy through a link)", flush=True)
+            continue
         if os.path.exists(p):
             shutil.copy2(p, os.path.join(setdir, f))
     for name in sorted(os.listdir(setdir)):
@@ -383,8 +414,15 @@ def watch():
 
 
 if __name__ == "__main__":
-    if "--backup-now" in sys.argv[1:]:
+    _args = sys.argv[1:]
+    if _args == ["--backup-now"]:
         # one-shot: `install.sh backup` asks for a fresh set before pulling it
         daily_backup()
         raise SystemExit(0)
+    if _args:
+        # an unknown argument used to fall through into the watch loop, so a
+        # typo'd one-shot silently started a SECOND watchdog
+        print(f"usage: watchdog.py [--backup-now]  (unknown argument: {' '.join(_args)})",
+              file=sys.stderr)
+        raise SystemExit(2)
     watch()

@@ -19,16 +19,25 @@ def wave_env(name, default=""):
 
 def wave_int(name, default):
     try:
-        return int(wave_env(name, str(default)))
+        v = int(wave_env(name, str(default)))
     except (TypeError, ValueError):
         return default
+    # a negative or absurd value is a typo, not an instruction: every caller
+    # of this helper wants a small non-negative knob (ports, counts, seconds)
+    if v < 0 or v > 10_000_000:
+        return default
+    return v
 
 
 def wave_bool(name, default=True):
     v = wave_env(name, "").strip().lower()
     if not v:
         return default
-    return v not in ("0", "false", "off", "no")
+    if v in ("1", "true", "on", "yes"):
+        return True
+    if v in ("0", "false", "off", "no"):
+        return False
+    return default          # a typo must not silently mean "on"
 
 
 # --- paths (container layout) ---

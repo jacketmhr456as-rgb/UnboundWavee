@@ -20,7 +20,10 @@ REPO="${WAVE_REPO:-https://github.com/jacketmhr456as-rgb/UnboundWavee}"
 BRANCH="${WAVE_BRANCH:-v1.4.0}"
 DIR="${WAVE_DIR:-/opt/unboundwave}"
 LEGACY_DIR="/opt/aizen-panel"
-MODE="vps"; PORT=""; DOMAIN=""; BRAND=""; CHANNEL=""; REALITY_SNI=""; PANEL_PATH=""; ADMIN_USER=""; ADMIN_PASS=""; HTTP3=""; CMD="install"; ARG=""
+MODE="vps"; PORT=""; DOMAIN=""; BRAND=""; CHANNEL=""; REALITY_SNI=""; PANEL_PATH=""; ADMIN_USER="${WAVE_ADMIN_USER:-}"; ADMIN_PASS="${WAVE_ADMIN_PASS:-}"; HTTP3=""; CMD="install"; ARG=""
+# --admin-user/--admin-pass still work, but WAVE_ADMIN_USER/WAVE_ADMIN_PASS in
+# the environment keep the password out of the process list (argv is readable
+# by every user on the host while the installer runs)
 
 say()  { printf '\033[1;35m[unboundwave]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[unboundwave] %s\033[0m\n' "$*" >&2; exit 1; }
@@ -66,6 +69,27 @@ if [ -n "$ADMIN_USER$ADMIN_PASS" ]; then
   printf '%s' "$ADMIN_USER" | grep -Eq '^[A-Za-z0-9_.@-]{3,32}$' || die "--admin-user: 3-32 letters, digits, _ . @ -"
   printf '%s' "$ADMIN_PASS" | grep -Eq '.{8,}' || die "--admin-pass: at least 8 characters"
   case "$ADMIN_PASS" in *[[:space:]\'\"\$\`\\]*) die "--admin-pass: no spaces, quotes, \$, \` or backslash";; esac
+fi
+# Everything below is written into .env, one KEY=value per line, and .env is
+# later read by compose AND by shells. A newline (or a quote/$/backtick) in a
+# value would inject extra settings or shell code, so each value is held to
+# the alphabet its meaning needs instead of being written verbatim.
+if [ -n "$BRAND" ]; then
+  # a brand may be Persian text; what it may not contain is anything that
+  # breaks out of a .env line or a shell word
+  if printf '%s' "$BRAND" | grep -q '["$`\\#]' || [ "$(printf '%s' "$BRAND" | wc -l)" -gt 0 ]; then die "--brand: no quotes, dollar, backtick, backslash, # or newline"; fi
+  [ "${#BRAND}" -le 64 ] || die "--brand: at most 64 characters"
+fi
+if [ -n "$CHANNEL" ]; then
+  printf '%s' "$CHANNEL" | grep -Eq '^https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$' \
+    || die "--channel: an https:// URL without spaces or quotes"
+fi
+if [ -n "$REALITY_SNI" ]; then
+  printf '%s' "$REALITY_SNI" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' \
+    || die "--reality-sni: a plain host name (example: www.example.com)"
+fi
+if [ -n "$DOMAIN" ]; then
+  case "$DOMAIN" in *[!A-Za-z0-9.-]*) die "--domain is not a plain host name: '$DOMAIN'";; esac
 fi
 
 dc() { $SUDO docker compose --project-directory "$DIR" -f "$DIR/docker-compose.yml" "$@"; }
@@ -125,18 +149,36 @@ case "$CMD" in
       ident=/run/wave/identity.json
       [ -s "$ident" ] || { echo "no identity yet: start the stack once"; exit 1; }
       python3 - "$ident" <<PY
-import json, sys, time, urllib.request
+import json, os, socket, sys, time
 cfg = json.load(open(sys.argv[1]))
-paths = [(k, cfg[k]) for k in ("core", "v", "m", "t", "x", "s") if cfg.get(k)]
+port = int(os.environ.get("WAVE_BENCH_PORT") or 8080)
+# WebSocket/HTTPUpgrade paths answer a real upgrade handshake with 101; the
+# XHTTP paths answer an ordinary HTTP request. Probing both with a bare
+# urllib GET (no Sec-WebSocket-Key/Version) measured how fast nginx said
+# 404, then ranked that as the "fastest transport".
+WS = ("core", "v", "m", "t", "u")
 rows = []
-for name, path in paths:
-    url = "http://127.0.0.1:8080" + path
+for name in WS + ("x", "s"):
+    path = cfg.get(name)
+    if not path:
+        continue
+    if name in WS:
+        req = (f"GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+               "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+               "Sec-WebSocket-Version: 13\r\n\r\n")
+        want = " 101 "
+    else:
+        req = f"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        want = None
     t0 = time.time()
+    ok = False
     try:
-        req = urllib.request.Request(url, headers={"Upgrade": "websocket", "Connection": "Upgrade"})
-        urllib.request.urlopen(req, timeout=4).read(1)
-        ok = True
-    except Exception:
+        with socket.create_connection(("127.0.0.1", port), timeout=4) as s:
+            s.sendall(req.encode())
+            line = s.recv(128).decode(errors="ignore")
+        ok = (want in line) if want else (" 404 " not in line and " 502 " not in line
+                                           and " 503 " not in line and line.startswith("HTTP/"))
+    except OSError:
         ok = False
     rows.append((name, ok, (time.time() - t0) * 1000))
 rows.sort(key=lambda r: (not r[1], r[2]))
@@ -167,7 +209,15 @@ PY
     esac
     case "$DIR" in /*) ;; *) die "WAVE_DIR must be an absolute path: '$DIR'" ;; esac
     case "$DIR" in *..*) die "refusing to remove a path containing '..': '$DIR'" ;; esac
-    case "$(printf '%s' "$DIR" | tr -cd '/' )" in "//") die "refusing to remove a top-level directory: '$DIR'" ;; esac
+    # refuse system roots and any single-component path (/opt, /etc, ...), but
+    # allow a real install one level down: the default /opt/unboundwave has
+    # exactly two slashes and the old slash-count guard refused it
+    case "${DIR%/}" in
+      /|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+        die "refusing to remove a top-level directory: '$DIR'" ;;
+      /*/*) ;;
+      *) die "refusing to remove a top-level directory: '$DIR'" ;;
+    esac
     [ -d "$DIR" ] && [ -f "$DIR/docker-compose.yml" ] \
       || die "refusing to remove '$DIR': it does not look like an UnboundWavee install (no docker-compose.yml)"
     read -r -p "Remove UnboundWavee and ALL its data (users, configs)? type YES: " a
@@ -187,13 +237,26 @@ PY
       rt="${WAVE_RUNTIME_DIR:-/opt/wave/_gen}"
       [ -f "$rt/watchdog.py" ] || rt=/opt
       if [ ! -f "$rt/watchdog.py" ]; then echo "no watchdog module found" >&2; exit 4; fi
-      # take a fresh set now, and FAIL if it could not be taken
+      # take a fresh set now, and FAIL if it could not be taken. Only a set
+      # created by THIS run may be returned: picking the newest pre-existing
+      # set would hand back a stale backup labelled as fresh.
+      before=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null || true)
       python3 "$rt/watchdog.py" --backup-now
-      d=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1)
-      [ -n "$d" ] || { echo "no backup set was produced" >&2; exit 3; }
+      d=""
+      for s in /var/lib/marzban/wave_backups/set-*; do
+        [ -d "$s" ] || continue
+        case "
+$before
+" in *"
+$s
+"*) ;; *) d="$s" ;; esac
+      done
+      [ -n "$d" ] || { echo "no fresh backup set was produced" >&2; exit 3; }
       tar -C "$d" -czf - .
     ' > "$out" \
       || { rm -f "$out"; die "could not produce a fresh backup set (is the volume mounted and writable?)"; }
+    # the archive holds the database and the Reality key: owner-only, always
+    chmod 600 "$out" || { rm -f "$out"; die "could not restrict permissions on $out"; }
     say "backup saved to $out ($(wc -c < "$out") bytes)"
     say "keep it off this server: scp it somewhere else, or copy it to your laptop"
     exit 0;;
@@ -218,7 +281,9 @@ PY
     if grep -Eq '(^/|(^|/)\.\.(/|$))' "$sh/list.txt"; then
       die "archive contains an absolute path or '..' — refusing"
     fi
-    bad="$(grep -Ev '(^\./$|^\./[A-Za-z0-9._/-]+$)' "$sh/list.txt" | head -3)"
+    # grep exits 1 when nothing is bad; under `set -o pipefail` that killed
+    # every restore of a clean archive, silently, at this line
+    bad="$(grep -Ev '(^\./$|^\./[A-Za-z0-9._/-]+$)' "$sh/list.txt" | head -3 || true)"
     [ -z "$bad" ] || die "archive contains unsupported entries: $bad"
 
     # Reject links and devices from the ARCHIVE LIST, before a single byte is
@@ -233,6 +298,12 @@ PY
     if awk '{ t = substr($1, 1, 1); if (t == "l" || t == "h" || t == "b" || t == "c" || t == "p" || t == "s") { print; found = 1 } } END { exit found ? 0 : 1 }' "$sh/verbose.txt" > "$sh/links.txt"; then
       die "archive contains links or device files — refusing: $(head -2 "$sh/links.txt" | tr '\n' ' ')"
     fi
+    # total extracted size cap, from the listing, before a byte is written:
+    # a small .tar.gz must not expand without bound into the scratch space
+    _max="${WAVE_RESTORE_MAX_BYTES:-2147483648}"
+    case "$_max" in ''|*[!0-9]*) die "WAVE_RESTORE_MAX_BYTES must be a number" ;; esac
+    _total="$(awk '{ s += $3 } END { printf "%d", s }' "$sh/verbose.txt")"
+    [ "$_total" -le "$_max" ] || die "archive expands to $_total bytes, over the $_max byte restore cap — refusing"
     # extract into a scratch directory; --no-same-owner/--no-same-permissions keep the
     # container's own uid/gid mapping, and --no-overwrite-dir makes a repeated run safe
     $SUDO tar -xzf "$src" -C "$sh/set" --no-same-owner --no-same-permissions --no-overwrite-dir 2>/dev/null \
@@ -261,12 +332,22 @@ for name, want in files.items():
             h.update(chunk)
     if h.hexdigest() != want:
         raise SystemExit(f"hash mismatch: {name}")
+# every file actually in the archive must be listed (and therefore hashed)
+# above: an allowlisted file missing from the manifest used to be copied into
+# the volume completely unverified
+for dirpath, _dirs, names in os.walk(root):
+    for fn in names:
+        rel = os.path.relpath(os.path.join(dirpath, fn), root)
+        if rel != "manifest.json" and rel not in files:
+            raise SystemExit(f"file in archive but not in manifest: {rel}")
 print(f"manifest verified: {len(files)} files")
 PY
 
     say "taking a safety copy of the current state first"
     if ! $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] && tar -C "$d" -czf - .' > "${src}.pre-restore.tar.gz" 2>/dev/null || ! [ -s "${src}.pre-restore.tar.gz" ]; then
       say "WARNING: no safety copy was produced (the volume may have no backup set yet)"
+    else
+      chmod 600 "${src}.pre-restore.tar.gz" 2>/dev/null || true
     fi
 
     dc stop >/dev/null 2>&1 || true
@@ -377,6 +458,10 @@ if ! command -v docker >/dev/null 2>&1; then
   $SUDO sh "$_dk" || die "Docker install failed; install Docker yourself and re-run"
   rm -f "$_dk"
 fi
+# every later step drives the stack through `docker compose`; a host with
+# Docker but no compose plugin must fail here, clearly, not halfway through
+$SUDO docker compose version >/dev/null 2>&1 \
+  || die "the Docker Compose plugin is missing: install docker-compose-plugin (or Docker Desktop) and re-run"
 command -v git >/dev/null 2>&1 || { say "installing git"; ($SUDO apt-get update -qq && $SUDO apt-get install -y -qq git) || ($SUDO dnf install -y git) || ($SUDO yum install -y git) || die "install git first"; }
 
 # the port must be free (an older UnboundWavee on it is fine)
@@ -412,8 +497,11 @@ TMP="$(mktemp)"
   [ -n "$ADMIN_USER" ] && echo "WAVE_ADMIN_USER=$ADMIN_USER"
   [ -n "$ADMIN_PASS" ] && echo "WAVE_ADMIN_PASS=$ADMIN_PASS"
   [ -n "$HTTP3" ] && echo "WAVE_HTTP3=$HTTP3"
-  # keep any extra settings the user added by hand (old and new names both)
-  [ -f "$DIR/.env" ] && grep -vE '^(WAVE_TZ|WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|AIZEN_MODE|AIZEN_PUBLIC_PORT|AIZEN_INNER_PORT|AIZEN_BRAND|AIZEN_CHANNEL|AIZEN_REALITY_SNI|AIZEN_PANEL_PATH|AIZEN_ADMIN_USER|AIZEN_ADMIN_PASS' "$DIR/.env" || true
+  # keep any extra settings the user added by hand (old and new names both).
+  # The pattern needs its closing paren and "=" anchor: without them grep
+  # errored, `|| true` swallowed it, and every hand-added setting was lost
+  # on reinstall; PANEL_DOMAIN was missing, so it was duplicated instead.
+  [ -f "$DIR/.env" ] && grep -vE '^(WAVE_TZ|WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|PANEL_DOMAIN|AIZEN_MODE|AIZEN_PUBLIC_PORT|AIZEN_INNER_PORT|AIZEN_BRAND|AIZEN_CHANNEL|AIZEN_REALITY_SNI|AIZEN_PANEL_PATH|AIZEN_ADMIN_USER|AIZEN_ADMIN_PASS)=' "$DIR/.env" || true
 } > "$TMP"
 $SUDO install -m 600 "$TMP" "$DIR/.env"; rm -f "$TMP"
 

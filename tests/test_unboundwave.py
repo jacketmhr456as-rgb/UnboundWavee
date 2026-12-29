@@ -507,42 +507,46 @@ class TestGateStatusField(unittest.TestCase):
         import time
         cap = int(time.time()) + 86400 * 30
         capped = self._meta(expire=cap)
-        # a hold longer than the panel itself cannot fit: either it is refused, or
-        # it is clamped to the panel's own end (never silently extended past it)
-        r = self._gate({"username": "u", "data_limit": 10 ** 10,
-                        "on_hold_expire_duration": 10 ** 9}, capped)
-        self.assertTrue(r is None or r[0] == 403, r)
-        # a short hold with an explicit reactivation moment inside the cap is fine
+        # a hold longer than the panel itself is refused, never clamped in
+        # modelling only (nothing writes the cap back to the row)
         when = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 3600))
+        r = self._gate({"username": "u", "data_limit": 10 ** 10,
+                        "on_hold_expire_duration": 10 ** 9,
+                        "on_hold_timeout": when}, capped)
+        self.assertEqual(r[0], 403, r)
+        # a short hold with an explicit reactivation moment inside the cap is fine
         self.assertIsNone(self._gate({"username": "u", "data_limit": 10 ** 10,
                                       "on_hold_expire_duration": 3600,
                                       "on_hold_timeout": when}, capped))
 
-    def test_a_hold_without_a_timeout_is_pinned_to_the_cap(self):
-        """Marzban holds the account until its first connection, which could be any
-        time at all. With no timeout the only safe reading is the panel's own end."""
+    def test_a_hold_without_a_timeout_is_refused_for_a_capped_panel(self):
+        """Marzban holds the account until its first connection, which could be
+        any time at all. With no timeout the account is unbounded, so a capped
+        reseller must give an explicit timeout inside the cap."""
         import time
         capped = self._meta(expire=int(time.time()) + 86400 * 30)
-        # no on_hold_timeout at all, on purpose
-        r = self._gate({"username": "u", "data_limit": 10 ** 10,
-                        "on_hold_expire_duration": 3600}, capped)
-        # the end equals the cap, which is not "past" it, so this one is allowed;
-        # the important part is that it is NOT treated as "reactivates now"
-        self.assertTrue(r is None or r[0] == 403, r)
-        # a hold without a timeout that outlasts the panel is clamped, never extended
-        r2 = self._gate({"username": "u", "data_limit": 10 ** 10,
-                         "on_hold_expire_duration": 86400 * 60}, capped)
-        self.assertTrue(r2 is None or r2[0] == 403, r2)
+        for body in ({"username": "u", "data_limit": 10 ** 10,
+                      "on_hold_expire_duration": 3600},
+                     {"username": "u", "data_limit": 10 ** 10,
+                      "on_hold_expire_duration": 3600, "on_hold_timeout": None},
+                     {"username": "u", "data_limit": 10 ** 10,
+                      "on_hold_expire_duration": 3600, "on_hold_timeout": "garbage"}):
+            r = self._gate(body, capped)
+            self.assertEqual(r[0], 403, body)
 
 
 class TestHostRedirectExemptions(unittest.TestCase):
-    def test_sub_panel_and_config_paths_are_exempt(self):
+    def test_sub_and_config_paths_are_exempt_panel_is_not(self):
         src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
         # the exemption list is built from the install's own paths, not hard-coded
-        for var in ("_sub_path", "_panel_path", "_cfg_prefixes"):
+        for var in ("_sub_path", "_cfg_prefixes"):
             self.assertIn(var, src)
-        # IPv6 literals are exempt too
-        self.assertIn("[0-9a-fA-F:]", src)
+        # the panel/API must NOT be served on an arbitrary Host (batch 2):
+        # no panel path, no /api/, no IP-literal exemption in the keep list
+        i = src.index("_keep = [")
+        keep = src[i:src.index("]", i)]
+        self.assertNotIn("_panel_path", keep)
+        self.assertNotIn("/api/", keep)
 
 
 class TestNoUngatedConsoleApi(unittest.TestCase):
@@ -570,7 +574,7 @@ class TestStealthFidelity(unittest.TestCase):
         self.assertNotIn("$scheme://ci.example.com", conf)
         # and it must not break the probe, an IP visit or a config path
         self.assertIn("$wave_bad_host", conf)
-        for keep in ("/healthz", "/assets/", "/api/", "/wave-api/"):
+        for keep in ("/healthz", "/assets/"):
             self.assertIn(keep, conf)
 
     def test_redirect_block_is_not_inside_a_comment(self):
@@ -1350,6 +1354,678 @@ class TestDockerInstallIsVerified(unittest.TestCase):
         self.assertIn("sha256sum is missing", block)
         # the old shape: everything inside `if command -v sha256sum; then ... fi`
         self.assertNotIn("if command -v sha256sum >/dev/null 2>&1; then", block)
+
+
+class TestGateBugFixes(unittest.TestCase):
+    """Regression tests for the core-config / login / quota-escape batch."""
+
+    def setUp(self):
+        self.saved = _stub_modules()
+        import types, wave.api.resellers as R
+        self.R = R
+        self.cur = types.SimpleNamespace(username="alice", admin_id=1, status="expired",
+                                         expire=0, data_limit=10 ** 10, used_traffic=0,
+                                         data_limit_reset_strategy="no_reset")
+
+        class Admin:
+            username = ""
+            id = 1
+            is_sudo = False
+        class User:
+            username = ""
+            admin_id = 1
+        outer = self
+
+        class Q:
+            def __init__(self, rows): self.rows = rows
+            def filter(self, *a, **k): return self
+            def first(self): return self.rows[0] if self.rows else None
+            def all(self): return self.rows
+
+        class DB:
+            def query(self, model):
+                if model is Admin:
+                    return Q([types.SimpleNamespace(id=1, username="agency", is_sudo=False)])
+                return Q([outer.cur] if outer.cur else [])
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        self._dbfn, self._usage, self._res = R._db, R.usage_of, R.reseller_of
+        R._db = lambda: (DB, Admin, User)
+        R.usage_of = lambda db, a: {"users": 1, "charge": 10 ** 10, "used": 0}
+
+    def tearDown(self):
+        self.R._db, self.R.usage_of, self.R.reseller_of = self._dbfn, self._usage, self._res
+        _restore(self.saved)
+
+    def _meta(self, **over):
+        m = {"title": "", "max_users": 50, "quota": 0, "expire": 0, "enabled": True,
+             "note": "", "burned": 0, "created": 0, "killed": False, "domain": ""}
+        m.update(over)
+        return m
+
+    def _gate(self, method, path, body=None, meta=None, sudo=False, ws=False):
+        R = self.R
+        R.reseller_of = (lambda auth: None) if sudo else \
+            (lambda auth: ("agency", meta if meta is not None else self._meta()))
+        return R.gate_check(method, path, "Bearer t",
+                            json.dumps(body or {}).encode(), want_ws=ws)
+
+    def test_core_config_is_sudo_only(self):
+        self.assertEqual(self._gate("GET", "/api/core/config")[0], 403)
+        # an Upgrade header must not wave a reseller through the ws exemption
+        self.assertEqual(self._gate("GET", "/api/core/config", ws=True)[0], 403)
+        self.assertEqual(self._gate("PUT", "/api/core/config", sudo=True)[0], 403)
+        self.assertIsNone(self._gate("GET", "/api/core/config", sudo=True))
+        # and nginx must route it through the gate, not straight to the panel
+        import render_nginx
+        conf = render_nginx.render()
+        i = conf.index("location = /api/core/config")
+        self.assertIn("127.0.0.1:8090", conf[i:i + 400])
+
+    def test_login_fails_closed_when_the_register_is_broken(self):
+        src = open(os.path.join(ROOT, "wave", "api", "server.py"), encoding="utf-8").read()
+        i = src.index("except StoreBroken:")
+        self.assertNotIn("is_login else None", src[i:i + 400])
+
+    def test_reactivation_of_a_never_expiring_row_is_refused(self):
+        cap = int(time.time()) + 86400 * 30
+        capped = self._meta(expire=cap)          # quota=0: expiry cap only
+        self.cur.expire = 0                      # never expires = past the cap
+        self.assertEqual(self._gate("PUT", "/api/user/alice",
+                                    {"status": "active"}, capped)[0], 403)
+        self.assertEqual(self._gate("POST", "/api/user/alice/reset", {}, capped)[0], 403)
+        # disabling it stays allowed
+        self.assertIsNone(self._gate("PUT", "/api/user/alice",
+                                     {"status": "disabled"}, capped))
+        # a row inside the cap may be reset
+        self.cur.expire = cap - 3600
+        self.assertIsNone(self._gate("POST", "/api/user/alice/reset", {}, capped))
+
+    def test_active_next_and_next_plan_respect_an_expiry_only_cap(self):
+        cap = int(time.time()) + 86400 * 30
+        capped = self._meta(expire=cap)          # quota=0
+        self.cur.expire = cap - 3600
+        self.assertEqual(self._gate("POST", "/api/user/alice/active-next", {}, capped)[0], 403)
+        body = {"username": "u", "data_limit": 10 ** 10, "expire": cap - 3600,
+                "next_plan": {"data_limit": 10 ** 10, "expire": 0}}
+        self.assertEqual(self._gate("POST", "/api/user", body, capped)[0], 403)
+        body["next_plan"] = {"data_limit": 10 ** 10, "expire": cap - 1800}
+        self.assertIsNone(self._gate("POST", "/api/user", body, capped))
+
+    def test_timeout_only_edit_moves_the_expiry(self):
+        cap = int(time.time()) + 86400 * 30
+        capped = self._meta(expire=cap)
+        self.cur.expire = cap - 3600
+        self.cur.status = "on_hold"
+        far = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(cap + 86400))
+        self.assertEqual(self._gate("PUT", "/api/user/alice",
+                                    {"on_hold_timeout": far}, capped)[0], 403)
+        self.assertEqual(self._gate("PUT", "/api/user/alice",
+                                    {"on_hold_timeout": None}, capped)[0], 403)
+
+    def test_on_hold_does_not_waive_the_data_limit(self):
+        capped = self._meta(quota=10 ** 12)
+        when = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 3600))
+        body = {"username": "u", "status": "on_hold", "data_limit": 0,
+                "on_hold_expire_duration": 3600, "on_hold_timeout": when}
+        self.assertEqual(self._gate("POST", "/api/user", body, capped)[0], 403)
+
+    def test_reset_strategy_is_refused_for_a_quota_capped_reseller(self):
+        capped = self._meta(quota=10 ** 12)
+        body = {"username": "u", "data_limit": 10 ** 10,
+                "data_limit_reset_strategy": "month"}
+        self.assertEqual(self._gate("POST", "/api/user", body, capped)[0], 403)
+        body["data_limit_reset_strategy"] = "no_reset"
+        self.assertIsNone(self._gate("POST", "/api/user", body, capped))
+
+
+class TestInstallerBugFixes(unittest.TestCase):
+    def _installer(self, *args, env=None, inp=None):
+        e = dict(os.environ, **(env or {}))
+        return subprocess.run(["bash", "install.sh", *args], cwd=ROOT, env=e,
+                              input=inp, capture_output=True, text=True, timeout=30)
+
+    def test_uninstall_guard_allows_the_default_path_but_not_roots(self):
+        for bad in ("/opt", "/etc", "/usr", "/var", "/home"):
+            p = self._installer("uninstall", env={"WAVE_DIR": bad})
+            self.assertIn("refusing", p.stderr.lower(), bad)
+        # the default install path passes the guard (it then stops at the
+        # not-an-install check here, because /opt/unboundwave is not one)
+        p = self._installer("uninstall", env={"WAVE_DIR": "/opt/unboundwave"})
+        self.assertNotIn("top-level", p.stderr.lower())
+
+    def _fake_docker(self, td, exec_body):
+        bindir = os.path.join(td, "bin")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "docker"), "w") as f:
+            f.write("#!/bin/sh\n"
+                    "case \"$1\" in\n"
+                    "  ps) echo unboundwave ;;\n"
+                    f"  exec) {exec_body} ;;\n"
+                    "  *) exit 0 ;;\n"
+                    "esac\n")
+        os.chmod(os.path.join(bindir, "docker"), 0o755)
+        # install.sh prefixes docker/tar with sudo for a non-root operator;
+        # a pass-through sudo keeps the fake docker on PATH in the test
+        with open(os.path.join(bindir, "sudo"), "w") as f:
+            f.write("#!/bin/sh\nexec \"$@\"\n")
+        os.chmod(os.path.join(bindir, "sudo"), 0o755)
+        return {"PATH": bindir + ":" + os.environ["PATH"]}
+
+    def test_backup_archive_is_owner_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self._fake_docker(td, "printf 'fake-tar-bytes'")
+            out = os.path.join(td, "b.tar.gz")
+            p = self._installer("backup", out, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(os.stat(out).st_mode & 0o777, 0o600)
+
+    def _archive(self, td, files, manifest_files):
+        import tarfile, io
+        path = os.path.join(td, "set.tar.gz")
+        manifest = {"files": {n: hashlib.sha256(c).hexdigest()
+                              for n, c in manifest_files.items()}}
+        with tarfile.open(path, "w:gz") as tf:
+            for name, content in list(files.items()) + \
+                    [("manifest.json", json.dumps(manifest).encode())]:
+                info = tarfile.TarInfo("./" + name)
+                info.size = len(content)
+                tf.addfile(info, io.BytesIO(content))
+        return path
+
+    def test_restore_rejects_a_file_missing_from_the_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self._fake_docker(td, "exit 0")
+            arc = self._archive(td, {"db.sqlite3": b"db", "wave_admin.txt": b"secret"},
+                                {"db.sqlite3": b"db"})   # admin file unlisted
+            p = self._installer("restore", arc, env=env, inp="YES\n")
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("not in manifest", p.stderr + p.stdout)
+
+    def test_restore_rejects_an_archive_over_the_size_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self._fake_docker(td, "exit 0")
+            env["WAVE_RESTORE_MAX_BYTES"] = "1024"
+            big = b"x" * 4096
+            arc = self._archive(td, {"db.sqlite3": big}, {"db.sqlite3": big})
+            p = self._installer("restore", arc, env=env, inp="YES\n")
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("restore cap", p.stderr + p.stdout)
+
+    def test_ci_compose_step_uses_the_built_image_and_checks_healthz(self):
+        wf = open(os.path.join(ROOT, ".github/workflows/test.yml"), encoding="utf-8").read()
+        self.assertIn("docker tag unboundwave:ci unboundwave:local", wf)
+        self.assertNotIn("up -d --no-build 2>/dev/null", wf)
+        self.assertIn("18081/healthz", wf)
+        src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        self.assertIn("docker compose version", src)
+        self.assertIn("chmod 600 \"$out\"", src)
+
+    def test_healthcheck_asks_the_panel(self):
+        src = open(os.path.join(ROOT, "healthcheck.sh"), encoding="utf-8").read()
+        self.assertIn("/wave-api/healthz", src)
+
+
+class TestBatch2BugFixes(unittest.TestCase):
+    """Batch 2: sensitive reads, body encoding, lockout key, rename, families,
+    host redirect, log redaction, mirror cookie, watchdog, runtime.json mode,
+    compose pass-through, installer validation, benchmark probe, docs."""
+
+    def setUp(self):
+        self.saved = _stub_modules()
+        import wave.api.resellers as R
+        self.R = R
+        self._orig = (R.reseller_of, R._db, R.usage_of, R.rs_load)
+        meta = {"title": "", "max_users": 50, "quota": 0, "expire": 0,
+                "enabled": True, "note": "", "burned": 0, "created": 0,
+                "killed": False, "domain": ""}
+        R.reseller_of = lambda auth: ("agency", meta)
+
+    def tearDown(self):
+        (self.R.reseller_of, self.R._db, self.R.usage_of,
+         self.R.rs_load) = self._orig
+        _restore(self.saved)
+
+    # 1 — sensitive GET/WS routes are sudo-only, own reads stay open
+    def test_sensitive_reads_denied_for_reseller(self):
+        R = self.R
+        for path in ("/api/admins", "/api/admin/other", "/api/core",
+                     "/api/core/logs", "/api/nodes", "/api/node/3/logs",
+                     "/api/system", "/api/system/stats", "/api/inbounds",
+                     "/api/hosts", "/api/logs"):
+            self.assertEqual(
+                R.gate_check("GET", path, "Bearer x", b"")[0], 403, path)
+            self.assertEqual(
+                R.gate_check("GET", path, "Bearer x", b"", want_ws=True)[0],
+                403, path + " (ws)")
+        for path in ("/api/admin", "/api/users", "/api/user/alice",
+                     "/api/user/alice/usage", "/api/users/usage"):
+            self.assertIsNone(R.gate_check("GET", path, "Bearer x", b""), path)
+        R.reseller_of = lambda auth: None          # sudo
+        self.assertIsNone(R.gate_check("GET", "/api/hosts", "Bearer x", b""))
+        self.assertIsNone(R.gate_check("GET", "/api/core/logs", "Bearer x",
+                                       b"", want_ws=True))
+
+    # 5 — non-UTF-8 bodies are refused, not forwarded unchecked
+    def test_non_utf8_body_refused(self):
+        R = self.R
+        body = json.dumps({"username": "u", "data_limit": 0})
+        for raw in (body.encode("utf-16"), body.encode("utf-16-le"),
+                    b"\xef\xbb\xbf" + body.encode(), b'{"a": "\xff"}'):
+            self.assertEqual(
+                R.gate_check("POST", "/api/user", "Bearer x", raw)[0], 400)
+        # a plain UTF-8 body is judged by the normal rules (here: DB stub
+        # says the admin row is missing, so the gate lets the panel answer)
+        import types
+        class Q:
+            def filter(self, *a, **k): return self
+            def first(self): return None
+            def all(self): return []
+        class DB:
+            def query(self, m): return Q()
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        class Admin:
+            username = ""
+        R._db = lambda: (DB, Admin, object)
+        R.usage_of = lambda db, a: {"users": 0, "charge": 0, "used": 0}
+        self.assertIsNone(R.gate_check("POST", "/api/user", "Bearer x",
+                                       body.encode()))
+
+    # 13 — knowing the owner's name no longer locks the owner out
+    def test_username_lock_is_per_address(self):
+        R = self.R
+        R._lf.clear(); R._gfail.clear()
+        attacker = R.login_keys(b"username=Owner", "198.51.100.1")
+        owner = R.login_keys(b"username=owner", "203.0.113.9")
+        self.assertNotEqual(attacker[1], owner[1])
+        for _ in range(R.LOGIN_MAX):
+            R.login_failed(attacker, ip="198.51.100.1")
+        self.assertGreater(R.login_wait(attacker), 0)
+        self.assertEqual(R.login_wait(owner), 0)
+        R._lf.clear(); R._gfail.clear()
+
+    # 6 — renaming an unregistered reseller fails closed
+    def test_update_without_register_record_fails_closed(self):
+        R = self.R
+        import types
+        class Q:
+            def filter(self, *a, **k): return self
+            def first(self):
+                return types.SimpleNamespace(username="agency", is_sudo=False)
+        class DB:
+            def query(self, m): return Q()
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        class Admin:
+            username = ""
+        R._db = lambda: (DB, Admin, object)
+        R.rs_load = lambda: {}
+        code, msg = R.rs_update({"username": "root"}, "agency",
+                                {"new_username": "agency2"})
+        self.assertEqual((code, msg), (409, "register_missing"))
+
+    # 6b — account rename moves the register first and aborts on failure
+    def test_account_rename_register_moves_first(self):
+        src = open(os.path.join(ROOT, "wave", "api", "account.py"),
+                   encoding="utf-8").read()
+        i = src.index("def change_account")
+        body = src[i:]
+        self.assertLess(body.index("d[nu] = d.pop(cu)"),
+                        body.index("a.username = nu"))
+        self.assertIn("register not moved", body)
+
+    # 8 — subscription families: literal value, stale hosts removed,
+    #     unknown tag not advertised
+    def _route_sync_ns(self, env):
+        """exec route_sync's pure part (everything before the guard loop)"""
+        src = open(os.path.join(ROOT, "runtime", "route_sync.py"),
+                   encoding="utf-8").read()
+        src = src.split("\nwhile True:")[0]
+        src = src.split('if not DOMAIN:')[0]
+        ns = {"__name__": "route_sync_test"}
+        old = dict(os.environ)
+        os.environ.update(env)
+        os.environ.setdefault("PANEL_DOMAIN", "ci.example.com")
+        os.environ.setdefault("WAVE_TAG", "Core")
+        os.environ.setdefault("RT", os.path.join(ROOT, "runtime"))
+        try:
+            exec(compile(src, "route_sync.py", "exec"), ns)
+        finally:
+            os.environ.clear(); os.environ.update(old)
+        return ns
+
+    def test_families_value_is_literal(self):
+        ns = self._route_sync_ns({"WAVE_SUB_FAMILIES": "reality,typo"})
+        self.assertEqual(ns["SUB_FAMILIES"], {"reality"})
+        ns = self._route_sync_ns({"WAVE_SUB_FAMILIES": ""})
+        self.assertEqual(ns["SUB_FAMILIES"], set())
+        ns = self._route_sync_ns({"WAVE_SUB_FAMILIES": "ws"})
+        self.assertFalse(ns["in_family"]("SOME UNKNOWN TAG"))
+        self.assertFalse(ns["in_family"]("VLESS REALITY"))
+        self.assertTrue(ns["in_family"]("VLESS WS"))
+
+    def test_excluded_family_hosts_are_removed(self):
+        ns = self._route_sync_ns({"WAVE_SUB_FAMILIES": "ws"})
+        stale = [{"remark": "Unbound Wave1", "path": "/cdn/wave/u",
+                  "address": "ci.example.com"}]
+        hosts = {"VLESS HTTPUPGRADE": list(stale)}
+        # ours() needs the path to match; use the module's own path table
+        stale[0]["path"] = ns["PATHS"]["VLESS HTTPUPGRADE"].split("?")[0]
+        self.assertTrue(ns["sync"](hosts, "VLESS HTTPUPGRADE"))
+        self.assertEqual(hosts["VLESS HTTPUPGRADE"], [])
+        # an operator-renamed list is left alone
+        hosts = {"VLESS HTTPUPGRADE": [{"remark": "mine", "path": "/x"}]}
+        self.assertFalse(ns["sync"](hosts, "VLESS HTTPUPGRADE"))
+        self.assertEqual(len(hosts["VLESS HTTPUPGRADE"]), 1)
+
+    # 2 — panel/API are not exempt from the host redirect
+    def test_host_redirect_keep_list_excludes_panel_and_api(self):
+        src = open(os.path.join(ROOT, "runtime", "boot.sh"),
+                   encoding="utf-8").read()
+        i = src.index("_keep = [")
+        keep = src[i:src.index("]", i)]
+        for gone in ("/api/", "/wave-api/", "/statics/", "_panel_path",
+                     "/wave.css", "/wave.js"):
+            self.assertNotIn(gone, keep)
+        for kept in ("/healthz", "/assets/", "_sub_path"):
+            self.assertIn(kept, keep)
+        self.assertNotIn('^[0-9.]+$', src)          # no IP-literal exemption
+        import render_nginx
+        conf = render_nginx.render()
+        self.assertIn('if ($host != "ci.example.com")', conf)
+
+    # 9 — QR link and Referer are redacted in both log configs
+    def test_qr_and_referer_redacted(self):
+        import render_nginx
+        conf = render_nginx.render()
+        self.assertIn('"/[qr]"', conf)
+        self.assertIn("$wave_log_referer", conf)
+        self.assertNotIn('"$http_referer"', conf)
+        i = conf.index("location = /assets/qr")
+        self.assertIn("access_log off", conf[i:i + 300])
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"),
+                    encoding="utf-8").read()
+        self.assertIn("wave_log_referer", boot)      # emergency config too
+
+    # 10 — the mirror upstream never sees our cookie
+    def test_mirror_strips_cookie(self):
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"),
+                    encoding="utf-8").read()
+        i = boot.index("decoy = mirror")
+        block = boot[boot.rindex("location / {", 0, i):i]
+        self.assertIn('proxy_set_header Cookie "";', block)
+
+    # 11 — watchdog: unknown arg errors, telegram deduped/rate-limited
+    def test_watchdog_unknown_arg_and_telegram_limit(self):
+        p = subprocess.run([PY, os.path.join(ROOT, "runtime", "watchdog.py"),
+                            "--bogus"], capture_output=True, text=True,
+                           timeout=30)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("unknown argument", p.stderr)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "watchdog_test", os.path.join(ROOT, "runtime", "watchdog.py"))
+        wd = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wd)
+        self.assertTrue(wd._tg_allowed("same", now=1000.0))
+        self.assertFalse(wd._tg_allowed("same", now=1100.0))   # dedupe
+        self.assertTrue(wd._tg_allowed("same", now=2000.0))    # after window
+        wd._tg_sent.clear(); wd._tg_times.clear()
+        allowed = sum(wd._tg_allowed(f"m{i}", now=5000.0 + i)
+                      for i in range(wd.TG_MAX + 5))
+        self.assertEqual(allowed, wd.TG_MAX)                   # hourly cap
+
+    # 12 — runtime.json (Reality key) is written 0600
+    def test_runtime_json_written_private(self):
+        src = open(os.path.join(ROOT, "runtime", "runtime_build.py"),
+                   encoding="utf-8").read()
+        self.assertIn('write_private(DST,', src)
+        self.assertNotIn('json.dump(base, open(tmp, "w")', src)
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"),
+                    encoding="utf-8").read()
+        self.assertIn("chmod 600 /var/lib/marzban/runtime.json", boot)
+
+    # 3 — gate cookie is per-install random, not a fixed known value
+    def test_gate_cookie_key_is_per_install_random(self):
+        sys.path.insert(0, ROOT)
+        # identity.fresh is import-time code; exercise the generator directly
+        import importlib.util, tempfile as _tf
+        with _tf.TemporaryDirectory() as td:
+            env = dict(os.environ, WAVE_DATA_DIR=td, WAVE_RUN_DIR=td)
+            code = ("import sys; sys.path.insert(0, %r);"
+                    "from wave.identity import fresh;"
+                    "a, b = fresh(), fresh();"
+                    "assert a['key'] != b['key'] and a['sig'] != b['sig'];"
+                    "assert len(a['key']) >= 32 and len(a['sig']) >= 32;"
+                    "print('ok')") % ROOT
+            p = subprocess.run([PY, "-c", code], env=env, capture_output=True,
+                               text=True, timeout=30)
+            self.assertTrue(p.stdout.strip().endswith("ok"), p.stderr)
+
+    # 4 — JWT lifetime capped at a day; revocation hooks exist
+    def test_jwt_lifetime_capped(self):
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"),
+                    encoding="utf-8").read()
+        self.assertIn('-gt 1440 ] && JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440',
+                      boot)
+        for f in ("wave/api/account.py", "wave/api/resellers.py"):
+            src = open(os.path.join(ROOT, f), encoding="utf-8").read()
+            self.assertIn("password_reset_at", src, f)
+
+    # 15 — compose passes documented shell vars through
+    def test_compose_env_passthrough(self):
+        src = open(os.path.join(ROOT, "docker-compose.yml"),
+                   encoding="utf-8").read()
+        for var in ("PANEL_DOMAIN", "WAVE_INNER_PORT", "WAVE_ADMIN_USER",
+                    "WAVE_ADMIN_PASS"):
+            self.assertIn(f"\n      - {var}\n", src, var)
+        self.assertNotIn("PANEL_DOMAIN: ${PANEL_DOMAIN:-}", src)
+
+    # 7 — installer validates .env-bound values, keep-extras grep works
+    def _installer(self, *args, env=None):
+        e = dict(os.environ, **(env or {}))
+        return subprocess.run(["bash", "install.sh", *args], cwd=ROOT, env=e,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_installer_rejects_env_injection(self):
+        for args in (("--brand", "x\nWAVE_ADMIN_PASS=pwned"),
+                     ("--brand", "x$(id)"),
+                     ("--channel", "https://t.me/x y"),
+                     ("--channel", "javascript:alert(1)"),
+                     ("--reality-sni", "evil.com\nWAVE_MODE=edge"),
+                     ("--domain", "a.com;id")):
+            p = self._installer(*args, "info")
+            self.assertNotEqual(p.returncode, 0, args)
+        # the keep-extras pattern is valid ERE and excludes managed keys
+        src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        m = re.search(r"grep -vE '([^']+)' \"\$DIR/.env\"", src)
+        self.assertIsNotNone(m)
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write("WAVE_MODE=vps\nPANEL_DOMAIN=a.com\nMY_EXTRA=keep\n"
+                    "WAVE_ADMIN_PASS=secret\n")
+            name = f.name
+        try:
+            out = subprocess.run(["grep", "-vE", m.group(1), name],
+                                 capture_output=True, text=True).stdout
+        finally:
+            os.unlink(name)
+        self.assertEqual(out, "MY_EXTRA=keep\n")
+
+    # 14 — benchmark probe: real WS handshake, u included, no secret paths
+    def test_benchmark_probe(self):
+        src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        self.assertIn("Sec-WebSocket-Key", src)
+        self.assertIn('"core", "v", "m", "t", "u"', src)
+        # run the embedded probe against a stub that answers 101 / 200
+        m = re.search(r"python3 - \"\$ident\" <<PY\n(.*?\n)PY\n", src, re.S)
+        self.assertIsNotNone(m)
+        import socket, threading
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0)); srv.listen(16)
+        port = srv.getsockname()[1]
+        def serve():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                req = c.recv(4096).decode(errors="ignore")
+                if "Upgrade: websocket" in req:
+                    assert "Sec-WebSocket-Version: 13" in req
+                    c.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                else:
+                    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                c.close()
+        t = threading.Thread(target=serve, daemon=True); t.start()
+        with tempfile.TemporaryDirectory() as td:
+            ident = os.path.join(td, "identity.json")
+            cfg = {k: f"/secret-{k}-path" for k in "core v m t u x s".split()}
+            json.dump(cfg, open(ident, "w"))
+            env = dict(os.environ, WAVE_BENCH_PORT=str(port))
+            p = subprocess.run([PY, "-", ident], input=m.group(1), env=env,
+                               capture_output=True, text=True, timeout=30)
+        srv.close()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.count("ok"), 7, p.stdout)
+        self.assertNotIn("secret-", p.stdout)        # paths never printed
+
+    # 16 — docs honesty
+    def test_readme_warnings(self):
+        readme = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+        self.assertIn("acceptable-use", readme)
+        self.assertIn("Marzban 0.8.4", readme)
+        self.assertIn("end-of-life", readme)
+
+
+
+class TestBatch3BugFixes(unittest.TestCase):
+    def test_config_bool_int_fail_safe(self):
+        from unittest import mock
+        from wave.config import wave_bool, wave_int
+        with mock.patch.dict(os.environ, {"WAVE_X": "ture"}):
+            self.assertFalse(wave_bool("X", default=False))   # typo != on
+            self.assertTrue(wave_bool("X", default=True))
+        with mock.patch.dict(os.environ, {"WAVE_X": "off"}):
+            self.assertFalse(wave_bool("X", default=True))
+        with mock.patch.dict(os.environ, {"WAVE_N": "-5"}):
+            self.assertEqual(wave_int("N", 7), 7)
+        with mock.patch.dict(os.environ, {"WAVE_N": "99999999999"}):
+            self.assertEqual(wave_int("N", 7), 7)
+        with mock.patch.dict(os.environ, {"WAVE_N": "42"}):
+            self.assertEqual(wave_int("N", 7), 42)
+
+    def test_dockerignore_keeps_secrets_out_of_context(self):
+        di = open(os.path.join(ROOT, ".dockerignore")).read()
+        for pat in ("bundle.key", "*.sqlite3", "wave_identity.json", "wave_backups/", ".env.*"):
+            self.assertIn(pat, di)
+
+    def test_emergency_nginx_uses_real_client_ip(self):
+        boot = open(os.path.join(ROOT, "runtime/boot.sh")).read()
+        emerg = boot.split("emergency config (panel only")[1]
+        self.assertIn("include /etc/nginx/runtime.d/client-ip.inc;", emerg)
+        self.assertIn("limit_req_zone \\$wave_client_ip", emerg)
+        self.assertIn("X-Wave-Remote \\$wave_client_ip", emerg)
+        self.assertNotIn("X-Wave-Remote \\$remote_addr", emerg)
+
+    def test_gate_rejects_chunked_and_duplicate_auth(self):
+        import email.message
+        from wave.api.server import H
+        h = H.__new__(H)
+        h.headers = email.message.Message()
+        h.headers["Transfer-Encoding"] = "chunked"
+        with self.assertRaises(ValueError):
+            h.body()
+        h2 = H.__new__(H)
+        h2.headers = email.message.Message()
+        h2.headers["Authorization"] = "Bearer a"
+        h2.headers["Authorization"] = "Bearer b"
+        h2.path = "/api/users"
+        sent = []
+        h2.send = lambda code, obj: sent.append(code)
+        h2.gate("GET")
+        self.assertEqual(sent, [400])
+
+    def test_operator_status_is_sudo_only(self):
+        import email.message
+        from unittest import mock
+        import wave.api.server as srv
+        tpl = open(os.path.join(ROOT, "runtime/nginx.tpl")).read()
+        self.assertIn("operator-status", tpl)
+        self.assertNotIn("alias /run/wave/status.json", tpl)
+        self.assertNotIn("alias /run/wave/metrics.json", tpl)
+        h = srv.H.__new__(srv.H)
+        h.headers = email.message.Message()
+        h.headers["Authorization"] = "Bearer x"
+        h.path = "/wave-api/operator-status"
+        sent = []
+        h.send = lambda code, obj: sent.append(code)
+        with mock.patch.object(srv, "who", return_value={"username": "r", "is_sudo": False}):
+            h.dispatch("GET")
+        self.assertEqual(sent, [403])
+
+    def test_backup_same_second_and_symlink(self):
+        import sqlite3
+        src = open(os.path.join(ROOT, "runtime/watchdog.py")).read()
+        with tempfile.TemporaryDirectory() as td:
+            vol = os.path.join(td, "vol"); os.makedirs(vol)
+            db = sqlite3.connect(os.path.join(vol, "db.sqlite3"))
+            db.execute("create table t (x)"); db.commit(); db.close()
+            open(os.path.join(vol, "wave_admin.txt"), "w").write("secret")
+            os.symlink("/etc/hostname", os.path.join(vol, "wave_identity.json"))
+            code = src.replace("/var/lib/marzban", vol)
+            # exec only the backup section, not the whole watchdog loop
+            start = code.index("BK_DIR =")
+            end = code.index("def token():")
+            ns = {"os": os, "time": time}
+            exec("import os, time\n" + code[start:end], ns)
+            ns["daily_backup"](); ns["daily_backup"]()
+            sets = sorted(os.listdir(os.path.join(vol, "wave_backups")))
+            self.assertEqual(len(sets), 2, sets)          # no same-second merge
+            for s in sets:
+                files = os.listdir(os.path.join(vol, "wave_backups", s))
+                self.assertNotIn("wave_identity.json", files)   # symlink skipped
+                self.assertIn("wave_admin.txt", files)
+
+    def test_site_drops_non_hostname_domain(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = run([PY, os.path.join(ROOT, "wave/site.py"), td, "0", 'evil"><script>alert(1)</script>'])
+            self.assertEqual(p.returncode, 0, p.stderr[-500:])
+            robots = open(os.path.join(td, "robots.txt")).read()
+            self.assertNotIn("evil", robots)
+            self.assertNotIn("Sitemap", robots)
+
+    def test_geosite_whole_token_match(self):
+        src = open(os.path.join(ROOT, "runtime/runtime_build.py")).read()
+        fn = src[src.index("def geosite_has"):src.index('if os.environ.get("WAVE_ADBLOCK"')]
+        with tempfile.TemporaryDirectory() as td:
+            open(os.path.join(td, "geosite.dat"), "wb").write(b"\x0a\x12CATEGORY-IRAN-EXTRA\x00CATEGORY-ADS-ALL\x00")
+            ns = {"os": os, "re": re}
+            with unittest.mock.patch.dict(os.environ, {"XRAY_ASSETS_PATH": td}):
+                exec(fn, ns)
+                self.assertFalse(ns["geosite_has"]("category-ir"))
+                self.assertTrue(ns["geosite_has"]("category-ads-all"))
+
+    def test_notify_rate_limited(self):
+        from unittest import mock
+        import wave.api.resellers as rs
+        started = []
+        class FakeThread:
+            def __init__(self, target=None, daemon=None): started.append(1)
+            def start(self): pass
+        rs._notify_times.clear()
+        with mock.patch.object(rs, "TG_TOKEN", "t"), mock.patch.object(rs, "TG_CHAT", "c"), \
+                mock.patch.object(rs.threading, "Thread", FakeThread):
+            for i in range(25):
+                rs.notify(f"m{i}")
+        self.assertLessEqual(len(started), 20)
+        rs._notify_times.clear()
+
+    def test_replica_count_parse_robust(self):
+        boot = open(os.path.join(ROOT, "runtime/boot.sh")).read()
+        self.assertIn("tr -cd '0-9'", boot)
+        self.assertIn("single-replica check skipped", boot)
 
 
 if __name__ == "__main__":

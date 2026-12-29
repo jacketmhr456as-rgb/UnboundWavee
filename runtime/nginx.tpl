@@ -23,9 +23,27 @@ map $request_uri $wave_log_path {
     "~^__P_U__"                      "/[realtime]";
     "~^__P_X__"                      "/[realtime]";
     "~^__P_S__"                      "/[realtime]";
+    # the QR helper takes the whole subscription link in ?d= — logging the
+    # request URI wrote that secret link into the access log verbatim
+    "~^/assets/qr"                   "/[qr]";
+}
+# the Referer of an ordinary page load can be the subscription or console
+# URL itself, so it is redacted by the same rules before it reaches the log
+map $http_referer $wave_log_referer {
+    default                          $http_referer;
+    "~__PANEL__"                     "/[console]";
+    "~__P_CORE__"                    "/[realtime]";
+    "~__P_V__"                       "/[realtime]";
+    "~__P_M__"                       "/[realtime]";
+    "~__P_T__"                       "/[realtime]";
+    "~__P_U__"                       "/[realtime]";
+    "~__P_X__"                       "/[realtime]";
+    "~__P_S__"                       "/[realtime]";
+    "~/__SUB__/"                     "/[subscription]";
+    "~/assets/qr"                    "/[qr]";
 }
 log_format wave_safe '$remote_addr - $remote_user [$time_local] "$request_method $wave_log_path $server_protocol" '
-                     '$status $body_bytes_sent "$http_referer" "$http_user_agent"';
+                     '$status $body_bytes_sent "$wave_log_referer" "$http_user_agent"';
 access_log /var/log/nginx/access.log wave_safe;
 # real-origin body/range behaviour (http level, where nginx expects it)
 max_ranges 8;
@@ -158,6 +176,7 @@ server {
   # the subscription page's own helpers (ping + QR), on neutral asset names
   location = /assets/ping { access_log off; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
   location = /assets/qr {
+    access_log off;   # ?d= carries the secret subscription link
     limit_req zone=wave_helper burst=12 nodelay;
     limit_req_status 429;
     proxy_pass http://127.0.0.1:8090/wave-api/qr$is_args$args;
@@ -291,7 +310,7 @@ server {
   # everything below exists only for a browser that opened the panel (cookie) or a tool with the X-Wave-Key header
   location = /wave.css { if ($wave_auth = 0) { return 404; } alias /opt/unboundwave/wave.css; default_type text/css; add_header Cache-Control "no-cache";  }
   location = /wave.js  { if ($wave_auth = 0) { return 404; } alias /opt/unboundwave/wave.js;  default_type application/javascript; add_header Cache-Control "no-cache";  }
-  location = /wave-status { if ($wave_auth = 0) { return 404; } access_log off; alias /run/wave/status.json; default_type application/json; charset utf-8; add_header Cache-Control "no-store";  }
+  location = /wave-status { if ($wave_auth = 0) { return 404; } access_log off; proxy_pass http://127.0.0.1:8090/wave-api/operator-status; proxy_set_header Authorization $http_authorization; add_header Cache-Control "no-store" always; error_page 502 504 = @gate_down; }
   # 📊 operator metrics, in the shape a normal admin dashboard exposes them: plain
   # JSON counters behind the panel cookie. It says nothing about what runs here
   # (no product name, no protocol) and it is not linked from the public site.
@@ -301,7 +320,9 @@ server {
     default_type application/json; charset utf-8;
     add_header Cache-Control "no-store" always;
     add_header X-Content-Type-Options "nosniff" always;
-    alias /run/wave/metrics.json;
+    proxy_pass http://127.0.0.1:8090/wave-api/operator-metrics;
+    proxy_set_header Authorization $http_authorization;
+    error_page 502 504 = @gate_down;
   }
   # the panel's own scripts and icons (Marzban serves them on /statics/)
   location ^~ /statics/ {
@@ -368,13 +389,15 @@ server {
   }
   location @gate_down { default_type application/json; add_header Retry-After 3 always; return 503 '{"detail":"سرویس در حال راه‌اندازی دوباره است. چند ثانیه دیگر دوباره امتحان کنید."}'; }
 
-  # Core config is read-only from the panel (protects the locked inbound)
+  # Core config is read-only AND sudo-only: it contains the Reality private
+  # key, so it must pass the account-service gate like every other /api route
+  # instead of going straight to the panel, where any authenticated reseller
+  # could read it. The gate refuses non-sudo callers; non-GET stays 403 here.
   location = /api/core/config {
     if ($wave_auth = 0) { return 404; }
     if ($request_method != GET) { return 403; }
-    proxy_pass http://127.0.0.1:8000;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto https;
+    proxy_pass http://127.0.0.1:8090; include /etc/nginx/api-forward.inc;
+    error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
   }
 
   location /api/ {

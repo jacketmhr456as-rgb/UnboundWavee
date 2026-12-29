@@ -40,6 +40,12 @@ so no two deployments look alike.
 
 5. Deploy — run a single replica (the data store is SQLite on the volume).
 
+> **Platform rules first.** Railway's acceptable-use policy restricts proxy/VPN
+> relay use, and accounts have been banned for it. Nothing here makes that use
+> compliant or undetectable; check the current policy yourself and treat a
+> Railway deployment as disposable — keep backups off the platform. A VPS you
+> control is the supported home for this.
+
 ### Any Linux VPS — one port, real TLS
 
 ```bash
@@ -80,7 +86,7 @@ both are set.
 | `WAVE_BRAND` | persona name | Name shown in the console and subscription |
 | `WAVE_ADMIN_USER` / `WAVE_ADMIN_PASS` | random on first boot | Admin login (8+ characters) |
 | `WAVE_PANEL_PATH` | random `/admin/<hex>` | Fixed console path (12+ characters) |
-| `WAVE_HTTP3` | `0` | `1`: advertise HTTP/3 (QUIC) in VPS mode |
+| `WAVE_HTTP3` | `0` | `1`: advertise HTTP/3 (QUIC) in VPS mode — needs the UDP mapping too: use `install.sh --http3` (writes the compose override); setting the variable alone advertises h3 with no UDP port behind it |
 | `WAVE_QUIET` | `1` | `0`: full logs go to the platform instead of the volume |
 | `WAVE_CHANNEL` | — | Support link shown on the subscription page |
 | `WAVE_SUB_FAMILIES` | `ws,xhttp` | Which transport families the subscription advertises. Every inbound keeps running; a family left out is simply not offered. Add `httpupgrade`/`reality` to include them. |
@@ -168,6 +174,16 @@ Honest limits, so nobody builds an expectation the code does not meet:
   Nothing here claims otherwise.
 - **Demo copy is demo copy.** The customer names, the quote and the stats block on
   the generated site are labelled illustrative placeholders, not endorsements.
+- **The panel core is end-of-life upstream.** This image ships Marzban 0.8.4,
+  the last upstream release (January 2025); it receives no upstream security
+  fixes. The gate in front of it limits what a reseller can reach, but a
+  future Marzban vulnerability would need a migration (its successor is
+  PasarGuard), not an update.
+- **The console token lives in `localStorage`.** That is how the Marzban
+  dashboard works; moving it to an httpOnly cookie means replacing the
+  dashboard's auth, which this project does not do. The mitigations in place
+  are a token lifetime capped at 24 hours and session revocation on password
+  change and rename.
 
 ## License
 

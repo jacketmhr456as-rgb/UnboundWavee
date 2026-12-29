@@ -14,6 +14,7 @@ import html
 import json
 import os
 import random
+import re
 import struct
 import sys
 import time
@@ -35,6 +36,8 @@ try:
 except ValueError:
     IDX = 0
 DOMAIN = (sys.argv[3] if len(sys.argv) > 3 else "").strip().lower()
+if DOMAIN and not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", DOMAIN):
+    DOMAIN = ""      # interpolated into HTML/robots/sitemap: a non-hostname is dropped, never escaped-around
 
 P = PERSONAS[IDX % len(PERSONAS)]
 T = traffic_of(P)
