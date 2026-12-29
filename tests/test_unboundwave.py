@@ -1573,8 +1573,9 @@ class TestInstallerBugFixes(unittest.TestCase):
     def test_restore_rejects_a_file_missing_from_the_manifest(self):
         with tempfile.TemporaryDirectory() as td:
             env = self._fake_docker(td, "exit 0")
-            arc = self._archive(td, {"db.sqlite3": b"db", "wave_admin.txt": b"secret"},
-                                {"db.sqlite3": b"db"})   # admin file unlisted
+            arc = self._archive(td, {"db.sqlite3": b"db", "wave_identity.json": b"{}",
+                                     "wave_admin.txt": b"secret"},
+                                {"db.sqlite3": b"db", "wave_identity.json": b"{}"})
             p = self._installer("restore", arc, env=env, inp="YES\n")
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("not in manifest", p.stderr + p.stdout)
