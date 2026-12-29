@@ -53,9 +53,13 @@ export SQLALCHEMY_DATABASE_URL=sqlite:////var/lib/marzban/db.sqlite3
 # One container owns one SQLite file. Two replicas would open the same file and
 # silently corrupt it, so the image says so out loud instead of failing later:
 # scale this service to exactly one instance.
-if [ -n "${RAILWAY_REPLICA_COUNT:-}" ] && [ "${RAILWAY_REPLICA_COUNT}" -gt 1 ] 2>/dev/null; then
+_REPLICAS="$(printf '%s' "${RAILWAY_REPLICA_COUNT:-}" | tr -cd '0-9')"
+if [ -n "$_REPLICAS" ] && [ "$_REPLICAS" -gt 1 ]; then
   echo "[start] FATAL: ${RAILWAY_REPLICA_COUNT} replicas share one SQLite volume; run a single replica"
   exit 1
+fi
+if [ -n "${RAILWAY_REPLICA_COUNT:-}" ] && [ -z "$_REPLICAS" ]; then
+  echo "[start] WARNING: RAILWAY_REPLICA_COUNT='${RAILWAY_REPLICA_COUNT}' is not a number; single-replica check skipped"
 fi
 # The console keeps its token in localStorage (the panel's own admin UI does), so a
 # stolen token is a stolen session. Seven days was too generous: one day is enough
@@ -634,7 +638,8 @@ map \$http_referer \$wave_log_referer {
 }
 log_format wave_safe '\$remote_addr - \$remote_user [\$time_local] "\$request_method \$wave_log_path \$server_protocol" '
                      '\$status \$body_bytes_sent "\$wave_log_referer" "\$http_user_agent"';
-limit_req_zone \$binary_remote_addr zone=wave_login:10m rate=12r/m;
+include /etc/nginx/runtime.d/client-ip.inc;
+limit_req_zone \$wave_client_ip zone=wave_login:10m rate=12r/m;
 limit_req_status 429;
 server {
   listen 8080 default_server;
@@ -661,7 +666,7 @@ server {
     # attempt arrives from 127.0.0.1 (the account service is the only hop) and the
     # per-IP lock becomes a service-wide lock an attacker can trip at will
     limit_req zone=wave_login burst=10 nodelay;
-    proxy_set_header X-Wave-Remote \$remote_addr;
+    proxy_set_header X-Wave-Remote \$wave_client_ip;   # real visitor, not the shared Caddy/edge peer
     proxy_set_header X-Wave-Real "";
     proxy_set_header X-Wave-XFF "";
     proxy_pass http://127.0.0.1:8090;
