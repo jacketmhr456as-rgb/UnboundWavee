@@ -1308,6 +1308,17 @@ class TestBareDockerBoot(unittest.TestCase):
             self.assertIn("runtime_build.py", names)
             self.assertEqual(len(names), 7, names)
 
+    def test_bundle_creates_its_output_directory(self):
+        # The Dockerfile builder runs bundle.py with /src/out, which does not
+        # exist in the builder image; the image build died with ENOENT there.
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "src", "out")
+            p = subprocess.run([PY, "tools/bundle.py", "runtime", out], cwd=ROOT,
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertTrue(os.path.isfile(os.path.join(out, "bundle.dat")))
+
     def test_start_sh_creates_the_dir_and_fails_clearly(self):
         src = open(os.path.join(ROOT, "start.sh"), encoding="utf-8").read()
         self.assertIn('mkdir -p "$BUNDLE_OUT"', src)
