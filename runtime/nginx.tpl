@@ -368,13 +368,15 @@ server {
   }
   location @gate_down { default_type application/json; add_header Retry-After 3 always; return 503 '{"detail":"سرویس در حال راه‌اندازی دوباره است. چند ثانیه دیگر دوباره امتحان کنید."}'; }
 
-  # Core config is read-only from the panel (protects the locked inbound)
+  # Core config is read-only AND sudo-only: it contains the Reality private
+  # key, so it must pass the account-service gate like every other /api route
+  # instead of going straight to the panel, where any authenticated reseller
+  # could read it. The gate refuses non-sudo callers; non-GET stays 403 here.
   location = /api/core/config {
     if ($wave_auth = 0) { return 404; }
     if ($request_method != GET) { return 403; }
-    proxy_pass http://127.0.0.1:8000;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto https;
+    proxy_pass http://127.0.0.1:8090; include /etc/nginx/api-forward.inc;
+    error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
   }
 
   location /api/ {
