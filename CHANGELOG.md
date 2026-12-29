@@ -4,6 +4,31 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-29
+
+### Fixed
+- the image builds and boots in CI for the first time (plain docker run and
+  the read-only compose stack both serve the site and pass /healthz):
+  bundle.py creates its output directory, an inline comment no longer breaks
+  the Caddy download step, the cleartext listen accepts HTTP/1.1 again,
+  healthz asks the panel at its real dashboard path, and compose gives nginx
+  a tmpfs for its temp paths
+- resellers can no longer read the full Xray core config (Reality private
+  key) or other sensitive panel reads; those are sudo-only through the gate
+- login and gated writes fail closed when the gate store is broken
+- on-hold/quota/expiry cap escapes closed (unbounded on-hold, timeout-only
+  edits, status flips, reset, next-plan and reset-strategy bypasses)
+- backup returns only the set it created, archives are 0600, restore rejects
+  files missing from the manifest and caps extracted size
+- panel/API are not served on an arbitrary Host when a domain is configured
+  (the public site root still answers); JWT lifetime clamped to 24h
+- assorted: rename fail-closed, .env keep-extras, WAVE_SUB_FAMILIES literal
+  handling and stale-host removal, QR/Referer log redaction, decoy-mirror
+  cookie leak, watchdog argument/alert caps, runtime.json 0600, per-IP login
+  lockout, benchmark probes, compose env pass-through, emergency-config
+  client-IP, operator status/metrics sudo-only, .dockerignore secrets,
+  config parsing fail-safe, gate proxy body/response caps
+
 ## [1.4.0] - 2026-12-28
 
 ### Fixed
