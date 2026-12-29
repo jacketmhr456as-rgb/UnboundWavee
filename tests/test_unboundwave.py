@@ -507,32 +507,32 @@ class TestGateStatusField(unittest.TestCase):
         import time
         cap = int(time.time()) + 86400 * 30
         capped = self._meta(expire=cap)
-        # a hold longer than the panel itself cannot fit: either it is refused, or
-        # it is clamped to the panel's own end (never silently extended past it)
-        r = self._gate({"username": "u", "data_limit": 10 ** 10,
-                        "on_hold_expire_duration": 10 ** 9}, capped)
-        self.assertTrue(r is None or r[0] == 403, r)
-        # a short hold with an explicit reactivation moment inside the cap is fine
+        # a hold longer than the panel itself is refused, never clamped in
+        # modelling only (nothing writes the cap back to the row)
         when = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 3600))
+        r = self._gate({"username": "u", "data_limit": 10 ** 10,
+                        "on_hold_expire_duration": 10 ** 9,
+                        "on_hold_timeout": when}, capped)
+        self.assertEqual(r[0], 403, r)
+        # a short hold with an explicit reactivation moment inside the cap is fine
         self.assertIsNone(self._gate({"username": "u", "data_limit": 10 ** 10,
                                       "on_hold_expire_duration": 3600,
                                       "on_hold_timeout": when}, capped))
 
-    def test_a_hold_without_a_timeout_is_pinned_to_the_cap(self):
-        """Marzban holds the account until its first connection, which could be any
-        time at all. With no timeout the only safe reading is the panel's own end."""
+    def test_a_hold_without_a_timeout_is_refused_for_a_capped_panel(self):
+        """Marzban holds the account until its first connection, which could be
+        any time at all. With no timeout the account is unbounded, so a capped
+        reseller must give an explicit timeout inside the cap."""
         import time
         capped = self._meta(expire=int(time.time()) + 86400 * 30)
-        # no on_hold_timeout at all, on purpose
-        r = self._gate({"username": "u", "data_limit": 10 ** 10,
-                        "on_hold_expire_duration": 3600}, capped)
-        # the end equals the cap, which is not "past" it, so this one is allowed;
-        # the important part is that it is NOT treated as "reactivates now"
-        self.assertTrue(r is None or r[0] == 403, r)
-        # a hold without a timeout that outlasts the panel is clamped, never extended
-        r2 = self._gate({"username": "u", "data_limit": 10 ** 10,
-                         "on_hold_expire_duration": 86400 * 60}, capped)
-        self.assertTrue(r2 is None or r2[0] == 403, r2)
+        for body in ({"username": "u", "data_limit": 10 ** 10,
+                      "on_hold_expire_duration": 3600},
+                     {"username": "u", "data_limit": 10 ** 10,
+                      "on_hold_expire_duration": 3600, "on_hold_timeout": None},
+                     {"username": "u", "data_limit": 10 ** 10,
+                      "on_hold_expire_duration": 3600, "on_hold_timeout": "garbage"}):
+            r = self._gate(body, capped)
+            self.assertEqual(r[0], 403, body)
 
 
 class TestHostRedirectExemptions(unittest.TestCase):
@@ -1350,6 +1350,217 @@ class TestDockerInstallIsVerified(unittest.TestCase):
         self.assertIn("sha256sum is missing", block)
         # the old shape: everything inside `if command -v sha256sum; then ... fi`
         self.assertNotIn("if command -v sha256sum >/dev/null 2>&1; then", block)
+
+
+class TestGateBugFixes(unittest.TestCase):
+    """Regression tests for the core-config / login / quota-escape batch."""
+
+    def setUp(self):
+        self.saved = _stub_modules()
+        import types, wave.api.resellers as R
+        self.R = R
+        self.cur = types.SimpleNamespace(username="alice", admin_id=1, status="expired",
+                                         expire=0, data_limit=10 ** 10, used_traffic=0,
+                                         data_limit_reset_strategy="no_reset")
+
+        class Admin:
+            username = ""
+            id = 1
+            is_sudo = False
+        class User:
+            username = ""
+            admin_id = 1
+        outer = self
+
+        class Q:
+            def __init__(self, rows): self.rows = rows
+            def filter(self, *a, **k): return self
+            def first(self): return self.rows[0] if self.rows else None
+            def all(self): return self.rows
+
+        class DB:
+            def query(self, model):
+                if model is Admin:
+                    return Q([types.SimpleNamespace(id=1, username="agency", is_sudo=False)])
+                return Q([outer.cur] if outer.cur else [])
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        self._dbfn, self._usage, self._res = R._db, R.usage_of, R.reseller_of
+        R._db = lambda: (DB, Admin, User)
+        R.usage_of = lambda db, a: {"users": 1, "charge": 10 ** 10, "used": 0}
+
+    def tearDown(self):
+        self.R._db, self.R.usage_of, self.R.reseller_of = self._dbfn, self._usage, self._res
+        _restore(self.saved)
+
+    def _meta(self, **over):
+        m = {"title": "", "max_users": 50, "quota": 0, "expire": 0, "enabled": True,
+             "note": "", "burned": 0, "created": 0, "killed": False, "domain": ""}
+        m.update(over)
+        return m
+
+    def _gate(self, method, path, body=None, meta=None, sudo=False, ws=False):
+        R = self.R
+        R.reseller_of = (lambda auth: None) if sudo else \
+            (lambda auth: ("agency", meta if meta is not None else self._meta()))
+        return R.gate_check(method, path, "Bearer t",
+                            json.dumps(body or {}).encode(), want_ws=ws)
+
+    def test_core_config_is_sudo_only(self):
+        self.assertEqual(self._gate("GET", "/api/core/config")[0], 403)
+        # an Upgrade header must not wave a reseller through the ws exemption
+        self.assertEqual(self._gate("GET", "/api/core/config", ws=True)[0], 403)
+        self.assertEqual(self._gate("PUT", "/api/core/config", sudo=True)[0], 403)
+        self.assertIsNone(self._gate("GET", "/api/core/config", sudo=True))
+        # and nginx must route it through the gate, not straight to the panel
+        import render_nginx
+        conf = render_nginx.render()
+        i = conf.index("location = /api/core/config")
+        self.assertIn("127.0.0.1:8090", conf[i:i + 400])
+
+    def test_login_fails_closed_when_the_register_is_broken(self):
+        src = open(os.path.join(ROOT, "wave", "api", "server.py"), encoding="utf-8").read()
+        i = src.index("except StoreBroken:")
+        self.assertNotIn("is_login else None", src[i:i + 400])
+
+    def test_reactivation_of_a_never_expiring_row_is_refused(self):
+        cap = int(time.time()) + 86400 * 30
+        capped = self._meta(expire=cap)          # quota=0: expiry cap only
+        self.cur.expire = 0                      # never expires = past the cap
+        self.assertEqual(self._gate("PUT", "/api/user/alice",
+                                    {"status": "active"}, capped)[0], 403)
+        self.assertEqual(self._gate("POST", "/api/user/alice/reset", {}, capped)[0], 403)
+        # disabling it stays allowed
+        self.assertIsNone(self._gate("PUT", "/api/user/alice",
+                                     {"status": "disabled"}, capped))
+        # a row inside the cap may be reset
+        self.cur.expire = cap - 3600
+        self.assertIsNone(self._gate("POST", "/api/user/alice/reset", {}, capped))
+
+    def test_active_next_and_next_plan_respect_an_expiry_only_cap(self):
+        cap = int(time.time()) + 86400 * 30
+        capped = self._meta(expire=cap)          # quota=0
+        self.cur.expire = cap - 3600
+        self.assertEqual(self._gate("POST", "/api/user/alice/active-next", {}, capped)[0], 403)
+        body = {"username": "u", "data_limit": 10 ** 10, "expire": cap - 3600,
+                "next_plan": {"data_limit": 10 ** 10, "expire": 0}}
+        self.assertEqual(self._gate("POST", "/api/user", body, capped)[0], 403)
+        body["next_plan"] = {"data_limit": 10 ** 10, "expire": cap - 1800}
+        self.assertIsNone(self._gate("POST", "/api/user", body, capped))
+
+    def test_timeout_only_edit_moves_the_expiry(self):
+        cap = int(time.time()) + 86400 * 30
+        capped = self._meta(expire=cap)
+        self.cur.expire = cap - 3600
+        self.cur.status = "on_hold"
+        far = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(cap + 86400))
+        self.assertEqual(self._gate("PUT", "/api/user/alice",
+                                    {"on_hold_timeout": far}, capped)[0], 403)
+        self.assertEqual(self._gate("PUT", "/api/user/alice",
+                                    {"on_hold_timeout": None}, capped)[0], 403)
+
+    def test_on_hold_does_not_waive_the_data_limit(self):
+        capped = self._meta(quota=10 ** 12)
+        when = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 3600))
+        body = {"username": "u", "status": "on_hold", "data_limit": 0,
+                "on_hold_expire_duration": 3600, "on_hold_timeout": when}
+        self.assertEqual(self._gate("POST", "/api/user", body, capped)[0], 403)
+
+    def test_reset_strategy_is_refused_for_a_quota_capped_reseller(self):
+        capped = self._meta(quota=10 ** 12)
+        body = {"username": "u", "data_limit": 10 ** 10,
+                "data_limit_reset_strategy": "month"}
+        self.assertEqual(self._gate("POST", "/api/user", body, capped)[0], 403)
+        body["data_limit_reset_strategy"] = "no_reset"
+        self.assertIsNone(self._gate("POST", "/api/user", body, capped))
+
+
+class TestInstallerBugFixes(unittest.TestCase):
+    def _installer(self, *args, env=None, inp=None):
+        e = dict(os.environ, **(env or {}))
+        return subprocess.run(["bash", "install.sh", *args], cwd=ROOT, env=e,
+                              input=inp, capture_output=True, text=True, timeout=30)
+
+    def test_uninstall_guard_allows_the_default_path_but_not_roots(self):
+        for bad in ("/opt", "/etc", "/usr", "/var", "/home"):
+            p = self._installer("uninstall", env={"WAVE_DIR": bad})
+            self.assertIn("refusing", p.stderr.lower(), bad)
+        # the default install path passes the guard (it then stops at the
+        # not-an-install check here, because /opt/unboundwave is not one)
+        p = self._installer("uninstall", env={"WAVE_DIR": "/opt/unboundwave"})
+        self.assertNotIn("top-level", p.stderr.lower())
+
+    def _fake_docker(self, td, exec_body):
+        bindir = os.path.join(td, "bin")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "docker"), "w") as f:
+            f.write("#!/bin/sh\n"
+                    "case \"$1\" in\n"
+                    "  ps) echo unboundwave ;;\n"
+                    f"  exec) {exec_body} ;;\n"
+                    "  *) exit 0 ;;\n"
+                    "esac\n")
+        os.chmod(os.path.join(bindir, "docker"), 0o755)
+        # install.sh prefixes docker/tar with sudo for a non-root operator;
+        # a pass-through sudo keeps the fake docker on PATH in the test
+        with open(os.path.join(bindir, "sudo"), "w") as f:
+            f.write("#!/bin/sh\nexec \"$@\"\n")
+        os.chmod(os.path.join(bindir, "sudo"), 0o755)
+        return {"PATH": bindir + ":" + os.environ["PATH"]}
+
+    def test_backup_archive_is_owner_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self._fake_docker(td, "printf 'fake-tar-bytes'")
+            out = os.path.join(td, "b.tar.gz")
+            p = self._installer("backup", out, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(os.stat(out).st_mode & 0o777, 0o600)
+
+    def _archive(self, td, files, manifest_files):
+        import tarfile, io
+        path = os.path.join(td, "set.tar.gz")
+        manifest = {"files": {n: hashlib.sha256(c).hexdigest()
+                              for n, c in manifest_files.items()}}
+        with tarfile.open(path, "w:gz") as tf:
+            for name, content in list(files.items()) + \
+                    [("manifest.json", json.dumps(manifest).encode())]:
+                info = tarfile.TarInfo("./" + name)
+                info.size = len(content)
+                tf.addfile(info, io.BytesIO(content))
+        return path
+
+    def test_restore_rejects_a_file_missing_from_the_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self._fake_docker(td, "exit 0")
+            arc = self._archive(td, {"db.sqlite3": b"db", "wave_admin.txt": b"secret"},
+                                {"db.sqlite3": b"db"})   # admin file unlisted
+            p = self._installer("restore", arc, env=env, inp="YES\n")
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("not in manifest", p.stderr + p.stdout)
+
+    def test_restore_rejects_an_archive_over_the_size_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = self._fake_docker(td, "exit 0")
+            env["WAVE_RESTORE_MAX_BYTES"] = "1024"
+            big = b"x" * 4096
+            arc = self._archive(td, {"db.sqlite3": big}, {"db.sqlite3": big})
+            p = self._installer("restore", arc, env=env, inp="YES\n")
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("restore cap", p.stderr + p.stdout)
+
+    def test_ci_compose_step_uses_the_built_image_and_checks_healthz(self):
+        wf = open(os.path.join(ROOT, ".github/workflows/test.yml"), encoding="utf-8").read()
+        self.assertIn("docker tag unboundwave:ci unboundwave:local", wf)
+        self.assertNotIn("up -d --no-build 2>/dev/null", wf)
+        self.assertIn("18081/healthz", wf)
+        src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        self.assertIn("docker compose version", src)
+        self.assertIn("chmod 600 \"$out\"", src)
+
+    def test_healthcheck_asks_the_panel(self):
+        src = open(os.path.join(ROOT, "healthcheck.sh"), encoding="utf-8").read()
+        self.assertIn("/wave-api/healthz", src)
 
 
 if __name__ == "__main__":
