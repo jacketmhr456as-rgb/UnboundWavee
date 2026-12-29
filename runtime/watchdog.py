@@ -226,6 +226,15 @@ def daily_backup():
             complete.append(n)
     for n in complete[:-BK_KEEP]:
         shutil.rmtree(os.path.join(BK_DIR, n), ignore_errors=True)
+    # incomplete sets (no manifest/db) older than a day are debris, not backups
+    for n in sorted(os.listdir(BK_DIR)):
+        d = os.path.join(BK_DIR, n)
+        if n.startswith("set-") and n not in complete:
+            try:
+                if time.time() - os.path.getmtime(d) > 86400:
+                    shutil.rmtree(d, ignore_errors=True)
+            except Exception:
+                pass
     print(f"[doctor] backup set {stamp}: {len(manifest['files'])} files, verified", flush=True)
 
 
@@ -365,9 +374,16 @@ def watch():
         # nginx
         if not up(PORTS["nginx"]):
             log("nginx down -> restarting nginx")
-            subprocess.call(["nginx", "-s", "stop"], stderr=subprocess.DEVNULL)
+            try:
+                subprocess.call(["nginx", "-s", "stop"], stderr=subprocess.DEVNULL, timeout=10)
+            except Exception:
+                pass
             time.sleep(1)
-            subprocess.call(["nginx"])
+            try:
+                subprocess.call(["nginx"], timeout=15)
+            except Exception as e:
+                log(f"nginx restart failed: {e}; backing off")
+                time.sleep(30)   # broken config must not spin the watchdog
         # subscription page
         if os.path.exists(SUB_G) and not sub_ok():
             sub_heal()
