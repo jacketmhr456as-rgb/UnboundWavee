@@ -310,13 +310,14 @@ try:
     _t = PERSONAS[int(os.environ.get("WAVE_SITE", "0")) % len(PERSONAS)]["traffic"]
 except Exception:
     _t = {}
-def _num(name, pval, fb):
+def _num(name, pval, fb, lo=1, hi=100000):
     try:
-        return int(os.environ.get(name) or pval or fb)
+        v = int(os.environ.get(name) or pval or fb)
     except (TypeError, ValueError):
         return int(fb)
+    return max(lo, min(hi, v))   # a bad env value must not break nginx config
 rep["__MAXCONN__"] = str(_num("WAVE_MAXCONN", _t.get("max_conn"), 96))
-rep["__KEEPALIVE__"] = str(_num("WAVE_KEEPALIVE", _t.get("keepalive"), 180))
+rep["__KEEPALIVE__"] = str(_num("WAVE_KEEPALIVE", _t.get("keepalive"), 180, 1, 3600))
 # brotli only when the module is really loaded (Debian package), gzip stays otherwise
 import glob
 _brotli = ""
@@ -468,7 +469,7 @@ NGX
   fi
 fi
 if [ -n "$PORT" ] && [ "$PORT" != "8080" ] && [ "$PORT" -ge 1 ] 2>/dev/null && [ "$PORT" -le 65535 ] 2>/dev/null; then
-  echo "listen ${PORT} http2;" > /etc/nginx/conf.d/listen-extra.inc
+  echo "listen ${PORT};" > /etc/nginx/conf.d/listen-extra.inc
   echo "[start] PORT=$PORT -> nginx listens on 8080 and $PORT"
 else
   : > /etc/nginx/conf.d/listen-extra.inc
