@@ -1,19 +1,12 @@
-"""Shared configuration helpers: WAVE_* first, AIZEN_* legacy fallback.
+"""Shared configuration helpers: every setting is a WAVE_* name.
 
-Older installs (and hand-written .env files) may still carry AIZEN_* names.
-Everything reads through wave_env() so a deployment never breaks on a rename.
+Everything reads through wave_env() so the prefix lives in exactly one place.
 """
 import os
 
-# Legacy prefix kept for backwards compatibility only
-LEGACY_PREFIX = "AIZEN"
-
-
 def wave_env(name, default=""):
-    """Read WAVE_<name>, falling back to the legacy AIZEN_<name>."""
+    """Read WAVE_<name>."""
     v = os.environ.get("WAVE_" + name)
-    if v is None or v == "":
-        v = os.environ.get(LEGACY_PREFIX + "_" + name)
     return default if v is None else v
 
 
