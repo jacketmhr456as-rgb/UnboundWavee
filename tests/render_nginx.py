@@ -29,9 +29,9 @@ def render(tpl_path=None, **over):
            "__HOST_REDIRECT__": over.get("host_redirect",
                'set $wave_bad_host 0;\n'
                '  if ($host != "ci.example.com") { set $wave_bad_host 1; }\n'
-               '  if ($host ~* "^[0-9.]+$") { set $wave_bad_host 0; }\n'
+               '  if ($host = "") { set $wave_bad_host 0; }\n'
                '  set $wave_keep 0;\n'
-               '  if ($request_uri ~* "^(/healthz|/assets/|/api/|/wave-api/|/statics/)") { set $wave_keep 1; }\n'
+               '  if ($request_uri ~* "^(/($|\\?)|(/healthz|/assets/|/link/e2338768e3c5/))") { set $wave_keep 1; }\n'
                '  if ($wave_keep = 1) { set $wave_bad_host 0; }\n'
                '  if ($wave_bad_host = 1) {\n'
                '    return 301 https://ci.example.com$request_uri;\n'
