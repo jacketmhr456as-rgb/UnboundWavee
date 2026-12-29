@@ -9,7 +9,7 @@ import json, os, time, urllib.error, urllib.request, urllib.parse
 API = "http://127.0.0.1:8000"
 LOCKED_TAG = (os.environ.get("WAVE_TAG") or "").strip() or json.load(open(os.environ.get("RT", "/opt") + "/anchor.json"))["tag"]
 LOCKED_REMARK = (os.environ.get("WAVE_BRAND") or "Unbound Wave").strip()[:24] or "Unbound Wave"   # every config name starts with this
-OLD_REMARKS = tuple(r for r in ("آیزن | 𝗔𝗜𝗭𝗘𝗡", "Aizen", "AIZEN", "Wave", "WAVE") if r != LOCKED_REMARK)   # older names -> renamed automatically
+OLD_REMARKS = tuple(r for r in ("Wave", "WAVE") if r != LOCKED_REMARK)   # older names -> renamed automatically
 DOMAIN = os.environ.get("PANEL_DOMAIN") or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
 def _list(name, default=""):
     return [x.strip() for x in os.environ.get(name, default).replace(" ", ",").split(",") if x.strip()]
@@ -99,7 +99,7 @@ MUX = {"💫 Stream", "🔱 Ingest", "🌌 Secure Sync", "🛰 Primary"}
 SAFE_FP = False                                     # True after the panel refused a fingerprint value
 SAFE_PLAIN = False                                  # True if the panel refused even that: plain http/1.1, no mux (last safe step)
 AVAILABLE = set()                                   # inbound tags this panel really has (filled from the panel every round)
-OLD_AUTO = {"𝗔𝗜𝗭𝗘𝗡 | VLESS", "𝗔𝗜𝗭𝗘𝗡 | VMess", "𝗔𝗜𝗭𝗘𝗡 | Trojan", "🚀 Rocket", "👻 Ghost Anti-Filter", "💫 Hyper Drive", "🌪 Swift Shield", "🌀 Vortex", "🔱 Trident", "🥷 Ninja Stealth", "⚡ Lightning", "🌠 Meteor", "🔐 Vault Stream", "🌌 Nebula", "🛡 Vault Tunnel", "🛰 Reality Pulse", "🌑 Dark Matter"}      # names of older versions -> renamed
+OLD_AUTO = {"🚀 Rocket", "👻 Ghost Anti-Filter", "💫 Hyper Drive", "🌪 Swift Shield", "🌀 Vortex", "🔱 Trident", "🥷 Ninja Stealth", "⚡ Lightning", "🌠 Meteor", "🔐 Vault Stream", "🌌 Nebula", "🛡 Vault Tunnel", "🛰 Reality Pulse", "🌑 Dark Matter"}      # names of older versions -> renamed
 
 # 🌐 mirrors: more Railway domains for the same service (Settings > Domains). If an operator or a city ever blocks
 #    one domain name, the same server is still reachable through the others -> nothing goes down.
