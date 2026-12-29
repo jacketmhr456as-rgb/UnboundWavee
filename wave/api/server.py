@@ -113,6 +113,11 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def body(self, limit=1048576):
+        if (self.headers.get("Transfer-Encoding") or "").strip().lower() not in ("", "identity"):
+            # a chunked body would be read as empty here and forwarded empty:
+            # the gate would check one request and the panel receive another.
+            # nginx in front de-chunks, so this only fires on a direct hit.
+            raise ValueError("chunked")
         n = int(self.headers.get("Content-Length") or 0)
         if n < 0 or n > limit:
             raise ValueError("too_big")
@@ -121,9 +126,16 @@ class H(BaseHTTPRequestHandler):
     # ---------- transparent gate in front of a few panel API calls ----------
     def gate(self, method):
         path = self.path.partition("?")[0]
+        # duplicate Authorization: headers.get() reads the first, the forwarded
+        # dict would keep the last — gate and panel must never see different
+        # credentials for the same request
+        if len(self.headers.get_all("Authorization") or []) > 1:
+            return self.send(400, {"detail": "bad request"})
         try:
             raw = self.body()
-        except ValueError:
+        except ValueError as e:
+            if str(e) == "chunked":
+                return self.send(411, {"detail": "content-length required"})
             return self.send(413, {"detail": "request too large"})
         auth = self.headers.get("Authorization") or ""
         is_login = path == "/api/admin/token" and method == "POST"
@@ -175,11 +187,13 @@ class H(BaseHTTPRequestHandler):
         req = urllib.request.Request(PANEL + self.path, data=raw if raw else None, headers=hdr, method=method)
         try:
             r = urllib.request.urlopen(req, timeout=60)
-            code, rh, rb = r.status, r.headers, r.read()
+            code, rh, rb = r.status, r.headers, r.read(33_554_433)
         except urllib.error.HTTPError as he:
-            code, rh, rb = he.code, he.headers, he.read()
+            code, rh, rb = he.code, he.headers, he.read(33_554_433)
         except Exception as e:
             print(f"[gate] panel unreachable: {e}", flush=True)
+            return self.send(502, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
+        if len(rb) > 33_554_432:      # unbounded read = a panel bug OOMs the gate
             return self.send(502, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
         extra = {}
         if is_login and code == 401:
@@ -329,6 +343,19 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True, "locked": w > 0, "retry_after": w,
                                        "locked_until": int(time.time()) + w if w else 0,
                                        "left": login_left(keys), "max": LOGIN_MAX, "window": LOGIN_WINDOW})
+            if method == "GET" and (p.endswith("/operator-status") or p.endswith("/operator-metrics")):
+                # operator counters (parts, RAM, restarts) are sudo-only: the
+                # gate cookie alone is handed to every reseller, so serving the
+                # file behind it told every agency how the box is doing
+                c = self.caller(True)
+                if not c:
+                    return
+                f = "/run/wave/status.json" if p.endswith("/operator-status") else "/run/wave/metrics.json"
+                try:
+                    data = json.load(open(f))
+                except Exception:
+                    return self.send(503, {"detail": "status unavailable"})
+                return self.send(200, data)
             if method == "GET" and p.endswith("/me"):
                 c = self.caller(False)
                 return c and self.send(*rs_me(c))
@@ -356,6 +383,12 @@ class H(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         self.dispatch("PATCH")
+
+    def do_OPTIONS(self):
+        self._send_now(404, {"detail": "not found"})
+
+    def do_TRACE(self):
+        self._send_now(404, {"detail": "not found"})
 
     def qr(self, data):
         b = qr_svg(data)
