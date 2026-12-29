@@ -111,16 +111,14 @@ class TestCrypto(unittest.TestCase):
 
 
 class TestConfig(unittest.TestCase):
-    def test_wave_env_prefers_new_falls_back_to_legacy(self):
+    def test_wave_env_reads_wave_prefix_only(self):
         from wave.config import wave_env
         os.environ.pop("WAVE_FALLBACK_TEST", None)
-        os.environ["AIZEN_FALLBACK_TEST"] = "legacy-value"
         try:
-            self.assertEqual(wave_env("FALLBACK_TEST"), "legacy-value")
+            self.assertEqual(wave_env("FALLBACK_TEST"), "")
             os.environ["WAVE_FALLBACK_TEST"] = "new-value"
             self.assertEqual(wave_env("FALLBACK_TEST"), "new-value")
         finally:
-            os.environ.pop("AIZEN_FALLBACK_TEST", None)
             os.environ.pop("WAVE_FALLBACK_TEST", None)
         self.assertEqual(wave_env("FALLBACK_TEST", "d"), "d")
 
@@ -141,13 +139,13 @@ class TestIdentity(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(d, "wave_identity.json.bak")))
             self.assertTrue(os.path.exists(os.path.join(r, "identity.json")))
 
-    def test_legacy_volume_keeps_old_paths(self):
+    def test_saved_identity_keeps_old_paths(self):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
             legacy = {"version": 1, "panel": "/admin/legacy123", "key": "a" * 48, "site": 1,
                       "legacy": False, "sub": "d/abc123", "tag": "Core",
                       "core": "/cdn/old", "v": "/cdn/old/v", "m": "/cdn/old/m", "t": "/cdn/old/t",
                       "u": "/cdn/old/u", "x": "/cdn/old/x", "s": "/cdn/old/s"}
-            with open(os.path.join(d, "aizen.json"), "w") as fh:
+            with open(os.path.join(d, "wave_identity.json"), "w") as fh:
                 json.dump(legacy, fh)
             env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
             p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
@@ -311,7 +309,7 @@ class TestNginxRender(unittest.TestCase):
         conf = render_nginx.render()
         self.assertNotRegex(conf, r"__[A-Z_]+__")
         for needle in ("map_hash_bucket_size 128", "limit_conn wave_perip", "keepalive_timeout",
-                       "cookie_wave_k", "cookie_aizen_k", "/wave-api/", "__wave_404.html",
+                       "cookie_wave_k", "/wave-api/", "__wave_404.html",
                        "wave_login", "wave_relay_conn", "window.WAVE_PANEL"):
             self.assertIn(needle, conf)
 
@@ -724,9 +722,9 @@ class TestClientIp(unittest.TestCase):
         self.assertEqual(client_ip({"X-Wave-Remote": "198.51.100.7",
                                     "X-Forwarded-For": "6.6.6.6"}, "127.0.0.1"), "198.51.100.7")
 
-    def test_legacy_header_still_accepted(self):
+    def test_only_rebuilt_header_is_accepted(self):
         from wave.api.account import client_ip
-        self.assertEqual(client_ip({"X-Aizen-Remote": "198.51.100.8"}, "127.0.0.1"), "198.51.100.8")
+        self.assertEqual(client_ip({"X-Wave-Remote": "198.51.100.8"}, "127.0.0.1"), "198.51.100.8")
 
 
 class TestResellerGate(unittest.TestCase):
@@ -1099,8 +1097,10 @@ class TestSubscriptionFamilies(unittest.TestCase):
         self.assertIn("_fallback_of", src)
 
     def test_the_env_name_reaches_the_guard(self):
-        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
-        self.assertIn("SUB_FAMILIES", boot)
+        guard = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        self.assertIn('os.environ.get("WAVE_SUB_FAMILIES")', guard)
+        compose = open(os.path.join(ROOT, "docker-compose.yml"), encoding="utf-8").read()
+        self.assertIn("WAVE_SUB_FAMILIES", compose)
 
 
 class TestTrafficMorphing(unittest.TestCase):
