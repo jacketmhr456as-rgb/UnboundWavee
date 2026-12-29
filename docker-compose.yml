@@ -21,8 +21,8 @@ services:
       - path: .env
         required: false
     environment:
-      - WAVE_MODE=${WAVE_MODE:-${AIZEN_MODE:-vps}}
-      - WAVE_PUBLIC_PORT=${WAVE_PUBLIC_PORT:-${AIZEN_PUBLIC_PORT:-443}}
+      - WAVE_MODE=${WAVE_MODE:-vps}
+      - WAVE_PUBLIC_PORT=${WAVE_PUBLIC_PORT:-443}
       # a container that reports the host's timezone and locale: a web server
       # that answers in the wrong locale is a small but real tell
       - TZ=${WAVE_TZ:-${TZ:-UTC}}
