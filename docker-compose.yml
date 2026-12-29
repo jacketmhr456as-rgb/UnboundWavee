@@ -62,6 +62,9 @@ services:
       - /tmp:size=64m,mode=1777
       - /var/log:size=32m,mode=0755
       - /var/cache/nginx:size=32m,mode=0755
+      # nginx temp paths (client body/proxy/fastcgi) live here on Debian;
+      # without it nginx -t dies on mkdir /var/lib/nginx/body (read-only)
+      - /var/lib/nginx:size=32m,mode=0755
       # Every path the boot writes to must be here. boot.sh renders the nginx
       # includes (site.inc, client-ip.inc, edge-stream.conf, ...), hydrates the
       # runtime modules, and builds the decoy site — all at every start. With a
