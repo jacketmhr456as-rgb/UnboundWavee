@@ -355,6 +355,15 @@ while True:
                 print("[guard] locked inbound not loaded yet", flush=True)
         if changed:
             try:
+                # re-read: an operator edit in the panel since our GET must not
+                # be silently overwritten for tags we did not change
+                fresh = req("GET", "/api/hosts", token=tok)
+                for tag in fresh:
+                    if hosts.get(tag) == fresh.get(tag):
+                        continue
+                    if tag in hosts and ours(tag, hosts.get(tag) or []) or tag == LOCKED_TAG:
+                        fresh[tag] = hosts[tag]
+                hosts = fresh
                 req("PUT", "/api/hosts", hosts, token=tok)
             except urllib.error.HTTPError as he:
                 if he.code in (400, 422):
