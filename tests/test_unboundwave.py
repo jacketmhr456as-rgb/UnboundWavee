@@ -1319,6 +1319,26 @@ class TestBareDockerBoot(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertTrue(os.path.isfile(os.path.join(out, "bundle.dat")))
 
+    def test_every_dockerfile_run_is_valid_shell(self):
+        # Docker joins \-continuations into one line, so an inline # comment
+        # inside a RUN comments out the rest of the script (the caddy step
+        # died with a shell syntax error in CI). Join the same way and parse.
+        import subprocess
+        lines = open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8").read().splitlines()
+        joined, buf = [], ""
+        for line in lines:
+            if buf and line.lstrip().startswith("#"):
+                continue
+            if line.rstrip().endswith("\\"):
+                buf += line.rstrip()[:-1] + " "
+            else:
+                buf += line; joined.append(buf); buf = ""
+        runs = [j[4:] for j in joined if j.startswith("RUN ")]
+        self.assertGreater(len(runs), 5)
+        for script in runs:
+            p = subprocess.run(["sh", "-n"], input=script, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, f"{script[:80]}...: {p.stderr}")
+
     def test_start_sh_creates_the_dir_and_fails_clearly(self):
         src = open(os.path.join(ROOT, "start.sh"), encoding="utf-8").read()
         self.assertIn('mkdir -p "$BUNDLE_OUT"', src)
