@@ -11,7 +11,7 @@ Derives everything an outside observer cannot guess:
 Prints shell "export" lines for runtime/boot.sh and writes
 /run/wave/identity.json for the Python helpers.
 
-Old volumes (wave_path / existing database / AIZEN_* files) keep their config
+Old volumes (wave_path / existing database) keep their config
 paths, subscription path and inbound tag, so every config already given to
 users keeps working. Only the panel moves to a secret path.
 """
@@ -32,9 +32,6 @@ F = D + "/wave_identity.json"
 RUN_DIR = wave_env("RUN_DIR", "/run/wave")
 RUN = RUN_DIR + "/identity.json"
 
-# only to recognize volumes made by older versions
-LEGACY_TAG = "آیزن | 𝗔𝗜𝗭𝗘𝗡"
-NEW_TAG = "AIZEN CORE"
 TAG = "Core"                          # the inbound tag shown in the panel
 SITES = len(PERSONAS)
 _PERSONA_KEYS = {p["id"].lower(): i for i, p in enumerate(PERSONAS)}
@@ -63,10 +60,7 @@ def fresh():
     try:
         legacy_id = re.sub(r"[^A-Za-z0-9-]", "", open(D + "/wave_path").read())
     except Exception:
-        try:
-            legacy_id = re.sub(r"[^A-Za-z0-9-]", "", open(D + "/aizen_path").read())
-        except Exception:
-            pass
+        pass
     legacy = bool(legacy_id) or os.path.exists(D + "/db.sqlite3")
     # Random panel path per install: two servers never share the same console
     # address. The prefix is picked per install from a pool, so it reads as an
@@ -140,7 +134,6 @@ def load(path):
 
 
 # --- load or create (with a backup copy: a damaged file never changes paths) ---
-_legacy = (D + "/aizen.json", D + "/aizen.json.bak")   # identity file from before the rename
 cfg = load(F)
 if cfg is None and os.path.exists(F):
     print("[wave] saved identity is damaged -> trying the backup copy", file=sys.stderr)
@@ -152,19 +145,10 @@ if cfg is None:
     cfg = load(F + ".bak")
     if cfg is not None:
         print("[wave] identity restored from the backup copy", file=sys.stderr)
-if cfg is None:
-    for _lf in _legacy:
-        cfg = load(_lf)
-        if cfg is not None:
-            print("[wave] identity restored from the legacy file", file=sys.stderr)
-            break
 made = cfg is None
 if made:
     cfg = fresh()
 changed = False
-if cfg.get("tag") in (LEGACY_TAG, NEW_TAG):          # old brand names -> neutral tag
-    cfg["tag"] = TAG
-    changed = True
 if not re.fullmatch(r"[a-f0-9]{32,64}", cfg.get("sig", "")):
     # an install from before the two-part cookie keeps its key (existing links stay
     # valid) and gets a fresh gateway half, so the cookie it hands out is new
