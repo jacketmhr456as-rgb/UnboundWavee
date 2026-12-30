@@ -97,20 +97,33 @@ LATENCY_SIGMA = (0.38, 0.42, 0.45, 0.5, 0.55)
 BURST_EVERY = (5, 6, 7, 8, 9)
 
 
-def timing(seed=None):
-    """Per-deploy answer rhythm: latency distribution + burst window."""
+def timing(seed=None, edge=None):
+    """Per-deploy answer rhythm: latency distribution + burst window.
+
+    With an edge profile the latency and the burst length come from it, so the
+    rhythm matches the product the site claims to be (a chat app answers
+    promptly and often; a media product answers in longer, quieter bursts).
+    """
     seed = seed if seed is not None else secrets.token_hex(16)
-    return {
+    tm = {
         "median_ms": LATENCY_MEDIAN_MS[_u32(seed, "lat") % len(LATENCY_MEDIAN_MS)],
         "sigma": LATENCY_SIGMA[_u32(seed, "sig") % len(LATENCY_SIGMA)],
         "burst_every": BURST_EVERY[_u32(seed, "burst") % len(BURST_EVERY)],
     }
+    if isinstance(edge, dict):
+        if edge.get("latency_ms"):
+            tm["median_ms"] = int(edge["latency_ms"])
+        if edge.get("burst_every"):
+            tm["burst_every"] = int(edge["burst_every"])
+        if isinstance(edge.get("quiet"), list) and len(edge["quiet"]) == 2:
+            tm["quiet"] = [float(edge["quiet"][0]), float(edge["quiet"][1])]
+    return tm
 
 
-def fresh(seed=None):
+def fresh(seed=None, edge=None):
     """One dict holding the whole per-deploy web-edge fingerprint."""
     seed = seed if seed is not None else secrets.token_hex(16)
-    return {"headers": headers(seed), "tls": tls(seed), "timing": timing(seed)}
+    return {"headers": headers(seed), "tls": tls(seed), "timing": timing(seed, edge)}
 
 
 if __name__ == "__main__":

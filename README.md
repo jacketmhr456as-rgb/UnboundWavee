@@ -110,6 +110,10 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 - **Single replica.** The data store is SQLite on a volume; run one container.
 - **Persona-driven.** Every install is one coherent web product: site content,
   artwork, transport shape, caching and headers all come from a single choice.
+- **One coherent behaviour family per deployment.** `wave/edge.py` picks a
+  family (light / medium / heavy / bulk) from the persona and narrows every
+  other per-deploy shape to it, so the transport, the latency, the quiet window
+  and the padding all describe the same product instead of six unrelated draws.
 - **A fresh web-edge profile per deployment.** HSTS max-age, CSP directives,
   X-Frame-Options, the Permissions-Policy feature list and (VPS) the TLS key
   type / minimum version come from `wave/webprofile.py` and are drawn per

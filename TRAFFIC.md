@@ -3,6 +3,26 @@
 Design notes: how the container behaves like a well-run production web service
 on every axis — and how the per-deploy systems keep every install distinct.
 
+## The edge profile (one coherent family per deploy)
+
+`wave/edge.py` draws ONE behaviour family per install — `light`, `medium`,
+`heavy` or `bulk` — from the persona's size bias. Every per-deploy module below
+is then narrowed by that family, so the halves can never contradict each other:
+
+| Module | What the family constrains |
+|---|---|
+| `wave/transport.py` | the WS heartbeat, the keep-alive pair and the body padding window |
+| `wave/webprofile.py` | the answer latency, the burst length and the quiet window |
+| `wave/timing.py` | the quiet window actually applied to the account service |
+
+The two end families are pinned: a chat-like product can never receive a bulk
+profile, and a CDN-like one can never receive a light profile. The two middle
+families may drift one step toward the middle, which keeps two installs of the
+same persona different without ever making one of them incoherent.
+
+The profile is stored in `wave_identity.json` as `"edge"`, is never redrawn on
+restart, and is exported as `WAVE_EDGE_*` for the runtime helpers.
+
 ## The persona system (single source of truth)
 
 `wave/personas.py` defines twelve web products. Each persona carries two halves:

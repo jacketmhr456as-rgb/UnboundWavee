@@ -66,6 +66,91 @@ class TestPersonas(unittest.TestCase):
         self.assertIn("interval", t["tcp_keepalive"])
 
 
+class TestEdgeProfile(unittest.TestCase):
+    """One coherent behaviour family for this deploy."""
+
+    def test_profile_is_complete(self):
+        from wave import edge
+        from wave.personas import PERSONAS, traffic_of
+        e = edge.profile(traffic_of(PERSONAS[0]), "seed-1")
+        self.assertIn(e["family"], edge.FAMILIES)
+        self.assertRegex(e["padding"], r"^\d{1,5}-\d{1,5}$")
+        self.assertTrue(10 <= e["heartbeat"] <= 120)
+        self.assertTrue(30 <= e["keepalive"] <= 1200)
+        self.assertEqual(len(e["quiet"]), 2)
+        self.assertLess(e["quiet"][0], e["quiet"][1])
+        self.assertTrue(3 <= e["burst_every"] <= 12)
+        self.assertTrue(20 <= e["latency_ms"] <= 150)
+
+    def test_family_never_contradicts_the_persona(self):
+        """A chat-like product never gets a bulk profile (and vice versa)."""
+        from wave import edge
+        from wave.personas import PERSONAS, traffic_of
+        order = {b: i for i, b in enumerate(("small", "medium", "large", "huge"))}
+        for p in PERSONAS:
+            t = traffic_of(p)
+            want = order[t["size_bias"]]
+            for k in range(25):
+                e = edge.profile(t, "s%d" % k)
+                got = edge.FAMILIES.index(e["family"])
+                if want == 0:
+                    self.assertEqual(got, 0, f"{p['id']}: chat product became {e['family']}")
+                elif want == 3:
+                    self.assertEqual(got, 3, f"{p['id']}: bulk product became {e['family']}")
+                else:
+                    self.assertLessEqual(abs(got - want), 1)
+
+    def test_padding_stays_inside_the_family_window(self):
+        from wave import edge
+        from wave.personas import PERSONAS, traffic_of
+        for p in PERSONAS:
+            t = traffic_of(p)
+            for k in range(10):
+                e = edge.profile(t, "p%d" % k)
+                lo, hi = (int(x) for x in e["padding"].split("-"))
+                flo, fhi = edge.FAMILY_RANGES[e["family"]]["padding"]
+                self.assertTrue(flo <= lo < hi <= fhi, (p["id"], e["family"], e["padding"]))
+
+    def test_profile_is_stable_for_one_seed(self):
+        from wave import edge
+        from wave.personas import PERSONAS, traffic_of
+        t = traffic_of(PERSONAS[3])
+        self.assertEqual(edge.profile(t, "same"), edge.profile(t, "same"))
+
+    def test_downstream_modules_follow_the_profile(self):
+        """transport and webprofile must not contradict the profile they were given."""
+        from wave import edge, transport, webprofile
+        from wave.personas import PERSONAS, traffic_of
+        for i in (1, 7):
+            e = edge.profile(traffic_of(PERSONAS[i]), "d1")
+            tr = transport.fresh(edge=e)
+            tp = webprofile.timing("d1", e)
+            self.assertEqual(tr["ws_padding"], e["padding"])
+            self.assertEqual(tr["ws_heartbeat"], e["heartbeat"])
+            self.assertEqual(tp["median_ms"], e["latency_ms"])
+            self.assertEqual(tp["burst_every"], e["burst_every"])
+            self.assertEqual(tp["quiet"], e["quiet"])
+
+    def test_identity_stores_and_exports_the_profile(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("edge", cfg)
+            self.assertIn(cfg["edge"]["family"], ("light", "medium", "heavy", "bulk"))
+            self.assertEqual(exports["WAVE_EDGE_PADDING"], cfg["edge"]["padding"])
+            self.assertEqual(exports["WAVE_WS_PADDING"], cfg["edge"]["padding"])
+            self.assertEqual(exports["WAVE_API_LATENCY_MS"], str(cfg["edge"]["latency_ms"]))
+
+
 class TestLinkPath(unittest.TestCase):
     """The per-deploy URL shape: fresh, coherent, never a shared template."""
 
@@ -174,7 +259,9 @@ class TestTiming(unittest.TestCase):
         from wave import timing
         t = timing.Timing(median_ms=0, burst_every=6, quiet=(2.0, 2.0))
         ds = [t.next_delay() for _ in range(8)]
-        self.assertAlmostEqual(ds[5], 1.0)  # capped: never hold a worker over a second
+        # the quiet window is meant to be seconds long (that is the point of a
+        # page-load rhythm), so it is not clamped down to one second any more
+        self.assertAlmostEqual(ds[5], 2.0)
         self.assertEqual(ds[0], 0.0)
 
     def test_quiet_window_lands_on_the_burst_every_nth_answer(self):
