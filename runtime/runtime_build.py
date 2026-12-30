@@ -45,10 +45,10 @@ def marzban_knows(word):
 _T = {}
 try:
     import json as _json
-    _T = _json.load(open(os.path.join(os.environ.get("RT", "/opt"), "transport.json")))
+    _T = _json.load(open(os.path.join(os.environ.get("WAVE_RUN_DIR", "/run/wave"), "transport.json")))
 except Exception:
     pass
-_TT = _T.get("transport") or {}
+_TT = (_T.get("transport") if isinstance(_T, dict) else None) or (_T if isinstance(_T, dict) else {})
 
 
 def inbound(tag, port, net, settings):
