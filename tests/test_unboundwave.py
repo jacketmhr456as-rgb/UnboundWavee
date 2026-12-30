@@ -2469,3 +2469,15 @@ class TestTransportFixes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestPlaceholderParity(unittest.TestCase):
+    def test_every_nginx_placeholder_is_rendered_everywhere(self):
+        import re
+        tpl = set(re.findall(r"__[A-Z_]+__", open(os.path.join(ROOT, "runtime/nginx.tpl"), encoding="utf-8").read()))
+        boot = open(os.path.join(ROOT, "runtime/boot.sh"), encoding="utf-8").read()
+        render = open(os.path.join(ROOT, "tests/render_nginx.py"), encoding="utf-8").read()
+        for ph in tpl:
+            dyn = ph.startswith("__P_")  # rendered from WAVE_P_* loop in both
+            self.assertTrue(ph in boot or (dyn and "__P_{k}__" in boot), f"{ph} not rendered in boot.sh")
+            self.assertTrue(ph in render or (dyn and "__P_{k}__" in render), f"{ph} not rendered in render_nginx.py")
