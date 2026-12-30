@@ -59,18 +59,26 @@ class Timing:
     """One process-wide answer rhythm (thread-safe counter)."""
 
     def __init__(self, median_ms=None, sigma=None, quiet=None, burst_every=None):
+        def _f(v, fb, lo, hi):
+            try:
+                return max(lo, min(hi, float(v)))
+            except (TypeError, ValueError):
+                return fb
         # the install identity exports the per-deploy values (WAVE_API_LATENCY_MS /
         # WAVE_API_SIGMA / WAVE_API_BURST_EVERY); the older WAVE_API_JITTER_MS and
         # WAVE_API_BURSTY names still work as explicit overrides.
-        self.median = (float(median_ms) if median_ms is not None else
-                       float(os.environ.get("WAVE_API_JITTER_MS") or
-                             os.environ.get("WAVE_API_LATENCY_MS") or _DEFAULT_MEDIAN_MS)) / 1000.0
-        self.sigma = float(sigma if sigma is not None else
-                           (os.environ.get("WAVE_API_SIGMA") or _DEFAULT_SIGMA))
-        self.quiet = tuple(quiet) if quiet else _persona_burst()
-        self.burst_every = int(burst_every if burst_every is not None else
-                               (os.environ.get("WAVE_API_BURSTY") or
-                                os.environ.get("WAVE_API_BURST_EVERY") or 6))
+        self.median = _f(median_ms if median_ms is not None else
+                         (os.environ.get("WAVE_API_JITTER_MS") or
+                          os.environ.get("WAVE_API_LATENCY_MS") or _DEFAULT_MEDIAN_MS),
+                         _DEFAULT_MEDIAN_MS, 0, 500) / 1000.0
+        self.sigma = _f(sigma if sigma is not None else
+                        (os.environ.get("WAVE_API_SIGMA") or _DEFAULT_SIGMA),
+                        _DEFAULT_SIGMA, 0.05, 1.0)
+        _q = tuple(quiet) if quiet else _persona_burst()
+        self.quiet = (_f(_q[0], 0.2, 0, 1.0), _f(_q[1], 0.8, 0, 1.0))
+        self.burst_every = int(_f(burst_every if burst_every is not None else
+                                  (os.environ.get("WAVE_API_BURSTY") or
+                                   os.environ.get("WAVE_API_BURST_EVERY") or 6), 6, 0, 100))
         self._n = 0
         self._lock = threading.Lock()
         self._rnd = random.Random()
@@ -93,7 +101,7 @@ class Timing:
         # a burst ends every N answers: the reader is looking at the page
         if self.burst_every > 0 and n % self.burst_every == 0:
             d += self._rnd.uniform(self.quiet[0], self.quiet[1])
-        return d
+        return min(d, 1.0)   # never hold a gate worker longer than a second
 
     def sleep(self):
         d = self.next_delay()
