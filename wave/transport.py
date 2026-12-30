@@ -54,7 +54,7 @@ def transport(seed=None):
 def fresh(seed=None):
     """One dict holding the whole per-deploy transport fingerprint."""
     seed = seed if seed is not None else secrets.token_hex(16)
-    return {"transport": transport(seed)}
+    return transport(seed)
 
 
 if __name__ == "__main__":
