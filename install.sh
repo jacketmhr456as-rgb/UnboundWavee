@@ -28,7 +28,21 @@ say()  { printf '\033[1;35m[unboundwave]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[unboundwave] %s\033[0m\n' "$*" >&2; exit 1; }
 SUDO=""; [ "$(id -u)" -eq 0 ] || { command -v sudo >/dev/null && SUDO="sudo" || die "run as root (or install sudo)"; }
 
+# accept --opt=value as well as --opt value
+_args=()
+for _a in "$@"; do
+  case "$_a" in
+    --port=*|--domain=*|--mode=*|--brand=*|--channel=*|--reality-sni=*|--panel-path=*|--admin-user=*|--admin-pass=*|--dir=*|--branch=*)
+      _args+=("${_a%%=*}" "${_a#*=}") ;;
+    *) _args+=("$_a") ;;
+  esac
+done
+set -- "${_args[@]}"
 while [ $# -gt 0 ]; do
+  case "$1" in
+    --port|--domain|--mode|--brand|--channel|--reality-sni|--panel-path|--admin-user|--admin-pass|--dir|--branch)
+      [ $# -ge 2 ] || die "$1 needs a value" ;;
+  esac
   case "$1" in
     --port) PORT="$2"; shift 2;;
     --domain) DOMAIN="$2"; shift 2;;
@@ -58,7 +72,7 @@ case "$MODE" in vps|edge) ;; *) die "--mode must be vps or edge";; esac
 [ -n "$PORT" ] || { [ "$MODE" = "vps" ] && PORT=443 || PORT=8080; }
 case "$PORT" in ''|*[!0-9]*) die "--port must be a number";; esac
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "--port out of range"
-[ "$MODE" = "edge" ] && [ -z "$DOMAIN" ] && die "edge mode needs --domain (the address the platform gives you)"
+# edge without --domain is checked after platform-domain auto-detection below
 if [ -n "$PANEL_PATH" ]; then
   PANEL_PATH="/${PANEL_PATH#/}"; PANEL_PATH="${PANEL_PATH%/}"
   printf '%s' "$PANEL_PATH" | grep -Eq '^/[A-Za-z0-9/_-]{12,120}$' || die "--panel-path: 12+ characters, only letters, digits, / _ - (example: /team/7f3k9q2m8x)"
@@ -76,11 +90,11 @@ fi
 if [ -n "$BRAND" ]; then
   # a brand may be Persian text; what it may not contain is anything that
   # breaks out of a .env line or a shell word
-  if printf '%s' "$BRAND" | grep -q '["$`\\#]' || [ "$(printf '%s' "$BRAND" | wc -l)" -gt 0 ]; then die "--brand: no quotes, dollar, backtick, backslash, # or newline"; fi
+  if printf '%s' "$BRAND" | grep -q '["'"'"'$`\\#]' || [ "$(printf '%s' "$BRAND" | wc -l)" -gt 0 ]; then die "--brand: no quotes, dollar, backtick, backslash, # or newline"; fi
   [ "${#BRAND}" -le 64 ] || die "--brand: at most 64 characters"
 fi
 if [ -n "$CHANNEL" ]; then
-  printf '%s' "$CHANNEL" | grep -Eq '^https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$' \
+  printf '%s' "$CHANNEL" | grep -Eq '^https://[A-Za-z0-9._~:/?#@!&()*+,;=%-]+$' \
     || die "--channel: an https:// URL without spaces or quotes"
 fi
 if [ -n "$REALITY_SNI" ]; then
@@ -364,8 +378,10 @@ PY
     if [ -n "$cur" ]; then
       say "updating from tag $cur to $BRANCH"
       $SUDO git -C "$DIR" fetch -q --tags origin || die "could not reach the git remote"
-      $SUDO git -C "$DIR" checkout -q -f "$BRANCH" 2>/dev/null \
-        || $SUDO git -C "$DIR" fetch -q origin "$BRANCH":"$BRANCH" && $SUDO git -C "$DIR" checkout -q "$BRANCH"
+      # fetch the target explicitly: a local branch of the same name may be stale,
+      # and checkout of a tag is a detached HEAD (no pull afterwards)
+      $SUDO git -C "$DIR" fetch -q origin "$BRANCH" || die "could not fetch $BRANCH"
+      $SUDO git -C "$DIR" checkout -q -f FETCH_HEAD
     else
       $SUDO git -C "$DIR" pull --ff-only
     fi
@@ -400,6 +416,8 @@ if [ -n "$DOMAIN" ]; then
     .*|*..*|*[!A-Za-z0-9.-]*) die "--domain is not a plain host name: '$DOMAIN'" ;;
   esac
   [ "${#DOMAIN}" -le 253 ] || die "--domain is longer than a host name can be"
+  printf '%s' "$DOMAIN" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$' \
+    || die "--domain is not a plain host name: '$DOMAIN'"
 fi
 if [ "$MODE" = "edge" ] && [ -z "$DOMAIN" ]; then
   die "edge mode needs a domain: pass --domain, or set PANEL_DOMAIN in the environment"
@@ -457,7 +475,7 @@ if command -v ss >/dev/null 2>&1 && $SUDO ss -ltnH "sport = :$PORT" | grep -q . 
 fi
 
 if [ -d "$DIR/.git" ]; then
-  say "updating $DIR"; $SUDO git -C "$DIR" fetch -q origin "$BRANCH" && $SUDO git -C "$DIR" checkout -q "$BRANCH" && $SUDO git -C "$DIR" pull -q --ff-only
+  say "updating $DIR"; $SUDO git -C "$DIR" fetch -q origin "$BRANCH" && $SUDO git -C "$DIR" checkout -q -f FETCH_HEAD
 else
   say "downloading UnboundWavee to $DIR"; $SUDO git clone -q --depth 1 -b "$BRANCH" "$REPO" "$DIR"
 fi
