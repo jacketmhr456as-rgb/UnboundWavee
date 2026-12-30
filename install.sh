@@ -17,7 +17,7 @@ REPO="${WAVE_REPO:-https://github.com/jacketmhr456as-rgb/UnboundWavee}"
 # and an update is a deliberate act. `--branch main` opts into tracking the branch.
 # The tag is pinned by version and, when the release shipped a signed annotated tag,
 # by its object — see NOTES in CHANGELOG. Bump this line with every release.
-BRANCH="${WAVE_BRANCH:-v1.6.1}"
+BRANCH="${WAVE_BRANCH:-v1.6.2}"
 DIR="${WAVE_DIR:-/opt/unboundwave}"
 MODE="vps"; PORT=""; DOMAIN=""; BRAND=""; CHANNEL=""; REALITY_SNI=""; PANEL_PATH=""; ADMIN_USER="${WAVE_ADMIN_USER:-}"; ADMIN_PASS="${WAVE_ADMIN_PASS:-}"; HTTP3=""; CMD="install"; ARG=""
 # --admin-user/--admin-pass still work, but WAVE_ADMIN_USER/WAVE_ADMIN_PASS in
