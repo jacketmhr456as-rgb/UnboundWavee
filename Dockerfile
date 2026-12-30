@@ -40,7 +40,7 @@ RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *mult
       && sed -i 's/^\(.*\)keepalive_timeout .*;/\1keepalive_timeout 65s;/' /etc/nginx/nginx.conf \
       && grep -E 'worker_connections|worker_rlimit_nofile|multi_accept|server_tokens|worker_processes|keepalive_timeout' /etc/nginx/nginx.conf )
 # gzip like a real website (HTML/CSS/JS/JSON/SVG) — makes response sizes look like an ordinary web app
-RUN ( grep -q 'gzip on' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf )
+RUN ( grep -Eq '^[[:space:]]*gzip on;' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf )
 # The generated server block lives in conf.d/marzban.conf; if the base image's
 # nginx.conf does not include conf.d, nginx starts happily with no server at
 # all and nothing listens (CI boot probe: processes up, port dead). Ensure it.
@@ -67,6 +67,8 @@ RUN echo 'include /etc/nginx/runtime.d/edge-stream.conf;' >> /etc/nginx/nginx.co
 # A pinned checksum is not optional: a mismatch (or a platform with no pinned
 # sum, e.g. armhf, unless WAVE_CADDY_UNVERIFIED=1 explicitly accepts an
 # unverified binary) fails the build instead of shipping without Caddy.
+ARG WAVE_VPS_CADDY=1
+ARG WAVE_CADDY_UNVERIFIED=0
 # No comments inside the RUN below: Docker joins continuations into one line,
 # so an inline # would comment out the rest of the script.
 RUN ( CADDY_VERSION="2.11.9"; ARCH="$(dpkg --print-architecture)"; \
