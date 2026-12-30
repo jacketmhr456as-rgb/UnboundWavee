@@ -163,6 +163,18 @@ jobs:
           tok="$(curl -s --max-time 10 -H 'Host: ci.example.com' -H "X-Wave-Key: $gk" -d 'username=admin&password=ci-password-1234' http://127.0.0.1:18081/api/admin/token || true)"
           echo "$tok" | grep -q access_token || { echo "admin login through gate failed: $tok"; docker compose -f docker-compose.yml --project-directory . logs --tail 40; exit 1; }
           echo "compose: read-only rootfs boots, serves, is healthy, admin login works"
+          # restart with the same volume: identity (panel path, gate key) must survive
+          before="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave sha256sum /var/lib/marzban/wave_identity.json | cut -d' ' -f1)"
+          docker compose -f docker-compose.yml --project-directory . restart
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:18081/healthz; then ok=1; break; fi
+            sleep 3
+          done
+          [ "$ok" = "1" ] || { echo "stack did not come back after restart"; exit 1; }
+          after="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave sha256sum /var/lib/marzban/wave_identity.json | cut -d' ' -f1)"
+          [ "$before" = "$after" ] || { echo "identity changed across restart"; exit 1; }
+          echo "compose: identity stable across restart"
 
       - name: Tear down
         if: always()
