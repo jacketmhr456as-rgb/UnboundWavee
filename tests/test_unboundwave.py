@@ -151,6 +151,62 @@ class TestEdgeProfile(unittest.TestCase):
             self.assertEqual(exports["WAVE_API_LATENCY_MS"], str(cfg["edge"]["latency_ms"]))
 
 
+class TestTlsFingerprint(unittest.TestCase):
+    """The handshake a probe actually sees."""
+
+    def test_fingerprint_is_complete(self):
+        from wave import tlsfp
+        f = tlsfp.fingerprint("seed-1")
+        suites = f["ciphers"].split(":")
+        self.assertGreaterEqual(len(suites), 4)
+        self.assertTrue(all(x in tlsfp.GO_CIPHERS for x in suites),
+                        "a suite Caddy would reject reached the profile")
+        # names like P-256 carry a hyphen in the stored form
+        self.assertTrue(all(re.fullmatch(r"[A-Za-z0-9-]+", c) for c in f["curves"].split(":")))
+        self.assertIsInstance(f["session_tickets"], bool)
+        self.assertIsInstance(f["ocsp_staple"], bool)
+        self.assertIn(f["tls_min"], ("tls1.2", "tls1.3"))
+        self.assertIn(f["tls_max"], ("tls1.2", "tls1.3"))
+        self.assertLessEqual(f["tls_min"], f["tls_max"])
+
+    def test_first_suite_varies_between_deployments(self):
+        """JA3 hashes the first offered suite: it must not be the same everywhere."""
+        from wave import tlsfp
+        firsts = {tlsfp.fingerprint()["ciphers"].split(":")[0] for _ in range(40)}
+        self.assertGreater(len(firsts), 2)
+
+    def test_fingerprint_varies_and_is_stable(self):
+        from wave import tlsfp
+        self.assertEqual(tlsfp.fingerprint("s"), tlsfp.fingerprint("s"))
+        shapes = {json.dumps(tlsfp.fingerprint(), sort_keys=True) for _ in range(20)}
+        self.assertGreater(len(shapes), 4)
+
+    def test_identity_stores_and_exports_the_fingerprint(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("tlsfp", cfg)
+            self.assertEqual(exports["WAVE_TLS_CIPHERS"], cfg["tlsfp"]["ciphers"])
+            self.assertEqual(exports["WAVE_TLS_CURVES"], cfg["tlsfp"]["curves"])
+            self.assertEqual(exports["WAVE_TLS_MAX"], cfg["tlsfp"]["tls_max"])
+
+    def test_boot_falls_back_to_caddy_defaults_on_a_bad_list(self):
+        """A junk cipher list must be dropped, not handed to Caddy (which would refuse)."""
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn("_CTLS=", boot)
+        # the guard that keeps an OpenSSL-style name out
+        self.assertIn("*TLS_ECDHE_*|TLS_RSA_*", boot)
+
+
 class TestLinkPath(unittest.TestCase):
     """The per-deploy URL shape: fresh, coherent, never a shared template."""
 
@@ -249,7 +305,10 @@ class TestWebProfile(unittest.TestCase):
             self.assertIn("web", cfg)
             self.assertEqual(exports["WAVE_HSTS"], cfg["web"]["headers"]["hsts"])
             self.assertEqual(exports["WAVE_XFO"], cfg["web"]["headers"]["xfo"])
-            self.assertEqual(exports["WAVE_TLS_MIN"], cfg["web"]["tls"]["min_version"])
+            # the TLS version window now comes from wave/tlsfp.py (the handshake
+            # shape), which wins over the older web/tls value when both exist
+            self.assertEqual(exports["WAVE_TLS_MIN"], cfg["tlsfp"]["tls_min"])
+            self.assertEqual(exports["WAVE_TLS_MAX"], cfg["tlsfp"]["tls_max"])
 
 
 class TestTiming(unittest.TestCase):

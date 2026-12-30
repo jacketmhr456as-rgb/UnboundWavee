@@ -32,6 +32,7 @@ from wave import transport as _transport  # noqa: E402
 from wave import healing as _healing  # noqa: E402
 from wave import adminshape as _adminshape  # noqa: E402
 from wave import edge as _edge  # noqa: E402
+from wave import tlsfp as _tlsfp  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -87,6 +88,9 @@ def fresh():
         # per-deploy web-edge fingerprint: the security header set (HSTS max-age,
         # CSP directives, Permissions-Policy features, X-Frame-Options) and the
         # VPS TLS policy. Same shape every restart, new for every deploy.
+        # per-deploy TLS handshake shape (wave/tlsfp.py): cipher order, curves,
+        # session tickets, OCSP stapling and the version window
+        "tlsfp": _tlsfp.fresh(),
         "web": webprofile.fresh(edge=_ep),
         # per-deploy WS / HTTPUpgrade transport shape (wave/transport.py)
         "transport": _transport.fresh(edge=_ep),
@@ -155,6 +159,21 @@ def _valid_edge(c):
                 and 0.5 <= e["quiet"][0] <= e["quiet"][1] <= 40
                 and _int_in(e.get("burst_every"), 3, 12)
                 and _int_in(e.get("latency_ms"), 20, 150))
+
+
+def _valid_tlsfp(c):
+    t = c.get("tlsfp") if isinstance(c.get("tlsfp"), dict) else {}
+    if not t:
+        return False
+    suites = str(t.get("ciphers", "")).split(":")
+    curves = str(t.get("curves", "")).split(":")
+    return bool(len(suites) >= 3 and all(re.fullmatch(r"[A-Za-z0-9_\-]+", x) for x in suites)
+                and len(curves) >= 2 and all(re.fullmatch(r"[A-Za-z0-9]+", x) for x in curves)
+                and isinstance(t.get("session_tickets"), bool)
+                and isinstance(t.get("ocsp_staple"), bool)
+                and t.get("tls_min") in ("tls1.2", "tls1.3")
+                and t.get("tls_max") in ("tls1.2", "tls1.3")
+                and t["tls_min"] <= t["tls_max"])
 
 
 def _valid_web(c):
@@ -275,6 +294,9 @@ if not _valid_edge(cfg):
     # an install from before the edge profile: derive it from its own persona, so
     # the values are coherent with the site it already shows
     cfg["edge"] = _edge.fresh(traffic_of(PERSONAS[cfg.get("site", 0) % SITES]))
+    changed = True
+if not _valid_tlsfp(cfg):
+    cfg["tlsfp"] = _tlsfp.fresh()
     changed = True
 if not _valid_web(cfg):
     cfg["web"] = webprofile.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
@@ -416,7 +438,14 @@ env = {
     "WAVE_PERMISSIONS": (cfg.get("web") or {}).get("headers", {}).get("permissions", ""),
     "WAVE_TLS_PROTOCOLS": (cfg.get("web") or {}).get("tls", {}).get("protocols", "h1 h2"),
     "WAVE_TLS_KEYTYPE": (cfg.get("web") or {}).get("tls", {}).get("key_type", "p256"),
-    "WAVE_TLS_MIN": (cfg.get("web") or {}).get("tls", {}).get("min_version", "tls1.2"),
+    "WAVE_TLS_MIN": (cfg.get("tlsfp") or {}).get("tls_min")
+                          or (cfg.get("web") or {}).get("tls", {}).get("min_version", "tls1.2"),
+    "WAVE_TLS_MAX": (cfg.get("tlsfp") or {}).get("tls_max", "tls1.3"),
+    "WAVE_TLS_CIPHERS": (cfg.get("tlsfp") or {}).get("ciphers", ""),
+    "WAVE_TLS_CURVES": (cfg.get("tlsfp") or {}).get("curves", ""),
+    "WAVE_TLS_TICKETS": "1" if (cfg.get("tlsfp") or {}).get("session_tickets", True) else "0",
+    "WAVE_TLS_OCSP": "1" if (cfg.get("tlsfp") or {}).get("ocsp_staple", True) else "0",
+    "WAVE_TLS_TAG": (cfg.get("tlsfp") or {}).get("tag", ""),
     "WAVE_API_LATENCY_MS": str((cfg.get("web") or {}).get("timing", {}).get("median_ms", 55)),
     "WAVE_API_SIGMA": str((cfg.get("web") or {}).get("timing", {}).get("sigma", 0.45)),
     "WAVE_API_BURST_EVERY": str((cfg.get("web") or {}).get("timing", {}).get("burst_every", 6)),

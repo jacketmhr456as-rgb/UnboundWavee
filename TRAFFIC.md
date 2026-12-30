@@ -3,6 +3,16 @@
 Design notes: how the container behaves like a well-run production web service
 on every axis — and how the per-deploy systems keep every install distinct.
 
+## The TLS handshake (per deploy)
+
+`wave/tlsfp.py` draws the handshake a probe actually reads: the TLS 1.2 cipher
+suites in the order they are offered (JA3 hashes the first one), the elliptic
+curves and their order, whether session tickets are on, OCSP stapling, and the
+version window (1.2 only, 1.3 only, or both). The pool is written in Go's cipher
+names — the only names Caddy's `cipher_suites` accepts — and `boot.sh` drops any
+list that is not exactly one of them, so a bad profile falls back to Caddy's
+default instead of an unstartable config.
+
 ## The edge profile (one coherent family per deploy)
 
 `wave/edge.py` draws ONE behaviour family per install — `light`, `medium`,
