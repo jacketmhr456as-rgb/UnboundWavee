@@ -175,6 +175,14 @@ jobs:
           after="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave sha256sum /var/lib/marzban/wave_identity.json | cut -d' ' -f1)"
           [ "$before" = "$after" ] || { echo "identity changed across restart"; exit 1; }
           echo "compose: identity stable across restart"
+          # panel assets must load with the gate cookie alone (no header):
+          # a blank console is exactly this path failing
+          curl -s -c /tmp/cj.txt -H 'Host: ci.example.com' http://127.0.0.1:18081/ -o /dev/null
+          panel="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave cat /var/lib/marzban/wave_panel.txt | sed 's|https\?://[^/]*||')"
+          curl -s -b /tmp/cj.txt -c /tmp/cj.txt -H 'Host: ci.example.com' "http://127.0.0.1:18081$panel" -o /dev/null
+          code="$(curl -s -b /tmp/cj.txt -H 'Host: ci.example.com' -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/wave.js)"
+          [ "$code" = "200" ] || { echo "panel asset with gate cookie returned $code"; exit 1; }
+          echo "compose: panel assets load with gate cookie"
 
       - name: Tear down
         if: always()
