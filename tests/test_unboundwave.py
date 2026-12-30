@@ -174,14 +174,14 @@ class TestTiming(unittest.TestCase):
         from wave import timing
         t = timing.Timing(median_ms=0, burst_every=6, quiet=(2.0, 2.0))
         ds = [t.next_delay() for _ in range(8)]
-        self.assertAlmostEqual(ds[5], 2.0)
+        self.assertAlmostEqual(ds[5], 1.0)  # capped: never hold a worker over a second
         self.assertEqual(ds[0], 0.0)
 
     def test_quiet_window_lands_on_the_burst_every_nth_answer(self):
         from wave import timing
         t = timing.Timing(median_ms=0, burst_every=4, quiet=(5.0, 5.0))
         ds = [t.next_delay() for _ in range(9)]
-        self.assertEqual([i for i, d in enumerate(ds) if d >= 4.0], [3, 7])
+        self.assertEqual([i for i, d in enumerate(ds) if d >= 0.9], [3, 7])
 
     def test_latency_is_log_normal_with_a_thin_tail(self):
         from wave import timing
@@ -253,10 +253,24 @@ class TestTransport(unittest.TestCase):
                     exports[k] = shlex.split(v)[0] if v else ""
             cfg = json.load(open(os.path.join(d, "wave_identity.json")))
             self.assertIn("transport", cfg)
-            self.assertEqual(exports["WAVE_WS_HEARTBEAT"], str(cfg["transport"]["transport"]["ws_heartbeat"]))
+            self.assertEqual(exports["WAVE_WS_HEARTBEAT"], str(cfg["transport"]["ws_heartbeat"]))
             # and the runtime helpers get their own copy
             rt = json.load(open(os.path.join(r, "transport.json")))
-            self.assertEqual(rt["transport"], cfg["transport"])
+            self.assertEqual(rt, cfg["transport"])
+
+    def test_identity_survives_restart_unchanged(self):
+        # per-deploy fingerprint, stable within the deploy: a second boot on
+        # the same volume must keep panel path, key and transport shape
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            first = json.load(open(os.path.join(d, "wave_identity.json")))
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            second = json.load(open(os.path.join(d, "wave_identity.json")))
+            for k in ("panel", "key", "sig", "sub", "transport", "web", "admin"):
+                self.assertEqual(first[k], second[k], k)
 
     def test_runtime_build_uses_the_transport_shape(self):
         src = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
@@ -1555,7 +1569,7 @@ class TestDeploymentShape(unittest.TestCase):
         self.assertNotIn('return 200 "ok"', block)
         # the cookie it hands out must not be the 30-day Lax one
         self.assertNotIn("Max-Age=2592000", block)
-        self.assertIn("SameSite=Strict", block)
+        self.assertIn("SameSite=${WAVE_COOKIE_SAME_SITE:-Strict}", block)
 
     def test_access_log_hides_the_secret_paths(self):
         conf = open(os.path.join(ROOT, "runtime", "nginx.tpl"), encoding="utf-8").read()
