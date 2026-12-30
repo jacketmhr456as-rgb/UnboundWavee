@@ -16,7 +16,7 @@ so no two deployments look alike.
 |---|---|
 | **Website** | static product site — home, pricing, docs, blog, changelog, status, FAQ, contact, team, privacy, terms — with generated illustrations, a stats band, a customer quote and invented logos, served by nginx with SEO basics and security headers. Copy wording, theme, city, version and page set are drawn per deploy, so no two installs read identically |
 | **Realtime API** | WebSocket and HTTP/2 (XHTTP) endpoints for live data; per-deploy heartbeat, keep-alive, reuse window and body padding from `wave/transport.py` |
-| **Admin console** | private, on a secret per-install path, cookie-gated, rate-limited, no default credentials |
+| **Admin console** | private, on a secret per-install path, cookie-gated, rate-limited, no default credentials; the cookie name, SameSite, max-age, login rate and console prefix are drawn per deploy (`wave/adminshape.py`) |
 | **Persona engine** | `wave/personas.py` — twelve coherent products; one choice drives site content, artwork, transport shape, caching and headers |
 | **Visual engine** | `wave/visuals.py` — vector artwork drawn from the persona, so every install carries its own illustrations, never a placeholder |
 | **Self-healing** | a watchdog restarts a frozen panel/nginx/core, takes daily SQLite backups and keeps a status file; the platform health probe watches the same two services |

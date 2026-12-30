@@ -116,6 +116,16 @@ single line of source. The header values are plain strings rendered by
 - `WAVE_HTTP3=1` makes Caddy advertise `h1 h2 h3` in VPS mode; the compose file maps `443/udp -> 7443/udp` for QUIC
 - off by default: not every network carries UDP, and h2 alone already looks modern
 
+### Admin console shape (per deploy)
+- `wave/adminshape.py` draws the per-deploy console surface, stored in
+  `wave_identity.json` (`admin`) and exported to the environment: the console
+  prefix (12 choices: admin/console/manage/panel/dashboard/portal/control/
+  workspace/studio/office/hq/backoffice/operator), the cookie name (wave_k /
+  wave_session / wave_auth / wave_gate / wave_access), SameSite (Strict/Lax),
+  the login rate limit (8–20 requests/min) and the cookie max-age (6/12/24h).
+  Two installs therefore hand out a different console cookie and a different
+  login brake, and never share a console prefix.
+
 ### Self-healing policy (per deploy)
 - `wave/healing.py` draws the per-deploy healing policy, stored in
   `wave_identity.json` (`healing`) and exported to the environment:
