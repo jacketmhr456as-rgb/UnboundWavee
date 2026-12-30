@@ -97,7 +97,8 @@ def panel_login(username, password):
     data = urllib.parse.urlencode({"username": username, "password": password, "grant_type": "password"}).encode()
     try:
         r = urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin/token", data=data), timeout=10)
-        return json.loads(r.read()).get("access_token")
+        tok = json.loads(r.read(65536)).get("access_token")
+        return tok if isinstance(tok, str) and tok else None
     except urllib.error.HTTPError as e:
         if e.code in (400, 401, 403, 422):
             return None
@@ -125,8 +126,13 @@ _fails, _lock = {}, threading.Lock()
 
 def blocked(key):
     with _lock:
-        f = [t for t in _fails.get(key, []) if time.time() - t < 300]
-        _fails[key] = f
+        if key not in _fails:
+            return False          # checking must not grow the table (rotating names/IPs)
+        f = [t for t in _fails[key] if time.time() - t < 300]
+        if f:
+            _fails[key] = f
+        else:
+            del _fails[key]
         return len(f) >= (50 if key.startswith("global:") else 5)
 
 
@@ -169,6 +175,9 @@ def change_account(body, ip="?"):
     from app.db.models import Admin
     pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
+    if not all(isinstance(body.get(k, ""), str) for k in
+               ("current_username", "current_password", "new_username", "new_password")):
+        return 400, "bad_request"   # a JSON list/number must not become a literal password
     cu = str(body.get("current_username", "")).strip()
     cp = str(body.get("current_password", ""))
     nu = str(body.get("new_username", "")).strip() or cu
@@ -214,55 +223,63 @@ def change_account(body, ip="?"):
     # a failure there aborts the rename. Moving it after the database commit
     # (and swallowing the error) left the new name unregistered, so the gate
     # adopted it with default limits — a rename quietly reset the quota.
+    hashed = pwd.hash(np)          # bcrypt before any lock: it must not stall the gate
+    from contextlib import ExitStack
+    from wave.api.resellers import agency_lock, rs_load, rs_lock, rs_meta, rs_save, rs_state
     reg_before = None
-    _rename_lock = None
-    if nu != cu:
-        # hold the register lock across move+commit so the gate cannot adopt
-        # the old name with default limits in between
-        from wave.api.resellers import rs_lock as _rl
-        _rename_lock = _rl
-        _rename_lock.acquire()
+    # agency lock first (the gate's order), then the register lock across
+    # move+commit: a gate write already past its check finishes and burns
+    # under the old name first, and the gate cannot adopt the old name with
+    # default limits in between. ExitStack guarantees both are released on
+    # EVERY path — the register-move failure used to return with rs_lock
+    # still held by a pooled thread, wedging every later reseller operation.
+    with ExitStack() as stack:
+        stack.enter_context(agency_lock(cu))
+        if nu != cu:
+            stack.enter_context(rs_lock)
+        # re-check under the lock: the panel may have been disabled while the
+        # current password was being verified above
         try:
-            from wave.api.resellers import rs_lock, rs_load, rs_save
-            with rs_lock:
+            reg = rs_load()
+            if cu in reg and rs_state(rs_meta(reg, cu)) != "active":
+                return 403, "reseller_" + rs_state(rs_meta(reg, cu))
+        except Exception as e:
+            print(f"[account] register unreadable, refusing the change: {e}", flush=True)
+            return 503, "network"
+        if nu != cu:
+            try:
                 d = rs_load()
                 if cu in d:
                     reg_before = json.loads(json.dumps(d))
                     d[nu] = d.pop(cu)
                     rs_save(d)
-        except Exception as e:
-            print(f"[account] reseller rename refused, register not moved: {e}", flush=True)
-            return 503, "network"
-    try:
-        with GetDB() as db:
-            a = db.query(Admin).filter(Admin.username == cu).first()
-            if a is None:
-                raise _RenameAbort(404, "not_found")
-            if nu != cu and db.query(Admin).filter(Admin.username == nu).first() is not None:
-                raise _RenameAbort(409, "username_taken")
-            try:
-                a.username = nu
-                a.hashed_password = pwd.hash(np)      # role is NOT touched: a reseller stays a reseller
-                if hasattr(a, "password_reset_at"):
-                    a.password_reset_at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
-                db.commit()
-            except _RenameAbort:
-                raise
-            except Exception:
-                db.rollback()
-                raise
-    except _RenameAbort as e:
-        _restore_register(reg_before)
-        if _rename_lock:
-            _rename_lock.release()
-        return e.args
-    except Exception:
-        _restore_register(reg_before)
-        if _rename_lock:
-            _rename_lock.release()
-        raise
-    if _rename_lock:
-        _rename_lock.release()
+            except Exception as e:
+                print(f"[account] reseller rename refused, register not moved: {e}", flush=True)
+                return 503, "network"
+        try:
+            with GetDB() as db:
+                a = db.query(Admin).filter(Admin.username == cu).first()
+                if a is None:
+                    raise _RenameAbort(404, "not_found")
+                if nu != cu and db.query(Admin).filter(Admin.username == nu).first() is not None:
+                    raise _RenameAbort(409, "username_taken")
+                try:
+                    a.username = nu
+                    a.hashed_password = hashed      # role is NOT touched: a reseller stays a reseller
+                    if hasattr(a, "password_reset_at"):
+                        a.password_reset_at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+                    db.commit()
+                except _RenameAbort:
+                    raise
+                except Exception:
+                    db.rollback()
+                    raise
+        except _RenameAbort as e:
+            _restore_register(reg_before)
+            return e.args
+        except Exception:
+            _restore_register(reg_before)
+            raise
     tok = None
     for _ in range(3):
         try:
