@@ -180,7 +180,8 @@ jobs:
           curl -s -c /tmp/cj.txt -H 'Host: ci.example.com' http://127.0.0.1:18081/ -o /dev/null
           panel="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave cat /var/lib/marzban/wave_panel.txt | sed 's|https\?://[^/]*||')"
           curl -s -b /tmp/cj.txt -c /tmp/cj.txt -H 'Host: ci.example.com' "http://127.0.0.1:18081$panel" -o /dev/null
-          code="$(curl -s -b /tmp/cj.txt -H 'Host: ci.example.com' -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/wave.js)"
+          ck="$(awk 'NF>=7 {print $6"="$7}' /tmp/cj.txt | tail -1)"
+          code="$(curl -s -H "Cookie: $ck" -H 'Host: ci.example.com' -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/wave.js)"
           [ "$code" = "200" ] || { echo "panel asset with gate cookie returned $code"; exit 1; }
           echo "compose: panel assets load with gate cookie"
 
