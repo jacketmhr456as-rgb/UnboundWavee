@@ -13,6 +13,8 @@ only the HTTP plumbing (handler, dispatch, jitter, startup).
 import json
 import os
 import re
+import select
+import socket
 import sys
 import threading
 import time
@@ -38,6 +40,25 @@ from wave import timing as _timing  # noqa: E402
 
 HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding",
        "upgrade", "te", "trailer", "proxy-authorization", "proxy-authenticate"}
+# headers that exist only between nginx and this service: the panel must never
+# see the gate cookie (it is this install's console key) or the trusted
+# client-address headers, and a panel log must never be able to leak them
+_INTERNAL_HDRS = {"x-wave-remote", "x-wave-real", "x-wave-xff", "x-wave-key"}
+_GATE_COOKIES = {"wave_k", "wave_session", "wave_auth", "wave_gate", "wave_access",
+                 os.environ.get("WAVE_COOKIE_NAME") or "wave_k"}
+
+
+def _env_num(name, default, lo, hi, cast):
+    try:
+        return max(lo, min(hi, cast(os.environ.get(name) or default)))
+    except (TypeError, ValueError):
+        return default          # a typo in the env must not crash-loop the gate
+
+
+def _strip_gate_cookie(value):
+    keep = [c.strip() for c in str(value).split(";")
+            if c.strip() and c.strip().split("=", 1)[0].strip() not in _GATE_COOKIES]
+    return "; ".join(keep)
 
 
 class H(BaseHTTPRequestHandler):
@@ -59,11 +80,13 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 pass
         b = b or fallback
+        self._responded = True
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(b)))
+        self._close_hdr()
         self.end_headers()
         self.wfile.write(b)
 
@@ -76,34 +99,59 @@ class H(BaseHTTPRequestHandler):
     # is a handful of quick answers, then the reader looks at the page and the
     # server goes quiet for a few seconds. One shared Timing instance per
     # process keeps the burst counter coherent across threads.
-    JITTER_MEDIAN = float(os.environ.get("WAVE_API_JITTER_MS") or 55) / 1000.0
+    JITTER_MEDIAN = _env_num("WAVE_API_JITTER_MS", 55, 0, 5000, float) / 1000.0
     JITTER_SIGMA = 0.45
-    _bursty = int(os.environ.get("WAVE_API_BURSTY") or 6)   # every N-th answer gets a browser-like pause
+    _bursty = _env_num("WAVE_API_BURSTY", 6, 1, 1000, int)   # every N-th answer gets a browser-like pause
 
     def _jitter(self):
         _timing.default().sleep()
 
+    def _unread_body(self):
+        """a request body nobody consumed: reusing this connection would parse
+        the leftover bytes as the next request line and desync the stream"""
+        if getattr(self, "_body_read", False):
+            return False
+        if (self.headers.get("Transfer-Encoding") or "").strip().lower() not in ("", "identity"):
+            return True
+        try:
+            return int(self.headers.get("Content-Length") or 0) > 0
+        except (TypeError, ValueError):
+            return True
+
+    def _close_hdr(self):
+        if self._unread_body():
+            self.close_connection = True
+            self.send_header("Connection", "close")
+
     def _send_now(self, code, obj):
         """same response shape as send(), without the timing jitter"""
-        b = json.dumps(obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
+        self._responded = True
+        b = b"" if code in (204, 304) else json.dumps(
+            obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(b)))
+        self._close_hdr()
         self.end_headers()
-        self.wfile.write(b)
+        if b:
+            self.wfile.write(b)
 
     def send(self, code, obj):
         self._jitter()
-        b = json.dumps(obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
+        self._responded = True
+        b = b"" if code in (204, 304) else json.dumps(
+            obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(b)))
+        self._close_hdr()
         self.end_headers()
-        self.wfile.write(b)
+        if b:
+            self.wfile.write(b)
 
     def body(self, limit=1048576):
         if (self.headers.get("Transfer-Encoding") or "").strip().lower() not in ("", "identity"):
@@ -111,10 +159,17 @@ class H(BaseHTTPRequestHandler):
             # the gate would check one request and the panel receive another.
             # nginx in front de-chunks, so this only fires on a direct hit.
             raise ValueError("chunked")
-        n = int(self.headers.get("Content-Length") or 0)
+        if len(self.headers.get_all("Content-Length") or []) > 1:
+            raise ValueError("bad_length")   # gate and panel must agree on the body size
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("bad_length")
         if n < 0 or n > limit:
             raise ValueError("too_big")
-        return self.rfile.read(n) if n else b""
+        raw = self.rfile.read(n) if n else b""
+        self._body_read = len(raw) == n
+        return raw
 
     # ---------- transparent gate in front of a few panel API calls ----------
     def gate(self, method):
@@ -129,6 +184,8 @@ class H(BaseHTTPRequestHandler):
         except ValueError as e:
             if str(e) == "chunked":
                 return self.send(411, {"detail": "content-length required"})
+            if str(e) == "bad_length":
+                return self.send(400, {"detail": "bad request"})
             return self.send(413, {"detail": "request too large"})
         auth = self.headers.get("Authorization") or ""
         is_login = path == "/api/admin/token" and method == "POST"
@@ -139,7 +196,7 @@ class H(BaseHTTPRequestHandler):
             if wait:
                 return self.send_locked(wait)
         guard = None
-        if method in ("POST", "PUT", "DELETE") and not is_login:
+        if method in ("POST", "PUT", "DELETE", "PATCH") and not is_login:
             try:
                 r0 = reseller_gate_target(auth)
                 if r0:
@@ -169,6 +226,8 @@ class H(BaseHTTPRequestHandler):
             deny = (503, "در حال حاضر امکان بررسی دسترسی وجود ندارد. چند لحظه دیگر دوباره امتحان کنید.")
         if deny:
             return self.send(deny[0], {"detail": deny[1]})
+        if want_ws and method == "GET":
+            return self._ws_relay(raw)
         burn = None
         try:
             burn = burn_before(method, path, auth)
@@ -176,7 +235,16 @@ class H(BaseHTTPRequestHandler):
             print(f"[gate] burn error: {e}", flush=True)
             if not is_login and method in ("DELETE", "POST") and re.match(r"^/api/user/[^/]+(/reset|/active-next)?$", path):
                 return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
-        hdr = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != "accept-encoding"}   # plain body, never a gzip mismatch
+        hdr = {}
+        for k, v in self.headers.items():
+            lk = k.lower()
+            if lk in HOP or lk == "accept-encoding" or lk in _INTERNAL_HDRS or lk.startswith("proxy-"):
+                continue
+            if lk == "cookie":
+                v = _strip_gate_cookie(v)
+                if not v:
+                    continue
+            hdr[k] = v
         req = urllib.request.Request(PANEL + self.path, data=raw if raw else None, headers=hdr, method=method)
         try:
             r = urllib.request.urlopen(req, timeout=60)
@@ -201,7 +269,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 r1 = reseller_gate_target(auth)
                 if r1:
-                    m_ = re.match(r"^/api/user(?:/([^/]+))?(/reset|/revoke_sub)?$", path)
+                    m_ = re.match(r"^/api/user(?:/([^/]+))?(/reset|/revoke_sub|/active-next)?$", path)
                     if m_:
                         uname = m_.group(1)
                         if not uname and method == "POST":
@@ -227,6 +295,9 @@ class H(BaseHTTPRequestHandler):
                     time.sleep(0.3)
             else:
                 return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
+        if code in (204, 304) or method == "HEAD":
+            rb = b""          # a body here desyncs the next response on this connection
+        self._responded = True
         self.send_response(code)
         for k, v in rh.items():
             if k.lower() not in HOP and k.lower() not in ("date", "server"):
@@ -234,19 +305,77 @@ class H(BaseHTTPRequestHandler):
         for k, v in extra.items():
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(rb)))
+        self._close_hdr()
         self.end_headers()
-        self.wfile.write(rb)
+        if rb:
+            self.wfile.write(rb)
+
+    _ws_sem = threading.BoundedSemaphore(32)
+
+    def _ws_relay(self, raw):
+        """Dashboard live-logs websocket, relayed raw to the panel.
+
+        This used to fall through to the urllib forward below: Connection was
+        stripped as a hop header, so the upgrade could never complete, and
+        each attempt held a pool worker for the full 60s panel timeout. A
+        panel refresh opening log sockets could exhaust the 16 workers and
+        every other API call (health included) queued behind them — the
+        gate looked down and nginx served its fallback page. The relay runs
+        in its own capped thread; the pool worker is released at once. The
+        panel still authenticates the socket itself (token in the query)."""
+        if raw or any(c in self.path for c in " \t\r\n"):
+            return self.send(400, {"detail": "bad request"})
+        if not self._ws_sem.acquire(blocking=False):
+            return self.send(503, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
+        upstream = None
+        try:
+            upstream = socket.create_connection(("127.0.0.1", 8000), timeout=10)
+            lines = [f"GET {self.path} HTTP/1.1"]
+            for k, v in self.headers.items():
+                lk = k.lower()
+                if lk in ("content-length", "transfer-encoding", "keep-alive", "te", "trailer",
+                          "content-encoding") or lk in _INTERNAL_HDRS or lk.startswith("proxy-"):
+                    continue
+                if lk == "cookie":
+                    v = _strip_gate_cookie(v)
+                    if not v:
+                        continue
+                lines.append(f"{k}: {v}")
+            upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1", "replace"))
+            client = self.connection.dup()
+            # ThreadingMixIn.shutdown_request() would shutdown(SHUT_WR) the
+            # original socket, FIN-ing the dup too: mark it detached so the
+            # server only close()es its fd and the relay keeps the connection
+            detached = getattr(self.server, "_detached", None)
+            if detached is not None:
+                detached[id(self.connection)] = self.connection
+            client.settimeout(None)
+            upstream.settimeout(None)
+            self.close_connection = True
+            self._responded = True
+            threading.Thread(target=_relay_ws, args=(client, upstream, self._ws_sem), daemon=True).start()
+        except Exception as e:
+            print(f"[gate] websocket relay failed: {e}", flush=True)
+            self._ws_sem.release()
+            if upstream is not None:
+                try:
+                    upstream.close()
+                except Exception:
+                    pass
+            return self.send(502, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
 
     def send_locked(self, wait):
         """429 with the exact time left; the dashboard shows its lock screen from this"""
         b = json.dumps({"detail": f"به دلیل {LOGIN_MAX} تلاش ناموفق، ورود موقتاً قفل شد. {wait} ثانیه دیگر دوباره امتحان کنید.",
                         "locked": True, "retry_after": wait, "locked_until": int(time.time()) + wait, "max": LOGIN_MAX,
                         "window": LOGIN_WINDOW}, ensure_ascii=False).encode()
+        self._responded = True
         self.send_response(429)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Retry-After", str(wait))
         self.send_header("Content-Length", str(len(b)))
+        self._close_hdr()
         self.end_headers()
         self.wfile.write(b)
 
@@ -362,6 +491,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, "not_found")
         except Exception as e:
             print(f"[wave-api] error: {e}", flush=True)
+            if getattr(self, "_responded", False):
+                self.close_connection = True   # a second status line would desync the stream
+                return
             try:
                 self.send(500, "server_error")
             except Exception:
@@ -392,23 +524,30 @@ class H(BaseHTTPRequestHandler):
         b = qr_svg(data)
         if b is None:
             return self.send(404, "qr_unavailable")
+        self._responded = True
         self.send_response(200)
         self.send_header("Content-Type", "image/svg+xml")
         self.send_header("Cache-Control", "private, max-age=3600")
         self.send_header("Content-Length", str(len(b)))
+        self._close_hdr()
         self.end_headers()
         self.wfile.write(b)
 
     def account(self):
-        ip = self.client_ip()
+        if (self.headers.get("Transfer-Encoding") or "").strip().lower() not in ("", "identity"):
+            return self.send(411, "bad_request")
+        if len(self.headers.get_all("Content-Length") or []) > 1:
+            return self.send(400, "bad_request")
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return self.send(400, "bad_request")
         if n <= 0 or n > 4096:
             return self.send(400, "bad_request")
+        raw = self.rfile.read(n)
+        self._body_read = len(raw) == n
         try:
-            body = json.loads(self.rfile.read(n).decode("utf-8"))
+            body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return self.send(400, "bad_request")
         if not isinstance(body, dict):
@@ -424,31 +563,115 @@ def reseller_gate_target(auth):
     return reseller_of(auth)
 
 
+def _relay_ws(client, upstream, sem):
+    """bidirectional pump for one relayed websocket; 1h idle cap matches nginx"""
+    try:
+        socks = [client, upstream]
+        while True:
+            ready, _, _ = select.select(socks, [], [], 3600)
+            if not ready:
+                break
+            for src in ready:
+                data = src.recv(65536)
+                if not data:
+                    return
+                (upstream if src is client else client).sendall(data)
+    except Exception:
+        pass
+    finally:
+        for sk in (client, upstream):
+            try:
+                sk.close()
+            except Exception:
+                pass
+        sem.release()
+
+
+def _is_health(request):
+    """peek (without consuming) whether this connection is the health line"""
+    try:
+        if not select.select([request], [], [], 0)[0]:
+            return False
+        data = request.recv(1024, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0))
+    except Exception:
+        return False
+    parts = data.split(b"\r\n", 1)[0].split()
+    return len(parts) >= 2 and parts[0] == b"GET" and \
+        parts[1].split(b"?")[0].rstrip(b"/").endswith((b"/healthz", b"/health"))
+
+
 class BoundedServer(ThreadingHTTPServer):
     """A fixed-size pool instead of a thread per request: the account service only
-    ever talks to one panel, so a burst of requests must queue, not multiply."""
+    ever talks to one panel, so a burst of requests must queue, not multiply.
+
+    The accept loop itself never waits for a worker. It used to block in
+    process_request on the pool semaphore, so once 16 slow calls were in
+    flight (a panel refresh fires more than that, plus log websockets) even
+    the health line could not be accepted: nginx timed it out, the container
+    read as dead, and the panel refresh landed on the fallback site. Now
+    excess work queues in waiter threads up to a cap and then fails fast
+    (nginx answers its gate-down JSON), and health bypasses the pool."""
     daemon_threads = True
     request_queue_size = 128
-    max_workers = int(os.environ.get("WAVE_API_WORKERS") or 16)
+    max_workers = _env_num("WAVE_API_WORKERS", 16, 1, 64, int)
     allow_reuse_address = True
 
     def __init__(self, *a, **kw):
         self._pool = threading.BoundedSemaphore(self.max_workers)
+        self._slots = threading.BoundedSemaphore(self.max_workers + 64)
+        self._health_sem = threading.BoundedSemaphore(8)
+        self._bypass = {}          # id(socket) -> socket (held, so the id cannot be reused)
+        self._detached = {}        # websocket sockets handed to a relay thread
         super().__init__(*a, **kw)
 
     def process_request(self, request, client_address):
+        if _is_health(request):
+            if not self._health_sem.acquire(blocking=False):
+                request.close()
+                return
+            self._bypass[id(request)] = request
+            try:
+                super().process_request(request, client_address)
+            except Exception:
+                self._bypass.pop(id(request), None)
+                self._health_sem.release()
+                raise
+            return
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.close()    # fail fast instead of hanging behind the pool
+            except Exception:
+                pass
+            return
+        threading.Thread(target=self._queued, args=(request, client_address), daemon=True).start()
+
+    def _queued(self, request, client_address):
         self._pool.acquire()
         try:
             super().process_request(request, client_address)
         except Exception:
             self._pool.release()
-            raise
+            self._slots.release()
+            try:
+                request.close()
+            except Exception:
+                pass
+
+    def shutdown_request(self, request):
+        if self._detached.pop(id(request), None) is not None:
+            request.close()        # no shutdown(): the relay's dup owns the connection now
+            return
+        super().shutdown_request(request)
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._pool.release()
+            if self._bypass.pop(id(request), None) is not None:
+                self._health_sem.release()
+            else:
+                self._pool.release()
+                self._slots.release()
 
 
 def main():
