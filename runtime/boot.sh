@@ -227,6 +227,12 @@ else
   _CSP="${WAVE_CSP:-default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'}"
   _XFO="${WAVE_XFO:-SAMEORIGIN}"
   _PERMS="${WAVE_PERMISSIONS:-camera=(), microphone=(), geolocation=()}"
+  case "$_HSTS" in *[!A-Za-z0-9' ;=-']*) _HSTS="max-age=31536000; includeSubDomains";; esac
+  case "$_CSP" in *'"'*|*'$'*|*'{'*|*'}'*|*'
+'*) _CSP="default-src 'self'; frame-ancestors 'self'";; esac
+  case "$_PERMS" in *'"'*|*'$'*|*'{'*|*'}'*|*'
+'*) _PERMS="camera=(), microphone=(), geolocation=()";; esac
+  case "$_XFO" in SAMEORIGIN|DENY) ;; *) _XFO="SAMEORIGIN";; esac
   cat > /etc/nginx/conf.d/site.inc <<NGX
 location / {
   root /opt/unboundwave/site;
@@ -322,11 +328,13 @@ rep["__MAXCONN__"] = str(_num("WAVE_MAXCONN", _t.get("max_conn"), 96))
 rep["__KEEPALIVE__"] = str(_num("WAVE_KEEPALIVE", _t.get("keepalive"), 180, 1, 3600))
 # admin/console shape from the install's identity (wave/adminshape.py): cookie
 # name, SameSite, max-age and the login rate limit differ per deploy
-rep["__CKNAME__"] = os.environ.get("WAVE_COOKIE_NAME") or "wave_k"
+_ck = os.environ.get("WAVE_COOKIE_NAME") or "wave_k"
+rep["__CKNAME__"] = _ck if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", _ck) else "wave_k"
 rep["__COOKIE_MAP__"] = "cookie_" + rep["__CKNAME__"]
-rep["__CKSS__"] = os.environ.get("WAVE_COOKIE_SAME_SITE") or "Strict"
-rep["__CKAGE__"] = str(_num("WAVE_COOKIE_MAX_AGE", 43200, 3600, 604800))
-rep["__LGRATE__"] = str(_num("WAVE_LOGIN_RATE", 12, 4, 60))
+_ss = os.environ.get("WAVE_COOKIE_SAME_SITE") or "Strict"
+rep["__CKSS__"] = _ss if _ss in ("Strict", "Lax", "None") else "Strict"
+rep["__CKAGE__"] = str(_num("WAVE_COOKIE_MAX_AGE", None, 43200, 3600, 604800))
+rep["__LGRATE__"] = str(_num("WAVE_LOGIN_RATE", None, 12, 4, 60))
 # brotli only when the module is really loaded (Debian package), gzip stays otherwise
 import glob
 _brotli = ""
@@ -552,7 +560,7 @@ NGX
   fi
   # HTTP/3 (QUIC): off by default; WAVE_HTTP3=1 advertises h3 and lets Caddy bind
   # all interfaces so the mapped UDP port reaches it (compose maps 443/udp -> 7443/udp)
-  CADDY_PROTOCOLS="${WAVE_TLS_PROTOCOLS:-h1 h2}"
+  case "${WAVE_TLS_PROTOCOLS:-h1 h2}" in "h1 h2"|"h1 h2 h3"|"h2"|"h1") CADDY_PROTOCOLS="${WAVE_TLS_PROTOCOLS:-h1 h2}";; *) CADDY_PROTOCOLS="h1 h2";; esac
   CADDY_BIND="127.0.0.1"
   if [ "${WAVE_HTTP3:-0}" = "1" ]; then
     CADDY_PROTOCOLS="${CADDY_PROTOCOLS} h3"
@@ -655,7 +663,7 @@ if ! nginx -t; then
 map_hash_bucket_size 128;
 map_hash_max_size 512;
 map \$http_upgrade \$conn_up { default upgrade; '' close; }
-map "\$cookie_wave_k:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}$" 1; "~^:${WAVE_KEY}$" 1; }
+map "\$cookie_${WAVE_COOKIE_NAME:-wave_k}:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}$" 1; "~^:${WAVE_KEY}$" 1; }
 map \$request_uri \$wave_log_path {
     default                    \$request_uri;
     "~^${WAVE_PANEL}"          "/[console]";
@@ -685,7 +693,7 @@ server {
   # unconditionally. A broken config that still says healthy is worse than a probe
   # that fails, because the platform then keeps a dead stack alive forever.
   location = /healthz { access_log off; default_type text/plain; proxy_pass http://127.0.0.1:8090/wave-api/healthz; proxy_connect_timeout 2s; proxy_read_timeout 5s; }
-  location ^~ ${WAVE_PANEL}/ { add_header Set-Cookie "wave_k=${WAVE_KEY}; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict" always; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; }
+  location ^~ ${WAVE_PANEL}/ { add_header Set-Cookie "${WAVE_COOKIE_NAME:-wave_k}=${WAVE_KEY}; Path=/; Max-Age=${WAVE_COOKIE_MAX_AGE:-43200}; HttpOnly; Secure; SameSite=${WAVE_COOKIE_SAME_SITE:-Strict}" always; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; }
   location ^~ /statics/ { if (\$wave_auth = 0) { return 404; } proxy_pass http://127.0.0.1:8000; }
   # 🔒 the emergency config must not be a way around the gate. /api/ goes through the
   # account service exactly as it does in the normal config: this config exists to
