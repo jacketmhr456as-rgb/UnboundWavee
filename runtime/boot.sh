@@ -663,7 +663,7 @@ if ! nginx -t; then
 map_hash_bucket_size 128;
 map_hash_max_size 512;
 map \$http_upgrade \$conn_up { default upgrade; '' close; }
-map "\$cookie_${WAVE_COOKIE_NAME:-wave_k}:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}$" 1; "~^:${WAVE_KEY}$" 1; }
+map "\$cookie_${WAVE_COOKIE_NAME:-wave_k}:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}(:|$)" 1; "~^:${WAVE_KEY}$" 1; }
 map \$request_uri \$wave_log_path {
     default                    \$request_uri;
     "~^${WAVE_PANEL}"          "/[console]";
