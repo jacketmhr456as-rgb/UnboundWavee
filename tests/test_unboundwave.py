@@ -1406,8 +1406,8 @@ class TestHealthcheck(unittest.TestCase):
     def test_probe_asks_a_real_service_and_fits_the_timeout(self):
         src = open(os.path.join(ROOT, "healthcheck.sh"), encoding="utf-8").read()
         # it asks the account service and the public listener, never just a port
-        self.assertIn("8090/wave-api/health", src)
-        self.assertIn("WAVE_INNER_PORT", src)
+        self.assertIn("/wave-api/healthz", src)
+        self.assertIn("WAVE_HEALTH_PORT", src)
         self.assertIn("__wave_404.html", src)
         # the sum of the hard deadlines must fit inside the Docker HEALTHCHECK
         # timeout (12s), with room to spare: the old 5+8+8 = 21s killed slow containers
@@ -2442,6 +2442,29 @@ class TestBatch3BugFixes(unittest.TestCase):
         boot = open(os.path.join(ROOT, "runtime/boot.sh")).read()
         self.assertIn("tr -cd '0-9'", boot)
         self.assertIn("single-replica check skipped", boot)
+
+
+class TestTransportFixes(unittest.TestCase):
+    def test_xhttp_inbounds_accept_auto_clients(self):
+        src = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
+        self.assertIn('"VMESS XHTTP SU", 2009, "S", "auto"', src)
+        self.assertNotIn('"stream-up"))', src)
+
+    def test_padding_not_on_httpupgrade_or_xhttp_hosts(self):
+        rb = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
+        self.assertNotIn('("wsSettings", "httpupgradeSettings")', rb)
+        rs = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        self.assertIn("tag=tag", rs)
+        self.assertIn('tag in ("VLESS WS", "VMESS WS", "TROJAN WS")', rs)
+
+    def test_watchdog_does_not_ws_probe_httpupgrade(self):
+        wd = open(os.path.join(ROOT, "runtime", "watchdog.py"), encoding="utf-8").read()
+        self.assertIn('"httpupgrade")', wd)
+        self.assertIn("HTTP_ONLY.add", wd)
+
+    def test_panel_retries_transient_upstream(self):
+        tpl = open(os.path.join(ROOT, "runtime", "nginx.tpl"), encoding="utf-8").read()
+        self.assertGreaterEqual(tpl.count("proxy_next_upstream_tries 3"), 2)
 
 
 if __name__ == "__main__":
