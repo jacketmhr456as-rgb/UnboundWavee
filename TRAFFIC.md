@@ -116,6 +116,15 @@ single line of source. The header values are plain strings rendered by
 - `WAVE_HTTP3=1` makes Caddy advertise `h1 h2 h3` in VPS mode; the compose file maps `443/udp -> 7443/udp` for QUIC
 - off by default: not every network carries UDP, and h2 alone already looks modern
 
+### Self-healing policy (per deploy)
+- `wave/healing.py` draws the per-deploy healing policy, stored in
+  `wave_identity.json` (`healing`) and exported to the environment:
+  backup cadence (12h–36h), how many sets to keep (5–14), the RAM ceiling at
+  which the core restarts (94–98%), the xray-restart cooldown (90–180 s), the
+  deep-check interval (every 3–5 loops), the nginx backoff after a failed
+  restart, the panel-failure limit before a container kill, and the minimum
+  gap between RAM fixes. Two installs therefore heal with different thresholds.
+
 ### Timing
 - the answer rhythm lives in `wave/timing.py`: a log-normal per-answer delay
   (median and sigma seeded per deploy, 38–90 ms), a thin slow tail (~3% of

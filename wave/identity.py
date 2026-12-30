@@ -28,6 +28,7 @@ from wave.personas import PERSONAS  # noqa: E402
 from wave import linkpath  # noqa: E402
 from wave import webprofile  # noqa: E402
 from wave import transport as _transport  # noqa: E402
+from wave import healing as _healing  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -78,6 +79,8 @@ def fresh():
         "web": webprofile.fresh(),
         # per-deploy WS / HTTPUpgrade transport shape (wave/transport.py)
         "transport": _transport.fresh(),
+        # per-deploy self-healing policy (wave/healing.py)
+        "healing": _healing.fresh(),
         # Two halves: the key that signs gate cookies and a separate gateway half.
         # The cookie carries both; nginx compares the whole string, so neither half
         # alone opens the console and a leaked one does not replay the other.
@@ -126,6 +129,13 @@ def valid(c):
         if "web" in c:
             h = (c["web"] or {}).get("headers") or {}
             t = (c["web"] or {}).get("tls") or {}
+            hl = (c.get("healing") or {}).get("healing") or {}
+            if hl and not (isinstance(hl.get("backup_every"), int) and 3600 <= hl["backup_every"] <= 604800
+                           and isinstance(hl.get("backup_keep"), int) and 3 <= hl["backup_keep"] <= 30
+                           and isinstance(hl.get("ram_limit"), int) and 80 <= hl["ram_limit"] <= 99
+                           and isinstance(hl.get("xray_cooldown"), int) and 30 <= hl["xray_cooldown"] <= 600
+                           and isinstance(hl.get("deep_every"), int) and 2 <= hl["deep_every"] <= 8):
+                return False
             tr = c.get("transport") or {}
             if tr and not (isinstance(tr.get("ws_heartbeat"), int) and 10 <= tr["ws_heartbeat"] <= 120
                            and re.fullmatch(r"\d{1,5}-\d{1,5}", str(tr.get("ws_padding", "")))
@@ -184,6 +194,9 @@ elif not isinstance(cfg["web"].get("timing"), dict):
     changed = True
 if not isinstance(cfg.get("transport"), dict):
     cfg["transport"] = _transport.fresh()
+    changed = True
+if not isinstance(cfg.get("healing"), dict):
+    cfg["healing"] = _healing.fresh()
     changed = True
 # ROTATE=1 (a deploy-time variable): mint a brand-new URL shape for this boot.
 # The old paths are kept in wave_identity.rotated-<n>.json so the previous links
@@ -288,6 +301,14 @@ env = {
     "WAVE_WS_PADDING": str((cfg.get("transport") or {}).get("transport", {}).get("ws_padding", "100-800")),
     "WAVE_HTTPU_REUSE_LO": str((cfg.get("transport") or {}).get("transport", {}).get("httpupgrade_reuse", {}).get("lo", 1200)),
     "WAVE_HTTPU_REUSE_HI": str((cfg.get("transport") or {}).get("transport", {}).get("httpupgrade_reuse", {}).get("hi", 2400)),
+    "WAVE_BK_EVERY": str((cfg.get("healing") or {}).get("healing", {}).get("backup_every", 86400)),
+    "WAVE_BK_KEEP": str((cfg.get("healing") or {}).get("healing", {}).get("backup_keep", 7)),
+    "WAVE_RAM_LIMIT": str((cfg.get("healing") or {}).get("healing", {}).get("ram_limit", 97)),
+    "WAVE_XRAY_COOLDOWN": str((cfg.get("healing") or {}).get("healing", {}).get("xray_cooldown", 120)),
+    "WAVE_DEEP_EVERY": str((cfg.get("healing") or {}).get("healing", {}).get("deep_every", 4)),
+    "WAVE_NGINX_BACKOFF": str((cfg.get("healing") or {}).get("healing", {}).get("nginx_backoff", 30)),
+    "WAVE_PANEL_FAIL_LIMIT": str((cfg.get("healing") or {}).get("healing", {}).get("panel_fail_limit", 3)),
+    "WAVE_RAM_FIX_MIN_GAP": str((cfg.get("healing") or {}).get("healing", {}).get("ram_fix_min_gap", 900)),
 }
 for k in ("core", "v", "m", "t", "u", "x", "s"):
     env["WAVE_P_" + k.upper()] = cfg[k]

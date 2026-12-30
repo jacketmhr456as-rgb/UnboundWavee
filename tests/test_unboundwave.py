@@ -269,6 +269,54 @@ class TestTransport(unittest.TestCase):
         self.assertIn("xPaddingBytes", src)
 
 
+class TestHealing(unittest.TestCase):
+    """The per-deploy self-healing policy."""
+
+    def test_policy_is_complete_and_in_range(self):
+        from wave import healing
+        p = healing.policy("seed-1")
+        self.assertTrue(3600 <= p["backup_every"] <= 604800)
+        self.assertTrue(3 <= p["backup_keep"] <= 30)
+        self.assertTrue(80 <= p["ram_limit"] <= 99)
+        self.assertTrue(30 <= p["xray_cooldown"] <= 600)
+        self.assertTrue(2 <= p["deep_every"] <= 8)
+        self.assertTrue(10 <= p["nginx_backoff"] <= 120)
+        self.assertTrue(2 <= p["panel_fail_limit"] <= 5)
+        self.assertTrue(300 <= p["ram_fix_min_gap"] <= 3600)
+
+    def test_policy_varies_between_deployments(self):
+        from wave import healing
+        policies = {json.dumps(healing.policy(), sort_keys=True) for _ in range(15)}
+        self.assertGreater(len(policies), 4, "healing policy is too uniform across installs")
+
+    def test_policy_is_stable_for_one_seed(self):
+        from wave import healing
+        self.assertEqual(healing.policy("s1"), healing.policy("s1"))
+
+    def test_identity_stores_and_exports_the_policy(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            import shlex
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("healing", cfg)
+            self.assertEqual(exports["WAVE_BK_EVERY"], str(cfg["healing"]["healing"]["backup_every"]))
+            self.assertEqual(exports["WAVE_RAM_LIMIT"], str(cfg["healing"]["healing"]["ram_limit"]))
+
+    def test_watchdog_reads_the_policy(self):
+        src = open(os.path.join(ROOT, "runtime", "watchdog.py"), encoding="utf-8").read()
+        for name in ("WAVE_BK_EVERY", "WAVE_BK_KEEP", "WAVE_RAM_LIMIT", "WAVE_XRAY_COOLDOWN",
+                     "WAVE_DEEP_EVERY", "WAVE_NGINX_BACKOFF", "WAVE_PANEL_FAIL_LIMIT", "WAVE_RAM_FIX_MIN_GAP"):
+            self.assertIn(name, src, f"watchdog does not read {name}")
+
+
 class TestCrypto(unittest.TestCase):
     def setUp(self):
         self.key = hashlib.sha256(b"unit-test-key").digest()

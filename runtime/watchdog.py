@@ -138,8 +138,20 @@ BK_DIR = "/var/lib/marzban/wave_backups"
 # everything a full restore needs: users and admins, the reseller register, the
 # install identity (secret paths + persona) and the Reality key pair
 BK_FILES = ("wave_identity.json", "wave_resellers.json", "wave_reality.json", "wave_admin.txt")
-BK_KEEP = 7
-BK_EVERY = 86400            # once a day
+
+
+def _env_int(name, default, lo, hi):
+    """read a per-deploy healing value from the environment (wave_identity.json
+    exports it), clamped to a sane range so a bad value never breaks the loop"""
+    try:
+        v = int(os.environ.get(name) or default)
+    except (TypeError, ValueError):
+        v = int(default)
+    return max(lo, min(hi, v))
+
+
+BK_KEEP = _env_int("WAVE_BK_KEEP", 7, 3, 30)
+BK_EVERY = _env_int("WAVE_BK_EVERY", 86400, 3600, 604800)
 
 
 def _sha(path):
@@ -288,8 +300,6 @@ def xray_pids():
     return out
 
 last_xray_fix = 0.0
-XRAY_FIX_COOLDOWN = 120   # seconds between automatic core restarts (no restart storms)
-
 def fix_xray(why):
     """restart Xray through the panel; if the panel refuses, stop the stuck process (the panel restarts the core itself)"""
     global last_xray_fix
@@ -346,8 +356,13 @@ def write_status(parts):
     except Exception:
         pass
 
-RAM_LIMIT = 97            # % of the container memory (a restart drops every user at once, so only when memory is really almost gone)
+RAM_LIMIT = _env_int("WAVE_RAM_LIMIT", 97, 80, 99)   # % of the container memory; a restart drops every user, so only when memory is almost gone
 last_ram_fix = 0
+XRAY_FIX_COOLDOWN = _env_int("WAVE_XRAY_COOLDOWN", 120, 30, 600)   # seconds between automatic core restarts
+DEEP_EVERY = _env_int("WAVE_DEEP_EVERY", 4, 2, 8)    # every Nth loop = a full WebSocket handshake
+NGINX_BACKOFF = _env_int("WAVE_NGINX_BACKOFF", 30, 10, 120)        # seconds of backoff after a failed nginx restart
+PANEL_FAIL_LIMIT = _env_int("WAVE_PANEL_FAIL_LIMIT", 3, 2, 5)      # panel failures before the container is killed
+RAM_FIX_MIN_GAP = _env_int("WAVE_RAM_FIX_MIN_GAP", 900, 300, 3600)  # min seconds between RAM fixes
 
 
 def watch():
@@ -364,7 +379,7 @@ def watch():
     last_backup = 0
     while True:
         # daily backup (first one 10 minutes after start)
-        if time.time() - last_backup > 86400 and loop >= 40:
+        if time.time() - last_backup > BK_EVERY and loop >= 40:
             try:
                 daily_backup()
                 last_backup = time.time()
@@ -383,7 +398,7 @@ def watch():
                 subprocess.call(["nginx"], timeout=15)
             except Exception as e:
                 log(f"nginx restart failed: {e}; backing off")
-                time.sleep(30)   # broken config must not spin the watchdog
+                time.sleep(NGINX_BACKOFF)   # broken config must not spin the watchdog
         # subscription page
         if os.path.exists(SUB_G) and not sub_ok():
             sub_heal()
@@ -395,7 +410,7 @@ def watch():
         else:
             panel_fail += 1
             log(f"panel not responding ({panel_fail}/3)")
-            if panel_fail >= 3:
+            if panel_fail >= PANEL_FAIL_LIMIT:
                 log("panel frozen -> restarting container")
                 try:
                     os.kill(int(open("/run/wave/marzban.pid").read().strip()), signal.SIGKILL)
@@ -404,7 +419,7 @@ def watch():
                 panel_fail = 0
         # xray inbounds: port check every 15s, real WebSocket handshake every 60s (keeps Xray logs clean)
         loop += 1
-        deep = loop % 4 == 1
+        deep = loop % DEEP_EVERY == 1
         down = [n for n in WS_PATHS if not up(PORTS[n]) or (deep and n not in HTTP_ONLY and not ws_ok(WS_PATHS[n]))]
         if down and panel_fail == 0:
             xray_fail += 1
@@ -416,7 +431,7 @@ def watch():
         # RAM: restart Xray gently before memory runs out (at most once every 15 min)
         try:
             used, limit = memory()
-            if limit and used * 100 / limit >= RAM_LIMIT and time.time() - last_ram_fix > 900:
+            if limit and used * 100 / limit >= RAM_LIMIT and time.time() - last_ram_fix > RAM_FIX_MIN_GAP:
                 last_ram_fix = time.time()
                 fix_xray(f"memory {round(used * 100 / limit)}% full")
         except Exception as e:
