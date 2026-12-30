@@ -12,27 +12,38 @@ import json, os, re, secrets, sys
 from datetime import datetime, timezone
 sys.path.insert(0, "/code")
 PW_FILE = "/var/lib/marzban/wave_admin.txt"
-ENV_U = (os.environ.get("WAVE_ADMIN_USER") or "").strip() or "admin"
-ENV_P = (os.environ.get("WAVE_ADMIN_PASS") or "").strip()
-# a fixed login is only enforced when BOTH the username and the password are given
-_FIXED = bool(os.environ.get("WAVE_ADMIN_USER") and ENV_P)
+_RAW_U = (os.environ.get("WAVE_ADMIN_USER") or "").strip()
+# NOT stripped: the policy below rejects surrounding spaces, and stripping
+# first made that check dead code — " pass123 " silently became a different
+# password ("pass123") than the operator configured and would type.
+ENV_P = os.environ.get("WAVE_ADMIN_PASS") or ""
 # one password rule for the whole service (same as wave/api/account.py):
 # 8+ characters, no more than bcrypt takes, no surrounding spaces. A weak env
 # password is never used silently — it is replaced by a random one and reported,
 # because a short password on a public console is exactly the "default login" that
 # must not exist.
-if ENV_P and (len(ENV_P) < 8 or len(ENV_P.encode("utf-8")) > 72 or ENV_P.strip() != ENV_P):
+_PW_OK = bool(ENV_P) and not (len(ENV_P) < 8 or len(ENV_P.encode("utf-8")) > 72 or ENV_P.strip() != ENV_P)
+if ENV_P and not _PW_OK:
     print("[admin] WARNING: the configured admin password does not meet the policy "
           "(8-72 characters, no leading/trailing spaces) -> a random one is used instead", flush=True)
     ENV_P = ""
 if not ENV_P:
     ENV_P = secrets.token_urlsafe(18)
-ENV_U = re.sub(r"[^A-Za-z0-9_.@-]", "", ENV_U)[:32]          # a space or an emoji never throws the login away
+ENV_U = re.sub(r"[^A-Za-z0-9_.@-]", "", _RAW_U)[:32]          # a space or an emoji never throws the login away
 if len(ENV_U) < 3:
     ENV_U = "admin"
+_USER_OK = bool(_RAW_U) and ENV_U == _RAW_U and len(_RAW_U) >= 3
+if _RAW_U and not _USER_OK:
+    print("[admin] WARNING: WAVE_ADMIN_USER is not a usable username "
+          "(3-32 of A-Za-z0-9_.@-) -> it is not enforced as a fixed login", flush=True)
 ADMIN = ENV_U
 DEFAULT_PW = ENV_P
-FIXED = _FIXED
+# A fixed login is only enforced when BOTH a usable username and a policy-
+# passing password are given. This used to be computed before the weak-
+# password replacement, so a weak WAVE_ADMIN_PASS stayed "fixed": every
+# restart enforced a freshly-minted random password, overwriting whatever
+# the operator had set in the panel and invalidating sessions each boot.
+FIXED = _USER_OK and _PW_OK
 def new_pw():
     return DEFAULT_PW
 def save_pw(user, pw):
@@ -41,7 +52,10 @@ def save_pw(user, pw):
             from wave.crypto import write_private
         except Exception:
             def write_private(path, data, mode=0o600):
-                open(path, "w").write(data if isinstance(data, str) else data.decode()); os.chmod(path, mode)
+                fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(data.encode() if isinstance(data, str) else data)
+                os.chmod(path + ".tmp", mode); os.replace(path + ".tmp", path)
         write_private(PW_FILE, f"username: {user}\npassword: {pw}\n", 0o600)
     except Exception as e:
         print(f"[admin] WARNING: could not save the password file: {e}", flush=True)
@@ -81,7 +95,10 @@ else:
     STORE_BROKEN = _seen
 
 with GetDB() as db:
-    panel_admins = [a for a in db.query(Admin).all() if a.username != SYSTEM]
+    # sort: query order is unspecified, and RESET/FIXED pick owners[0] when the
+    # configured name is absent — that choice must not vary between starts
+    panel_admins = sorted((a for a in db.query(Admin).all() if a.username != SYSTEM),
+                          key=lambda a: (getattr(a, "id", 0) or 0, a.username or ""))
     owners = [a for a in panel_admins if a.username not in RESELLERS]      # reseller panels are never promoted
     sudo = [a for a in owners if a.is_sudo]
     if STORE_BROKEN:
@@ -135,11 +152,20 @@ with GetDB() as db:
 for _u, _p in SHOW:
     save_pw(_u, _p)                    # private file only, never the log
 
-os.makedirs("/run/wave", exist_ok=True)
+try:
+    os.makedirs("/run/wave", exist_ok=True)
+except OSError as e:
+    print(f"[admin] WARNING: could not create /run/wave: {e}", flush=True)
 try:
     from wave.crypto import write_private
 except Exception:
     def write_private(path, data, mode=0o600):
-        open(path, "w").write(data if isinstance(data, str) else data.decode()); os.chmod(path, mode)
-write_private(CRED, json.dumps({"username": SYSTEM, "password": sys_pw}), 0o600)
-print("[admin] support bots credentials ready", flush=True)
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data.encode() if isinstance(data, str) else data)
+        os.chmod(path + ".tmp", mode); os.replace(path + ".tmp", path)
+try:
+    write_private(CRED, json.dumps({"username": SYSTEM, "password": sys_pw}), 0o600)
+    print("[admin] support bots credentials ready", flush=True)
+except Exception as e:
+    print(f"[admin] WARNING: could not write support-bot credentials: {e}", flush=True)
