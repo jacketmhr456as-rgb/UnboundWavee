@@ -24,6 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from wave.config import wave_env  # noqa: E402
+from wave.crypto import write_private  # noqa: E402
 from wave.personas import PERSONAS  # noqa: E402
 from wave import linkpath  # noqa: E402
 from wave import webprofile  # noqa: E402
@@ -60,7 +61,8 @@ def h(n):
 def fresh():
     legacy_id = ""
     try:
-        legacy_id = re.sub(r"[^A-Za-z0-9-]", "", open(D + "/wave_path").read())
+        with open(D + "/wave_path") as _fh:
+            legacy_id = re.sub(r"[^A-Za-z0-9-]", "", _fh.read())
     except Exception:
         pass
     legacy = bool(legacy_id) or os.path.exists(D + "/db.sqlite3")
@@ -104,82 +106,122 @@ def fresh():
         cfg["shape"] = shape["fingerprint"]
         cfg.update(legacy=False, sub=f"{secrets.choice(SUB_PREFIXES)}/{h(6)}", tag=TAG,
                    **shape["paths"])
+    if cfg["panel"] in (cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")) \
+            or cfg["panel"] == "/" + cfg["sub"]:
+        # a configured panel path that lands on a config/subscription endpoint
+        # would shadow it in nginx; fall back to a random secret path
+        print("[wave] WARNING: configured panel path collides with an endpoint -> random panel path used",
+              file=sys.stderr)
+        cfg["panel"] = f"{secrets.choice(PANEL_PREFIXES)}/{h(16)}"
     return cfg
 
 
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _int_in(v, lo, hi):
+    return _is_int(v) and lo <= v <= hi
+
+
+def _nested(c, *keys):
+    cur = c
+    for k in keys:
+        if not isinstance(cur, dict):
+            return {}
+        cur = cur.get(k)
+    return cur if isinstance(cur, dict) else {}
+
+
+def _valid_web(c):
+    h, t, tm = _nested(c, "web", "headers"), _nested(c, "web", "tls"), _nested(c, "web", "timing")
+    m = re.fullmatch(r"max-age=(\d+); includeSubDomains(; preload)?", str(h.get("hsts", "")))
+    return bool(m and 86400 <= int(m.group(1)) <= 63072000
+                and isinstance(h.get("csp"), str)
+                and re.fullmatch(r"[A-Za-z0-9 '\-;:.]+", h["csp"])
+                and h.get("xfo") in ("SAMEORIGIN", "DENY")
+                and isinstance(h.get("permissions"), str)
+                and re.fullmatch(r"[a-z0-9\-]+\=\(\)(; [a-z0-9\-]+\=\(\))*", h["permissions"])
+                and t.get("protocols") in ("h1 h2", "h1 h2 h3")
+                and t.get("key_type") in ("p256", "p384")
+                and t.get("min_version", "tls1.2") in ("tls1.2", "tls1.3")
+                and _int_in(tm.get("median_ms"), 20, 120)
+                and isinstance(tm.get("sigma"), (int, float)) and not isinstance(tm.get("sigma"), bool)
+                and 0.2 <= tm["sigma"] <= 0.8
+                and _int_in(tm.get("burst_every"), 3, 12))
+
+
+def _valid_admin(c):
+    ad = _nested(c, "admin", "admin")
+    return bool(re.fullmatch(r"/[a-z]{2,20}", str(ad.get("prefix", "")))
+                and ad.get("depth") in (1, 2) and not isinstance(ad.get("depth"), bool)
+                and isinstance(ad.get("cookie_name"), str) and ad["cookie_name"].isidentifier()
+                and ad.get("same_site") in ("Strict", "Lax")
+                and _int_in(ad.get("login_rate"), 4, 60)
+                and ad.get("cookie_max_age") in (21600, 43200, 86400))
+
+
+def _valid_healing(c):
+    hl = _nested(c, "healing", "healing")
+    return bool(_int_in(hl.get("backup_every"), 3600, 604800)
+                and _int_in(hl.get("backup_keep"), 3, 30)
+                and _int_in(hl.get("ram_limit"), 80, 99)
+                and _int_in(hl.get("xray_cooldown"), 30, 600)
+                and _int_in(hl.get("deep_every"), 2, 8)
+                and _int_in(hl.get("nginx_backoff"), 5, 600)
+                and _int_in(hl.get("panel_fail_limit"), 1, 20)
+                and _int_in(hl.get("ram_fix_min_gap"), 60, 86400))
+
+
+def _valid_transport(c):
+    tr = c.get("transport") if isinstance(c, dict) else None
+    if isinstance(tr, dict) and isinstance(tr.get("transport"), dict):
+        tr = tr["transport"]   # identity written by the double-nesting bug
+    if not isinstance(tr, dict):
+        return False
+    pad = re.fullmatch(r"(\d{1,5})-(\d{1,5})", str(tr.get("ws_padding", "")))
+    ka, ru = tr.get("ws_keepalive"), tr.get("httpupgrade_reuse")
+    return bool(_int_in(tr.get("ws_heartbeat"), 10, 120)
+                and pad and int(pad.group(1)) <= int(pad.group(2)) <= 10000
+                and isinstance(ka, dict) and _int_in(ka.get("idle"), 1, 600)
+                and _int_in(ka.get("interval"), 1, 600)
+                and isinstance(ru, dict) and _int_in(ru.get("lo"), 60, 86400)
+                and _int_in(ru.get("hi"), 60, 86400) and ru["lo"] <= ru["hi"])
+
+
 def valid(c):
+    """Is the *core* identity (panel, endpoint paths, key, sub, tag) usable?
+
+    Optional per-deploy sections (web/admin/healing/transport, sig, shape,
+    site) are deliberately NOT judged here: a corrupt or half-written one
+    used to invalidate the whole file, so the install minted a brand-new
+    panel path and cookie key on restart. Those sections are repaired in
+    place below, preserving everything users were handed; only a damaged
+    core falls back to the backup copy / a fresh identity."""
     try:
-        keys = ("panel", "core", "v", "m", "t", "u", "x", "s")
-        if not PANEL_RE.match(c["panel"]):
+        if not isinstance(c, dict):
             return False
-        if not all(PATH_RE.match(c[k]) for k in keys if k != "panel"):
+        keys = ("panel", "core", "v", "m", "t", "u", "x", "s")
+        if not PANEL_RE.match(c["panel"]) or "//" in c["panel"] or c["panel"].endswith("/"):
+            return False
+        if not all(PATH_RE.match(c[k]) and "//" not in c[k] and not c[k].endswith("/")
+                   for k in keys if k != "panel"):
             return False
         if len({c[k] for k in keys}) != len(keys):
             return False
-        # `sig` is optional on read: an identity written before the two-part cookie
-        # has only `key`. It is minted on load (see the migration below) and the
-        # key is kept, so an upgraded install does not invalidate what it handed out.
-        if "sig" in c and not re.fullmatch(r"[a-f0-9]{32,64}", c["sig"]):
-            return False
-        if not isinstance(c.get("site", 0), int) or isinstance(c.get("site"), bool):
-            return False
-        if not isinstance(c.get("legacy", False), bool):
-            return False
-        if not isinstance(c.get("version", 2), int):
-            return False
-        if "shape" in c and not re.fullmatch(r"[a-z0-9]+:[a-z0-9]+", str(c["shape"])):
-            return False
-        if "web" in c:
-            h = (c["web"] or {}).get("headers") or {}
-            t = (c["web"] or {}).get("tls") or {}
-            ad = (c.get("admin") or {}).get("admin") or {}
-            if ad and not (ad.get("prefix", "").startswith("/") and len(ad["prefix"]) >= 2
-                           and ad.get("depth") in (1, 2)
-                           and ad.get("cookie_name", "").isidentifier()
-                           and ad.get("same_site") in ("Strict", "Lax")
-                           and isinstance(ad.get("login_rate"), int) and 4 <= ad["login_rate"] <= 60
-                           and ad.get("cookie_max_age") in (21600, 43200, 86400)):
-                return False
-            hl = (c.get("healing") or {}).get("healing") or {}
-            if hl and not (isinstance(hl.get("backup_every"), int) and 3600 <= hl["backup_every"] <= 604800
-                           and isinstance(hl.get("backup_keep"), int) and 3 <= hl["backup_keep"] <= 30
-                           and isinstance(hl.get("ram_limit"), int) and 80 <= hl["ram_limit"] <= 99
-                           and isinstance(hl.get("xray_cooldown"), int) and 30 <= hl["xray_cooldown"] <= 600
-                           and isinstance(hl.get("deep_every"), int) and 2 <= hl["deep_every"] <= 8):
-                return False
-            tr = c.get("transport") or {}
-            if isinstance(tr.get("transport"), dict):
-                tr = tr["transport"]   # identity written by the double-nesting bug
-            if tr and not (isinstance(tr.get("ws_heartbeat"), int) and 10 <= tr["ws_heartbeat"] <= 120
-                           and re.fullmatch(r"\d{1,5}-\d{1,5}", str(tr.get("ws_padding", "")))
-                           and isinstance(tr.get("ws_keepalive"), dict)
-                           and isinstance(tr.get("httpupgrade_reuse"), dict)):
-                return False
-            tm = (c["web"] or {}).get("timing") or {}
-            if tm and not (isinstance(tm.get("median_ms"), int) and 20 <= tm["median_ms"] <= 120
-                           and isinstance(tm.get("sigma"), (int, float)) and 0.2 <= tm["sigma"] <= 0.8
-                           and isinstance(tm.get("burst_every"), int) and 3 <= tm["burst_every"] <= 12):
-                return False
-            if not (re.fullmatch(r"max-age=\d+; includeSubDomains(; preload)?", str(h.get("hsts", "")))
-                    and isinstance(h.get("csp", ""), str) and h.get("csp")
-                    and not re.search(r'["$\n\r{}]', h["csp"])
-                    and h.get("xfo") in ("SAMEORIGIN", "DENY")
-                    and isinstance(h.get("permissions", ""), str) and h.get("permissions")
-                    and not re.search(r'["$\n\r{}]', h["permissions"])
-                    and t.get("protocols") in ("h1 h2", "h1 h2 h3")
-                    and t.get("key_type") in ("p256", "p384")
-                    and t.get("min_version", "tls1.2") in ("tls1.2", "tls1.3")):
-                return False
         return (bool(re.fullmatch(r"[a-f0-9]{32,64}", c["key"]))
-                and bool(re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", c["sub"]))
-                and isinstance(c.get("tag"), str) and bool(c.get("tag")))
+                and bool(re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", c["sub"]))
+                and 3 <= len(c["sub"]) <= 64
+                and "/" + c["sub"] not in {c[k] for k in keys}
+                and isinstance(c.get("tag"), str)
+                and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", c["tag"])))
     except Exception:
         return False
 
-
 def load(path):
     try:
-        c = json.load(open(path))
+        with open(path) as fh:
+            c = json.load(fh)
         return c if valid(c) else None
     except Exception:
         return None
@@ -201,48 +243,73 @@ made = cfg is None
 if made:
     cfg = fresh()
 changed = False
-if not isinstance(cfg.get("web"), dict) or not (cfg["web"].get("headers") or {}).get("hsts"):
+# Repair optional sections in place (see valid()): an empty/incomplete section
+# used to pass validation and then export shared defaults forever, and a
+# corrupt value (ws_keepalive idle "x;evil", reuse lo>hi, nginx_backoff
+# "evil") was exported verbatim into boot.sh / nginx / xray config.
+if not _valid_web(cfg):
     cfg["web"] = webprofile.fresh()
-    changed = True
-elif not isinstance(cfg["web"].get("timing"), dict):
-    cfg["web"]["timing"] = webprofile.timing()
     changed = True
 if isinstance(cfg.get("transport"), dict) and isinstance(cfg["transport"].get("transport"), dict):
     cfg["transport"] = cfg["transport"]["transport"]
     changed = True
-if not isinstance(cfg.get("transport"), dict):
+if not _valid_transport(cfg):
     cfg["transport"] = _transport.fresh()
     changed = True
-if not isinstance(cfg.get("healing"), dict):
+if not _valid_healing(cfg):
     cfg["healing"] = _healing.fresh()
     changed = True
-if not isinstance(cfg.get("admin"), dict):
+if not _valid_admin(cfg):
     cfg["admin"] = _adminshape.fresh()
+    changed = True
+if not _is_int(cfg.get("site")):
+    cfg["site"] = 0
+    changed = True
+elif not 0 <= cfg["site"] < SITES:
+    cfg["site"] %= SITES        # WAVE_SITE must be a real persona index
+    changed = True
+if not isinstance(cfg.get("legacy"), bool):
+    cfg["legacy"] = bool(cfg.get("legacy"))
+    changed = True
+if not _is_int(cfg.get("version")):
+    cfg["version"] = 2
+    changed = True
+if "shape" in cfg and not (isinstance(cfg["shape"], str)
+                           and re.fullmatch(r"[a-z0-9]+:[a-z0-9]+", cfg["shape"])):
+    cfg.pop("shape", None)
     changed = True
 # ROTATE=1 (a deploy-time variable): mint a brand-new URL shape for this boot.
 # The old paths are kept in wave_identity.rotated-<n>.json so the previous links
 # can still be matched by the nginx legacy route, while every new subscription
 # uses the fresh shape.
-if str(os.environ.get("ROTATE", "")).strip() in ("1", "true", "yes") and not made:
+if str(os.environ.get("ROTATE", "")).strip().lower() in ("1", "true", "yes", "on") and not made:
+    _rotated = False
     try:
         import glob as _glob
-        prev = sorted(_glob.glob(F + ".rotated-*"))
-        _dst = f"{F}.rotated-{len(prev) + 1}"
-        _fd = os.open(_dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(_fd, "w") as _f:
-            json.dump(cfg, _f, indent=1)
-        for _old in sorted(_glob.glob(F + ".rotated-*"))[:-3]:
+        # numeric order: lexicographic sort put rotated-10 before rotated-8,
+        # so pruning deleted the newest backup and len()+1 reused old numbers
+        def _num(pth):
+            m = re.search(r"\.rotated-(\d+)$", pth)
+            return int(m.group(1)) if m else -1
+        prev = sorted(_glob.glob(F + ".rotated-*"), key=_num)
+        _dst = f"{F}.rotated-{(_num(prev[-1]) + 1) if prev else 1}"
+        write_private(_dst, json.dumps(cfg, indent=1), 0o600)
+        for _old in sorted(_glob.glob(F + ".rotated-*"), key=_num)[:-3]:
             try:
                 os.remove(_old)
             except Exception:
                 pass
-    except Exception:
-        pass
-    _shape = linkpath.fresh_shape(previous_fingerprint=cfg.get("shape"))
-    cfg.update(_shape["paths"])
-    cfg["shape"] = _shape["fingerprint"]
-    changed = True
-if not re.fullmatch(r"[a-f0-9]{32,64}", cfg.get("sig", "")):
+        _rotated = True
+    except Exception as e:
+        # do not rotate if the old shape could not be recorded: the legacy
+        # route would have nothing to match previous links against
+        print(f"[wave] WARNING: ROTATE skipped, could not save previous identity ({e})", file=sys.stderr)
+    if _rotated:
+        _shape = linkpath.fresh_shape(previous_fingerprint=cfg.get("shape"))
+        cfg.update(_shape["paths"])
+        cfg["shape"] = _shape["fingerprint"]
+        changed = True
+if not (isinstance(cfg.get("sig"), str) and re.fullmatch(r"[a-f0-9]{32,64}", cfg["sig"])):
     # an install from before the two-part cookie keeps its key (existing links stay
     # valid) and gets a fresh gateway half, so the cookie it hands out is new
     cfg["sig"] = h(24)
@@ -260,45 +327,38 @@ elif _pkey in _PERSONA_KEYS and cfg.get("site") != _PERSONA_KEYS[_pkey]:
 if made or changed or not os.path.exists(F) or not os.path.exists(F + ".bak"):
     try:
         os.makedirs(D, exist_ok=True)
+        # write_private: 0600 from the first byte and no symlink following.
+        # The old open(tmp,"w")+chmod left the cookie key briefly readable
+        # under a permissive umask and followed a pre-planted tmp symlink.
         for dst in (F, F + ".bak"):
-            tmp = dst + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(cfg, f, indent=1)
-                f.flush()
-                os.fsync(f.fileno())
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, dst)
+            write_private(dst, json.dumps(cfg, indent=1), 0o600)
     except Exception as e:
         print(f"[wave] WARNING: could not save identity ({e}); it changes on every restart until the volume works", file=sys.stderr)
 
 # --- optional overrides from the environment (never stored) ---
+_endpoints = {cfg[k] for k in ("panel", "core", "v", "m", "t", "u", "x", "s")}
 sub_env = (wave_env("SUB_PATH") or os.environ.get("XRAY_SUBSCRIPTION_PATH") or "").strip("/")
-if sub_env and re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", sub_env):
-    cfg["sub"] = sub_env
+if sub_env and re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", sub_env) and 3 <= len(sub_env) <= 64:
+    if "/" + sub_env in _endpoints:
+        print("[wave] WARNING: WAVE_SUB_PATH collides with the panel/endpoint paths -> ignored", file=sys.stderr)
+    else:
+        cfg["sub"] = sub_env
 pan_env = (wave_env("PANEL_PATH") or "").rstrip("/")
-if pan_env and PANEL_RE.match(pan_env):
-    cfg["panel"] = pan_env
+if pan_env and PANEL_RE.match(pan_env) and "//" not in pan_env:
+    if pan_env in _endpoints - {cfg["panel"]} or pan_env == "/" + cfg["sub"]:
+        print("[wave] WARNING: WAVE_PANEL_PATH collides with a subscription/endpoint path -> ignored", file=sys.stderr)
+    else:
+        cfg["panel"] = pan_env
 
 # The runtime copy is a convenience for the helpers; it must not be a requirement.
 # Importing this module (a test, a tool, a read-only checkout) should never fail or
 # leave a file behind just because /run is not writable.
 try:
     os.makedirs(RUN_DIR, exist_ok=True)
-    tmp = RUN + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, ensure_ascii=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, RUN)
+    write_private(RUN, json.dumps(cfg, ensure_ascii=False), 0o600)
     # the transport shape the runtime helpers read (runtime_build.py, route_sync.py)
-    tmp2 = RUN_DIR + "/transport.json.tmp"
-    with open(tmp2, "w") as f:
-        json.dump(cfg.get("transport") or {}, f, ensure_ascii=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp2, 0o600)
-    os.replace(tmp2, RUN_DIR + "/transport.json")
+    write_private(RUN_DIR + "/transport.json",
+                  json.dumps(cfg.get("transport") or {}, ensure_ascii=False), 0o600)
 except Exception as e:                       # noqa: BLE001 - the exports below still work
     print(f"[wave] note: runtime copy not written ({e})", file=sys.stderr)
 
