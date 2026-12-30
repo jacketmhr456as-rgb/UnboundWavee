@@ -34,7 +34,7 @@ jobs:
         run: |
           # with nothing listening it must FAIL (a probe that always says healthy is
           # worse than no probe), and with a stub answering it must pass
-          if WAVE_HEALTH_PORT=9 WAVE_ACCOUNT_PORT=9 ./healthcheck.sh; then echo "probe passed with nothing listening"; exit 1; fi
+          if WAVE_HEALTH_PORT=9 WAVE_ACCOUNT_PORT=9 sh ./healthcheck.sh; then echo "probe passed with nothing listening"; exit 1; fi
           python3 - <<'PY' &
           import http.server, socketserver, json
           class H(http.server.BaseHTTPRequestHandler):
@@ -46,7 +46,7 @@ jobs:
           PY
           sleep 1
           # point the probe at the stub: the account service line is what decides
-          WAVE_HEALTH_PORT=18090 WAVE_ACCOUNT_PORT=18090 ./healthcheck.sh
+          WAVE_HEALTH_PORT=18090 WAVE_ACCOUNT_PORT=18090 sh ./healthcheck.sh
 
       - name: nginx config (render + nginx -t)
         run: |
