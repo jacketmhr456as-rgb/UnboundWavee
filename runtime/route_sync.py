@@ -126,7 +126,7 @@ except Exception:
 _TT = (_T.get("transport") if isinstance(_T, dict) else None) or (_T if isinstance(_T, dict) else {})
 
 
-def base(path, address=None, sni=None, port=443, frag="", alpn="http/1.1", remark=LOCKED_REMARK, fp="chrome", mux=False):
+def base(path, address=None, sni=None, port=443, frag="", alpn="http/1.1", remark=LOCKED_REMARK, fp="chrome", mux=False, tag=None):
     sni = sni or DOMAIN
     own = VPS and sni == DOMAIN and (address or sni) in (DOMAIN, os.environ.get("WAVE_PUBLIC_IP") or DOMAIN)
     if own:
@@ -135,10 +135,14 @@ def base(path, address=None, sni=None, port=443, frag="", alpn="http/1.1", remar
          "security": "tls", "alpn": "http/1.1" if SAFE_PLAIN else alpn, "fingerprint": "chrome" if SAFE_FP else fp,
          "allowinsecure": False, "is_disabled": False, "mux_enable": bool(mux and MUX_ON and not SAFE_PLAIN),
          "fragment_setting": frag or None}   # explicit, so no config ever inherits a fragment by accident
-    if _TT.get("ws_heartbeat") and not NO_TRANSPORT_FIELDS:
-        h["heartbeatPeriod"] = _TT["ws_heartbeat"]
-    if _TT.get("ws_padding") and not NO_TRANSPORT_FIELDS:
-        h["xPaddingBytes"] = _TT["ws_padding"]
+    # heartbeat/padding are WebSocket fields. On XHTTP hosts xPaddingBytes would
+    # override the inbound's own padding window with the WS one and the server
+    # refuses padding outside its range; on HTTPUpgrade/Reality they are invalid.
+    if tag is None or tag in ("VLESS WS", "VMESS WS", "TROJAN WS") or tag == LOCKED_TAG:
+        if _TT.get("ws_heartbeat") and not NO_TRANSPORT_FIELDS:
+            h["heartbeatPeriod"] = _TT["ws_heartbeat"]
+        if _TT.get("ws_padding") and not NO_TRANSPORT_FIELDS:
+            h["xPaddingBytes"] = _TT["ws_padding"]
     return h
 
 def reality_hosts():
@@ -147,8 +151,6 @@ def reality_hosts():
         h = {"remark": name(label, REALITY_TAG), "address": TCP_DOMAIN, "port": TCP_PORT, "sni": REALITY_SNI, "host": "",
              "path": "", "security": "inbound_default", "alpn": "", "fingerprint": "chrome" if SAFE_FP else fp,
              "allowinsecure": False, "is_disabled": False, "mux_enable": bool(label in MUX and MUX_ON), "fragment_setting": None}
-        if _TT.get("ws_padding") and not NO_TRANSPORT_FIELDS:
-            h["xPaddingBytes"] = _TT["ws_padding"]
         out.append(h)
     return out
 
@@ -173,12 +175,12 @@ def _wanted(tag):
     n = lambda r: name(r, tag)
     if HAS_RAILWAY_DOMAIN and tag in tunnel_tags():
         for k, ip in enumerate(RELAY_IPS):                             # 🇮🇷 Iran relay = lowest ping
-            out.append(base(path, address=ip, port=RELAY_PORT, alpn=alpn, remark=n(R_RELAY + (f" {k + 1}" if len(RELAY_IPS) > 1 else ""))))
+            out.append(base(path, address=ip, port=RELAY_PORT, alpn=alpn, tag=tag, remark=n(R_RELAY + (f" {k + 1}" if len(RELAY_IPS) > 1 else ""))))
     if HAS_RAILWAY_DOMAIN:
         out.extend(direct(tag, path))                               # ⚡ straight to Railway: the 12 methods
         if tag in tunnel_tags():
             for k, d in enumerate(MIRRORS):                        # 🌐 same server, other domain names
-                out.append(base(path, address=d, sni=d, alpn=alpn, mux=True, remark=n(f"🌐 Mirror {k + 1}")))
+                out.append(base(path, address=d, sni=d, alpn=alpn, mux=True, tag=tag, remark=n(f"🌐 Mirror {k + 1}")))
     return out
 
 def tunnel_tags():
@@ -287,7 +289,7 @@ def direct(tag, path):
         mux = label in MUX and t not in XH_TAGS          # XHTTP has its own multiplexing
         if label == "🚀 Edge":
             label = REGION + " Rocket"
-        out.append(base(path, frag=frag_of(prof), alpn=alpn, fp=fp, remark=name(label, tag), mux=mux))
+        out.append(base(path, frag=frag_of(prof), alpn=alpn, fp=fp, remark=name(label, tag), mux=mux, tag=tag))
     return out
 
 CORE = ("remark", "address", "port", "sni", "host", "path", "security", "alpn", "fingerprint", "heartbeatPeriod", "xPaddingBytes")
