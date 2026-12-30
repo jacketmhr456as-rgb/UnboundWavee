@@ -5,9 +5,12 @@ Everything reads through wave_env() so the prefix lives in exactly one place.
 import os
 
 def wave_env(name, default=""):
-    """Read WAVE_<name>."""
+    """Read WAVE_<name>. An empty value means "not set": compose files and
+    deploy panels routinely pass WAVE_DATA_DIR= (etc.) for unset variables,
+    and honouring that literally turned DATA_DIR into "" (identity at
+    /wave_identity.json) instead of the documented default."""
     v = os.environ.get("WAVE_" + name)
-    return default if v is None else v
+    return default if not v else v
 
 
 def wave_int(name, default):
