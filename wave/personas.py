@@ -427,7 +427,19 @@ def pick(index, domain=""):
 
 def traffic_of(persona):
     """The traffic half of a persona, with sane fallbacks for missing keys."""
-    t = dict(persona.get("traffic") or {})
+    import copy
+    raw = persona.get("traffic") if isinstance(persona, dict) else None
+    # Deep copy: a shallow dict() shared the nested xmux/headers dicts with the
+    # module-level PERSONAS, so a caller tweaking its copy (runtime_build does
+    # adjust per-install values) silently rewrote the persona for every later
+    # caller in the process.
+    t = copy.deepcopy(raw) if isinstance(raw, dict) else {}
+    if not isinstance(t.get("xmux"), dict):
+        t.pop("xmux", None)         # present-but-wrong-type gets the fallback too
+    if not isinstance(t.get("headers"), dict):
+        t.pop("headers", None)
+    if not isinstance(t.get("tcp_keepalive"), dict):
+        t.pop("tcp_keepalive", None)
     t.setdefault("xmux", {"maxConcurrency": "4-8", "cMaxReuseTimes": "16-32", "hMaxRequestTimes": "120-300",
                           "hMaxReusableSecs": "600-1200", "hKeepAlivePeriod": 60})
     t.setdefault("padding", "100-800")
