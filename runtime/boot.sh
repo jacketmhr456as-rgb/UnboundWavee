@@ -320,6 +320,13 @@ def _num(name, pval, fb, lo=1, hi=100000):
     return max(lo, min(hi, v))   # a bad env value must not break nginx config
 rep["__MAXCONN__"] = str(_num("WAVE_MAXCONN", _t.get("max_conn"), 96))
 rep["__KEEPALIVE__"] = str(_num("WAVE_KEEPALIVE", _t.get("keepalive"), 180, 1, 3600))
+# admin/console shape from the install's identity (wave/adminshape.py): cookie
+# name, SameSite, max-age and the login rate limit differ per deploy
+rep["__CKNAME__"] = os.environ.get("WAVE_COOKIE_NAME") or "wave_k"
+rep["__COOKIE_MAP__"] = "cookie_" + rep["__CKNAME__"]
+rep["__CKSS__"] = os.environ.get("WAVE_COOKIE_SAME_SITE") or "Strict"
+rep["__CKAGE__"] = str(_num("WAVE_COOKIE_MAX_AGE", 43200, 3600, 604800))
+rep["__LGRATE__"] = str(_num("WAVE_LOGIN_RATE", 12, 4, 60))
 # brotli only when the module is really loaded (Debian package), gzip stays otherwise
 import glob
 _brotli = ""

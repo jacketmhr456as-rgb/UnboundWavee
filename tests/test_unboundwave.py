@@ -317,6 +317,59 @@ class TestHealing(unittest.TestCase):
             self.assertIn(name, src, f"watchdog does not read {name}")
 
 
+class TestAdminShape(unittest.TestCase):
+    """The per-deploy admin/console surface."""
+
+    def test_admin_shape_is_complete(self):
+        from wave import adminshape
+        a = adminshape.admin("seed-1")
+        self.assertTrue(a["prefix"].startswith("/"))
+        self.assertIn(a["depth"], (1, 2))
+        self.assertIn(a["cookie_name"], ("wave_k", "wave_session", "wave_auth", "wave_gate", "wave_access"))
+        self.assertIn(a["same_site"], ("Strict", "Lax"))
+        self.assertTrue(4 <= a["login_rate"] <= 60)
+        self.assertIn(a["cookie_max_age"], (21600, 43200, 86400))
+
+    def test_admin_shape_varies_between_deployments(self):
+        from wave import adminshape
+        shapes = {json.dumps(adminshape.admin(), sort_keys=True) for _ in range(15)}
+        self.assertGreater(len(shapes), 5, "admin shape is too uniform across installs")
+
+    def test_admin_shape_is_stable_for_one_seed(self):
+        from wave import adminshape
+        self.assertEqual(adminshape.admin("s1"), adminshape.admin("s1"))
+
+    def test_identity_stores_and_exports_the_admin_shape(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            import shlex
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("admin", cfg)
+            self.assertEqual(exports["WAVE_COOKIE_NAME"], cfg["admin"]["admin"]["cookie_name"])
+            self.assertEqual(exports["WAVE_LOGIN_RATE"], str(cfg["admin"]["admin"]["login_rate"]))
+
+    def test_nginx_template_uses_the_admin_placeholders(self):
+        import render_nginx
+        conf = render_nginx.render(cookie="wave_session", samesite="Lax", maxage="86400", loginrate="16")
+        self.assertIn("$cookie_wave_session:", conf)
+        self.assertIn("SameSite=Lax", conf)
+        self.assertIn("Max-Age=86400", conf)
+        self.assertIn("rate=16r/m", conf)
+        # and no unknown placeholders survive the render
+        self.assertNotIn("__COOKIE__", conf)
+        self.assertNotIn("__SAMESITE__", conf)
+        self.assertNotIn("__MAXAGE__", conf)
+        self.assertNotIn("__LOGINRATE__", conf)
+
+
 class TestCrypto(unittest.TestCase):
     def setUp(self):
         self.key = hashlib.sha256(b"unit-test-key").digest()

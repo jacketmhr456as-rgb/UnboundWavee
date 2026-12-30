@@ -29,6 +29,7 @@ from wave import linkpath  # noqa: E402
 from wave import webprofile  # noqa: E402
 from wave import transport as _transport  # noqa: E402
 from wave import healing as _healing  # noqa: E402
+from wave import adminshape as _adminshape  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -81,6 +82,8 @@ def fresh():
         "transport": _transport.fresh(),
         # per-deploy self-healing policy (wave/healing.py)
         "healing": _healing.fresh(),
+        # per-deploy admin/console shape (wave/adminshape.py)
+        "admin": _adminshape.fresh(),
         # Two halves: the key that signs gate cookies and a separate gateway half.
         # The cookie carries both; nginx compares the whole string, so neither half
         # alone opens the console and a leaked one does not replay the other.
@@ -129,6 +132,14 @@ def valid(c):
         if "web" in c:
             h = (c["web"] or {}).get("headers") or {}
             t = (c["web"] or {}).get("tls") or {}
+            ad = (c.get("admin") or {}).get("admin") or {}
+            if ad and not (ad.get("prefix", "").startswith("/") and len(ad["prefix"]) >= 2
+                           and ad.get("depth") in (1, 2)
+                           and ad.get("cookie_name", "").isidentifier()
+                           and ad.get("same_site") in ("Strict", "Lax")
+                           and isinstance(ad.get("login_rate"), int) and 4 <= ad["login_rate"] <= 60
+                           and ad.get("cookie_max_age") in (21600, 43200, 86400)):
+                return False
             hl = (c.get("healing") or {}).get("healing") or {}
             if hl and not (isinstance(hl.get("backup_every"), int) and 3600 <= hl["backup_every"] <= 604800
                            and isinstance(hl.get("backup_keep"), int) and 3 <= hl["backup_keep"] <= 30
@@ -197,6 +208,9 @@ if not isinstance(cfg.get("transport"), dict):
     changed = True
 if not isinstance(cfg.get("healing"), dict):
     cfg["healing"] = _healing.fresh()
+    changed = True
+if not isinstance(cfg.get("admin"), dict):
+    cfg["admin"] = _adminshape.fresh()
     changed = True
 # ROTATE=1 (a deploy-time variable): mint a brand-new URL shape for this boot.
 # The old paths are kept in wave_identity.rotated-<n>.json so the previous links
@@ -309,6 +323,10 @@ env = {
     "WAVE_NGINX_BACKOFF": str((cfg.get("healing") or {}).get("healing", {}).get("nginx_backoff", 30)),
     "WAVE_PANEL_FAIL_LIMIT": str((cfg.get("healing") or {}).get("healing", {}).get("panel_fail_limit", 3)),
     "WAVE_RAM_FIX_MIN_GAP": str((cfg.get("healing") or {}).get("healing", {}).get("ram_fix_min_gap", 900)),
+    "WAVE_COOKIE_NAME": (cfg.get("admin") or {}).get("admin", {}).get("cookie_name", "wave_k"),
+    "WAVE_COOKIE_SAME_SITE": (cfg.get("admin") or {}).get("admin", {}).get("same_site", "Strict"),
+    "WAVE_COOKIE_MAX_AGE": str((cfg.get("admin") or {}).get("admin", {}).get("cookie_max_age", 43200)),
+    "WAVE_LOGIN_RATE": str((cfg.get("admin") or {}).get("admin", {}).get("login_rate", 12)),
 }
 for k in ("core", "v", "m", "t", "u", "x", "s"):
     env["WAVE_P_" + k.upper()] = cfg[k]
