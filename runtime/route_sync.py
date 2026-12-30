@@ -97,7 +97,8 @@ MUX_ON = os.environ.get("WAVE_MUX", "0") == "1"
 # the fastest picks (Rocket, Lightning, Vortex, Warp Speed) stay WITHOUT Mux: one tunnel per connection = full download speed
 MUX = {"💫 Stream", "🔱 Ingest", "🌌 Secure Sync", "🛰 Primary"}
 SAFE_FP = False                                     # True after the panel refused a fingerprint value
-SAFE_PLAIN = False                                  # True if the panel refused even that: plain http/1.1, no mux (last safe step)
+SAFE_PLAIN = False
+NO_TRANSPORT_FIELDS = False   # True after panel 422 on heartbeat/padding fields                                  # True if the panel refused even that: plain http/1.1, no mux (last safe step)
 AVAILABLE = set()                                   # inbound tags this panel really has (filled from the panel every round)
 OLD_AUTO = {"🚀 Rocket", "👻 Ghost Anti-Filter", "💫 Hyper Drive", "🌪 Swift Shield", "🌀 Vortex", "🔱 Trident", "🥷 Ninja Stealth", "⚡ Lightning", "🌠 Meteor", "🔐 Vault Stream", "🌌 Nebula", "🛡 Vault Tunnel", "🛰 Reality Pulse", "🌑 Dark Matter"}      # names of older versions -> renamed
 
@@ -122,7 +123,7 @@ try:
     _T = json.load(open(os.environ.get("WAVE_RUN_DIR", "/run/wave") + "/transport.json"))
 except Exception:
     pass
-_TT = _T.get("transport") or {}
+_TT = (_T.get("transport") if isinstance(_T, dict) else None) or (_T if isinstance(_T, dict) else {})
 
 
 def base(path, address=None, sni=None, port=443, frag="", alpn="http/1.1", remark=LOCKED_REMARK, fp="chrome", mux=False):
@@ -134,9 +135,9 @@ def base(path, address=None, sni=None, port=443, frag="", alpn="http/1.1", remar
          "security": "tls", "alpn": "http/1.1" if SAFE_PLAIN else alpn, "fingerprint": "chrome" if SAFE_FP else fp,
          "allowinsecure": False, "is_disabled": False, "mux_enable": bool(mux and MUX_ON and not SAFE_PLAIN),
          "fragment_setting": frag or None}   # explicit, so no config ever inherits a fragment by accident
-    if _TT.get("ws_heartbeat"):
+    if _TT.get("ws_heartbeat") and not NO_TRANSPORT_FIELDS:
         h["heartbeatPeriod"] = _TT["ws_heartbeat"]
-    if _TT.get("ws_padding"):
+    if _TT.get("ws_padding") and not NO_TRANSPORT_FIELDS:
         h["xPaddingBytes"] = _TT["ws_padding"]
     return h
 
@@ -146,7 +147,7 @@ def reality_hosts():
         h = {"remark": name(label, REALITY_TAG), "address": TCP_DOMAIN, "port": TCP_PORT, "sni": REALITY_SNI, "host": "",
              "path": "", "security": "inbound_default", "alpn": "", "fingerprint": "chrome" if SAFE_FP else fp,
              "allowinsecure": False, "is_disabled": False, "mux_enable": bool(label in MUX and MUX_ON), "fragment_setting": None}
-        if _TT.get("ws_padding"):
+        if _TT.get("ws_padding") and not NO_TRANSPORT_FIELDS:
             h["xPaddingBytes"] = _TT["ws_padding"]
         out.append(h)
     return out
@@ -390,11 +391,12 @@ while True:
                     why = he.read().decode(errors="ignore")[:300]
                     print(f"[guard] panel rejected a host value ({he.code}): {why}", flush=True)
                     print("[guard] retrying with safe values (chrome, no fragment); every config keeps its name", flush=True)
-                    FRAG = ""; SAFE_FP = True
+                    FRAG = ""; SAFE_FP = True; NO_TRANSPORT_FIELDS = True
                     for tag in list(hosts):
                         if tag == LOCKED_TAG or ours(tag, hosts[tag]):
                             for h in hosts[tag]:
                                 h["fragment_setting"] = None; h["fingerprint"] = "chrome"
+                            h.pop("heartbeatPeriod", None); h.pop("xPaddingBytes", None)
                     try:
                         req("PUT", "/api/hosts", hosts, token=tok)
                     except urllib.error.HTTPError as he2:
