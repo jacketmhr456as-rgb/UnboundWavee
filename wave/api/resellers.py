@@ -62,28 +62,65 @@ def rs_load():
 
 
 def rs_save(d):
-    """atomic write of the data file AND of an identical backup copy (both always
-    hold the latest good state). Written under the new name only."""
+    """atomic write of the data file AND of an identical backup copy.
+
+    The backup is written FIRST and the main file last: the main file is the
+    commit point. Writing main first meant a failure on the backup raised
+    after the change was already committed, so a caller retrying (the gate
+    retries a burn commit) applied the same charge/burn a second time."""
     body = json.dumps(d, ensure_ascii=False, indent=1)
-    for path in (RS_FILE, RS_FILE + ".bak"):
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(body)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+    for path in (RS_FILE + ".bak", RS_FILE):
+        tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(body)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
         try:
             os.chmod(path, 0o600)
         except OSError:
             pass
+    try:                                    # make the renames themselves durable
+        dfd = os.open(os.path.dirname(RS_FILE) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
 
 
 def rs_meta(d, name):
     m = d.get(name) or {}
-    return {"title": str(m.get("title") or "")[:40], "max_users": int(m.get("max_users") or 0),
-            "quota": int(m.get("quota") or 0), "expire": int(m.get("expire") or 0),
-            "enabled": m.get("enabled", True) is not False, "note": str(m.get("note") or "")[:200],
-            "burned": int(m.get("burned") or 0), "created": int(m.get("created") or 0),
+    if not isinstance(m, dict):
+        raise StoreBroken("agency record is not an object")
+
+    def num(k):
+        v = m.get(k)
+        if v is None:
+            return 0
+        # a corrupt limit must fail CLOSED: int("abc") used to raise a bare
+        # ValueError (500s), a negative burned quietly refunded quota, and
+        # enabled=0/"false" read as enabled because it "is not False"
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")) or v < 0:
+            raise StoreBroken(f"agency field {k} is corrupt")
+        return int(v)
+
+    enabled = m.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise StoreBroken("agency field enabled is corrupt")
+    return {"title": str(m.get("title") or "")[:40], "max_users": num("max_users"),
+            "quota": num("quota"), "expire": num("expire"),
+            "enabled": enabled, "note": str(m.get("note") or "")[:200],
+            "burned": num("burned"), "created": num("created"),
             "killed": bool(m.get("killed")), "domain": str(m.get("domain") or "")[:253]}
 
 
@@ -167,6 +204,18 @@ def kill_sessions(db, admin, strict=False):
         admin.password_reset_at = now_naive() + (timedelta(seconds=1) if strict else timedelta(0))
 
 
+def _disable_users(db, admin):
+    """stop this reseller's users serving traffic (disable / expire).
+    Returns how many were newly disabled."""
+    GetDB, Admin, User = _db()
+    n = 0
+    for u in db.query(User).filter(User.admin_id == admin.id).all():
+        if str(getattr(u, "status", "")) not in ("disabled", "UserStatus.disabled"):
+            u.status = "disabled"
+            n += 1
+    return n
+
+
 def rs_list(caller):
     GetDB, Admin, User = _db()
     out = []
@@ -203,6 +252,8 @@ def rs_list(caller):
 
 def rs_clean(body, creating):
     def num(k, lo=0, hi=10 ** 15):
+        if isinstance(body.get(k), bool):
+            raise ValueError("bad_number")
         try:
             v = float(body.get(k) or 0)
         except Exception:
@@ -235,7 +286,9 @@ def rs_clean(body, creating):
         from wave.api.account import clean_domain
         f["domain"] = clean_domain(body.get("domain"))
     if "enabled" in body:
-        f["enabled"] = bool(body["enabled"])
+        if not isinstance(body["enabled"], bool):
+            raise ValueError("bad_enabled")   # bool("false") is True: a string must not re-enable a panel
+        f["enabled"] = body["enabled"]
     return f
 
 
@@ -251,6 +304,8 @@ def rs_create(caller, body):
     from passlib.context import CryptContext
     pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
     GetDB, Admin, User = _db()
+    if not isinstance(body.get("username", ""), str) or not isinstance(body.get("password", ""), str):
+        return 400, "bad_request"
     nu = str(body.get("username", "")).strip()
     np = str(body.get("password", ""))
     from wave.api.account import USER_RE, password_problem
@@ -265,6 +320,7 @@ def rs_create(caller, body):
         f = rs_clean(body, True)
     except ValueError as e:
         return 400, str(e)
+    hashed = pwd.hash(np)          # bcrypt outside the lock: it must not stall the gate
     with rs_lock, GetDB() as db:
         if db.query(Admin).filter(Admin.username == nu).first() is not None:
             return 409, "username_taken"
@@ -274,7 +330,7 @@ def rs_create(caller, body):
         rs_log(d, nu, caller["username"], "create")
         rs_save(d)
         try:
-            db.add(Admin(username=nu, hashed_password=pwd.hash(np), is_sudo=False))
+            db.add(Admin(username=nu, hashed_password=hashed, is_sudo=False))
             db.commit()
         except Exception:
             db.rollback()
@@ -293,6 +349,8 @@ def rs_update(caller, name, body):
         f = rs_clean(body, False)
     except ValueError as e:
         return 400, str(e)
+    if not isinstance(body.get("password") or "", str) or not isinstance(body.get("new_username") or "", str):
+        return 400, "bad_request"
     np = str(body.get("password") or "")
     if np:
         from wave.api.account import password_problem
@@ -306,7 +364,10 @@ def rs_update(caller, name, body):
             return 400, "bad_username"
         if nn == SYSTEM:
             return 403, "reserved"
-    with rs_lock, GetDB() as db:
+    hashed = pwd.hash(np) if np else None   # bcrypt outside the locks
+    # agency lock before rs_lock (the gate's order): a write already past the
+    # gate check must finish (and burn) under the old name/limits first
+    with agency_lock(name), rs_lock, GetDB() as db:
         a = db.query(Admin).filter(Admin.username == name).first()
         if a is None or a.is_sudo or name == SYSTEM:
             return 404, "not_found"
@@ -317,12 +378,14 @@ def rs_update(caller, name, body):
             # the new name would hand an unregistered admin an unbounded panel.
             # Fail closed; listing the resellers adopts it with defaults first.
             return 409, "register_missing"
+        if nn != name and db.query(Admin).filter(Admin.username == nn).first() is not None:
+            return 409, "username_taken"
         m = rs_meta(d, name)
         old = dict(m)
         m.update(f)
         notes = []
         if np:
-            a.hashed_password = pwd.hash(np)
+            a.hashed_password = hashed
             kill_sessions(db, a)
             notes.append("password")
         if nn != name:
@@ -331,6 +394,7 @@ def rs_update(caller, name, body):
             notes.append("rename:" + name + ">" + nn)
         if rs_state(m) != "active":
             kill_sessions(db, a, strict=True)
+            _disable_users(db, a)   # killed=True used to pre-empt rs_watch, so the users kept serving
             m["killed"] = True
         else:
             m["killed"] = False
@@ -358,6 +422,8 @@ def rs_charge(caller, name, body):
     GetDB, Admin, User = _db()
 
     def num(k, lo, hi):
+        if isinstance(body.get(k), bool):
+            raise ValueError("bad_number")
         try:
             v = float(body.get(k) or 0)
         except Exception:
@@ -371,11 +437,13 @@ def rs_charge(caller, name, body):
         return 400, str(e)
     if ad % 1 or au % 1:
         return 400, "bad_number"
-    with rs_lock, GetDB() as db:
+    with agency_lock(name), rs_lock, GetDB() as db:
         a = db.query(Admin).filter(Admin.username == name).first()
         if a is None or a.is_sudo or name == SYSTEM:
             return 404, "not_found"
         d = rs_load()
+        if name not in d:
+            return 409, "register_missing"   # defaults are "unlimited": never charge against them
         m = rs_meta(d, name)
         t = int(time.time())
         notes = []
@@ -409,11 +477,19 @@ def rs_charge(caller, name, body):
         m["killed"] = rs_state(m) != "active"
         if m["killed"]:
             kill_sessions(db, a, strict=True)
-        db.commit()
+            _disable_users(db, a)
+        before = json.loads(json.dumps(d))
         d[name] = dict(d.get(name) or {}, **m)
-        d[name].get("alerts", {}).clear()                 # fresh alerts after a charge
+        if isinstance(d[name].get("alerts"), dict):
+            d[name]["alerts"].clear()                     # fresh alerts after a charge
         rs_log(d, name, caller["username"], "charge:" + " ".join(notes))
-        rs_save(d)
+        rs_save(d)          # register first, like update/delete: a failed save changes nothing
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            rs_save(before)
+            raise
     _who_cache.clear()
     print(f"[reseller] '{caller['username']}' charged '{name}': {' '.join(notes)}", flush=True)
     return 200, {"ok": True}
@@ -428,7 +504,7 @@ def rs_history(name):
 
 def rs_delete(caller, name):
     GetDB, Admin, User = _db()
-    with rs_lock, GetDB() as db:
+    with agency_lock(name), rs_lock, GetDB() as db:
         a = db.query(Admin).filter(Admin.username == name).first()
         if a is None or a.is_sudo or name == SYSTEM:
             return 404, "not_found"
@@ -462,6 +538,9 @@ def rs_me(caller):
         if a is None:
             return 404, "not_found"
         d = rs_load()
+        if not a.is_sudo and a.username != SYSTEM and a.username not in d:
+            adopt(a.username, by=caller["username"])   # same defaults the gate would apply
+            d = rs_load()
         m = rs_meta(d, a.username)
         u = usage_of(db, a)
     return 200, {"ok": True, "username": a.username, "sudo": bool(a.is_sudo),
@@ -551,21 +630,24 @@ def rs_watch():
                 dirty = False
                 for name in list(d):
                     m = rs_meta(d, name)
-                    if rs_state(m) != "active" and not m["killed"]:
+                    if rs_state(m) != "active":
+                        # check the users even when killed is already set: an
+                        # update/charge that disabled the panel used to set
+                        # killed=True without stopping its users, and this loop
+                        # then skipped it forever
                         GetDB, Admin, User = _db()
+                        stopped = 0
                         with GetDB() as db:
                             a = db.query(Admin).filter(Admin.username == name).first()
                             if a is not None and not a.is_sudo:
-                                kill_sessions(db, a, strict=True)
-                                # the reseller's users stop too: an expired or
-                                # disabled panel must not keep serving traffic
-                                for u in db.query(User).filter(User.admin_id == a.id).all():
-                                    if str(getattr(u, "status", "")) not in ("disabled", "UserStatus.disabled"):
-                                        u.status = "disabled"
+                                if not m["killed"]:
+                                    kill_sessions(db, a, strict=True)
+                                stopped = _disable_users(db, a)
                                 db.commit()
-                        d[name]["killed"] = True
-                        dirty = True
-                        print(f"[reseller] '{name}' is {rs_state(m)} -> logged out", flush=True)
+                        if not m["killed"] or stopped:
+                            d[name]["killed"] = True
+                            dirty = True
+                            print(f"[reseller] '{name}' is {rs_state(m)} -> logged out, {stopped} users stopped", flush=True)
                 if dirty:
                     rs_save(d)
             _who_cache.clear()
@@ -624,10 +706,9 @@ def _uname(path):
         seg = parts[-1]
     else:
         seg = ""
-    try:
-        return urllib.parse.unquote(seg, errors="ignore")
-    except Exception:
-        return seg
+    # the path reaching here is already decoded once by normalize_path;
+    # decoding again would look up a different user than the panel edits
+    return seg
 
 
 def reseller_of(auth):
@@ -710,7 +791,11 @@ def login_wait(keys):
         t = time.time()
         wait = gwait
         for k in keys:
-            f = _lf[k] = [x for x in _lf.get(k, []) if t - x < LOGIN_WINDOW]
+            if k not in _lf:
+                continue          # checking must not grow the table (rotating names/IPs)
+            f = _lf[k] = [x for x in _lf[k] if t - x < LOGIN_WINDOW]
+            if not f:
+                del _lf[k]
             if len(f) >= LOGIN_MAX:
                 wait = max(wait, f[-LOGIN_MAX] + LOGIN_WINDOW - t)
         if len(_lf) > 5000:
@@ -736,6 +821,10 @@ def login_ok(keys):
 
 def login_failed(keys, ip=None):
     global _gfail
+    if len(_lf_alerted) > 5000:            # alert bookkeeping must not grow without limit
+        cutoff = time.time() - 1800
+        for k in [k for k, v in _lf_alerted.items() if v < cutoff]:
+            _lf_alerted.pop(k, None)
     with _gfl:
         now = time.time()
         # keyed by address: repeated attempts from one place count once, so a
@@ -766,7 +855,7 @@ def _next_plan_deny(data, m):
     if m["expire"]:
         try:
             np_exp = int(float(np_.get("expire") or 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             np_exp = 0
         if not np_exp or np_exp > int(m["expire"]):
             return 403, MSG["expire_cap"].format(t=time.strftime("%Y-%m-%d", time.localtime(int(m["expire"]))))
@@ -779,15 +868,13 @@ _SENSITIVE_PREFIXES = ("/api/admins", "/api/admin/", "/api/core", "/api/node",
 
 
 def normalize_path(path):
-    """Decode percent-encoding and collapse slashes/dot-segments so the gate
-    judges the same path the panel routes. Without this, /api/core/%63onfig
-    slipped past the sensitive-read list."""
-    p = path or "/"
-    for _ in range(3):
-        q = urllib.parse.unquote(p)
-        if q == p:
-            break
-        p = q
+    """Decode percent-encoding ONCE and collapse slashes/dot-segments so the
+    gate judges the same path the panel routes. Without this,
+    /api/core/%63onfig slipped past the sensitive-read list. Decoding more
+    than once judged a DIFFERENT path than the panel: /api/user/a%2520b is
+    the user "a%20b" to the panel, but triple-decoding made the gate look up
+    "a b", find nobody, and wave the write through with no quota check."""
+    p = urllib.parse.unquote(path or "/")
     p = p.replace("\\", "/")
     parts = []
     for seg in p.split("/"):
@@ -1009,10 +1096,27 @@ def gate_check(method, path, auth, body, want_ws=False):
     if m["quota"] and cur is not None and (is_reset or status_flip) \
             and str(getattr(cur, "data_limit_reset_strategy", "") or "no_reset") != "no_reset":
         return 403, MSG["reset_strategy"]
-    if m["quota"] and (method == "POST" or "data_limit" in data or status_flip or on_hold_set):
+    is_revoke = bool(re.match(r"^/api/user/[^/]+/revoke_sub$", path)) and method == "POST"
+    if m["quota"] and not is_revoke and (method == "POST" or "data_limit" in data or status_flip or on_hold_set):
+        # revoke_sub grants nothing, so it is never quota-checked: an
+        # over-quota reseller must still be able to cut a subscription off
+        if is_reset and cur is not None:
+            # reset ignores any data_limit in the body (the panel endpoint
+            # does), keeps the row's limit, zeroes used, and burn_commit adds
+            # the used traffic to "burned". The charge afterwards is
+            # limit + used, not max(limit, used): checking only the latter
+            # let a 100 GB panel reset a 100/90 GB user and end up charged
+            # 190 GB. A body data_limit must not shrink the checked figure.
+            if not int(cur.data_limit or 0):
+                return 403, MSG["unlimited"]
+            new = int(cur.data_limit or 0) + int(getattr(cur, "used_traffic", 0) or 0)
+            charge = u["charge"] + m["burned"] - max(int(cur.data_limit or 0), int(getattr(cur, "used_traffic", 0) or 0))
+            if charge + new > m["quota"]:
+                return 403, MSG["quota"].format(left=size_txt(max(0, m["quota"] - charge)))
+            return None
         try:
             new = int(float(data.get("data_limit") or 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None                               # not a number: the panel shows its own validation error
         if is_active_next:
             # A "next plan" is charged by the allowance that plan will grant — a
@@ -1049,13 +1153,16 @@ def _parse_when(v):
     as an epoch integer). Guessing wrong here means a hold that outlives the panel.
     """
     if isinstance(v, (int, float)):
-        return int(v)
+        try:
+            return int(v)
+        except (ValueError, OverflowError):   # NaN / Infinity from a JSON body
+            return None
     s = str(v).strip()
     if not s:
         return None
     try:                                     # pure number of seconds
         return int(float(s))
-    except ValueError:
+    except (ValueError, OverflowError):
         pass
     try:                                     # ISO datetime, with or without a zone
         txt = s.replace("Z", "+00:00")
@@ -1099,12 +1206,12 @@ def _expiry_of(data, current=None, cap=None):
         if raw not in (None, "", 0, "0"):
             try:
                 exp = int(float(raw))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 exp = 0
 
     try:
         secs = int(float(data.get("on_hold_expire_duration") or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         secs = 0
     raw_to = data.get("on_hold_timeout")
     # a null timeout in an ordinary edit is not a hold; it only matters when a
@@ -1169,24 +1276,26 @@ def burn_before(method, path, auth):
     if not ((method == "DELETE" and re.match(r"^/api/user/[^/]+$", path)) or (method == "POST" and re.match(r"^/api/user/[^/]+/(reset|active-next)$", path))):
         return None
     r = reseller_of(auth)
-    if not r or not r[1]["quota"]:
+    if not r or not r[1] or not r[1]["quota"]:
         return None
     uname = _uname(path)
     GetDB, Admin, User = _db()
     with GetDB() as db:
         a = db.query(Admin).filter(Admin.username == r[0]).first()
         u = db.query(User).filter(User.username == uname, User.admin_id == a.id).first() if a else None
-        return (r[0], int(getattr(u, "used_traffic", 0) or 0)) if u else None
+        return (r[0], max(0, int(getattr(u, "used_traffic", 0) or 0))) if u else None
 
 
 def burn_commit(b):
-    if not b or not b[1]:
+    if not b or not b[1] or b[1] < 0:
         return
     with rs_lock:
         d = rs_load()
         if b[0] in d:
             d[b[0]]["burned"] = int(d[b[0]].get("burned") or 0) + b[1]
             rs_save(d)
+        else:
+            print(f"[gate] burn for '{b[0]}' dropped: no register record", flush=True)
 
 
 _alocks, _alocks_l = {}, threading.Lock()
