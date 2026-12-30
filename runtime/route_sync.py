@@ -2,14 +2,14 @@
 # 1) Locked inbound: every route is forced and reverted within 20s if anyone edits it
 # 2) Other inbounds: get the same full route set automatically and are kept in sync,
 #    as long as they still look like ours. Rename a host in the panel and the guard leaves it alone.
-# Every config is a plain numbered name: WAVE1, WAVE2, ... (same order per inbound; the apps still pick
+# Every config is a plain numbered name: UnboundWavee 1, UnboundWavee 2, ... (same order per inbound; the apps still pick
 #   the fastest one with their ping test)
 import json, os, time, urllib.error, urllib.request, urllib.parse
 
 API = "http://127.0.0.1:8000"
 LOCKED_TAG = (os.environ.get("WAVE_TAG") or "").strip() or json.load(open(os.environ.get("RT", "/opt") + "/anchor.json"))["tag"]
-LOCKED_REMARK = (os.environ.get("WAVE_BRAND") or "Unbound Wave").strip()[:24] or "Unbound Wave"   # every config name starts with this
-OLD_REMARKS = tuple(r for r in ("Wave", "WAVE") if r != LOCKED_REMARK)   # older names -> renamed automatically
+LOCKED_REMARK = "UnboundWavee"   # every config name: UnboundWavee 1, UnboundWavee 2, ...
+OLD_REMARKS = tuple(r for r in ("Wave", "WAVE", "Unbound Wave") if r != LOCKED_REMARK)   # older names -> renamed automatically
 DOMAIN = os.environ.get("PANEL_DOMAIN") or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
 def _list(name, default=""):
     return [x.strip() for x in os.environ.get(name, default).replace(" ", ",").split(",") if x.strip()]
@@ -111,10 +111,10 @@ HAS_RAILWAY_DOMAIN = bool(DOMAIN)
 
 _NOS = {}
 def name(route, tag):
-    # numbered names: WAVE1, WAVE2, ... one number per route (routes never repeat across inbounds)
+    # numbered names: UnboundWavee 1, UnboundWavee 2, ... one number per route (routes never repeat across inbounds)
     if route not in _NOS:
         _NOS[route] = len(_NOS) + 1
-    return f"{LOCKED_REMARK}{_NOS[route]}"
+    return f"{LOCKED_REMARK} {_NOS[route]}"
 
 # the per-deploy transport shape (wave/transport.py): WS heartbeat + body padding
 # that go into the share link, so the client config matches the server's rhythm
@@ -305,7 +305,7 @@ def ours(tag, lst):
     """Still managed by us: every host has our name (numbered or an old auto name) and our path."""
     p = {(PATHS.get(tag) or "").split("?")[0], OLD_PATHS.get(tag, "")} - {""}
     pre = tuple(r + " ✦ " for r in (LOCKED_REMARK,) + OLD_REMARKS)
-    num = _re.compile(r"^(?:{0})\d{{1,3}}$".format("|".join(_re.escape(x) for x in (LOCKED_REMARK,) + OLD_REMARKS)))
+    num = _re.compile(r"^(?:{0}) ?\d{{1,3}}$".format("|".join(_re.escape(x) for x in (LOCKED_REMARK,) + OLD_REMARKS)))
     def named(h):
         r = str(h.get("remark") or "")
         return h.get("remark") in OLD_AUTO | {LOCKED_REMARK} | set(OLD_REMARKS) or r.startswith(pre) or bool(num.match(r))
