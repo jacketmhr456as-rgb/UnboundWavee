@@ -190,7 +190,7 @@ if os.environ.get("WAVE_FAST", "1") != "0":
             hi = max(hi, 4 + int(big * 16))                   # heavy personas burst more
             lo = max(2, min(lo, hi - 1))
             XMUX["maxConcurrency"] = f"{lo}-{hi}"
-        for _tag, _port, _key, _mode in (("VMESS XHTTP", 2008, "X", "packet-up"), ("VMESS XHTTP SU", 2009, "S", "stream-up")):
+        for _tag, _port, _key, _mode in (("VMESS XHTTP", 2008, "X", "auto"), ("VMESS XHTTP SU", 2009, "S", "auto")):  # auto accepts packet-up/stream-up/stream-one; a fixed stream-up server rejects auto clients (TLS auto = packet-up)
             extra.append({"tag": _tag, "listen": "127.0.0.1", "port": _port, "protocol": "vmess",
                           "settings": {"clients": [], "disableInsecureEncryption": True},
                           "streamSettings": {"network": "xhttp", "security": "none",
@@ -277,8 +277,8 @@ _ws_pad = (_TT.get("ws_padding") or "").strip()
 if _ws_pad and re.fullmatch(r"\d{1,5}-\d{1,5}", _ws_pad):
     for _i in [locked] + base.get("inbounds", []) + extra:
         _ss = _i.get("streamSettings") or {}
-        if _ss.get("network") in ("ws", "httpupgrade"):
-            for _k in ("wsSettings", "httpupgradeSettings"):
+        if _ss.get("network") == "ws":
+            for _k in ("wsSettings",):
                 if isinstance(_ss.get(_k), dict):
                     _ss[_k].setdefault("xPaddingBytes", _ws_pad)
 
