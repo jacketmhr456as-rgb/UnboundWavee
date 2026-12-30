@@ -385,7 +385,7 @@ def watch():
                 last_backup = time.time()
             except Exception as e:
                 log(f"backup failed: {e}")
-                last_backup = time.time() - 86400 + 3600   # try again in an hour, not tomorrow
+                last_backup = time.time() - BK_EVERY + min(3600, BK_EVERY // 2)   # retry within the cadence
         # nginx
         if not up(PORTS["nginx"]):
             log("nginx down -> restarting nginx")
