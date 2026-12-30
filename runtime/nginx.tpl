@@ -288,6 +288,9 @@ server {
   # ---------------------------------------------------------------- panel (secret path + cookie)
   location = __PANEL__ { return 302 __PANEL__/; }
   location ^~ __PANEL__/ {
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries 3;
+    proxy_next_upstream_timeout 10s;
     add_header Set-Cookie "__CKNAME__=__KEY__; Path=/; Max-Age=__CKAGE__; HttpOnly; Secure; SameSite=__CKSS__" always;
     add_header Cache-Control "no-store" always;
     add_header X-Robots-Tag "noindex, nofollow" always;
@@ -337,6 +340,8 @@ server {
   }
   # the panel's own scripts and icons (Marzban serves them on /statics/)
   location ^~ /statics/ {
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries 3;
     if ($wave_auth = 0) { return 404; }
     proxy_pass http://127.0.0.1:8000;
     proxy_set_header Host $host;
