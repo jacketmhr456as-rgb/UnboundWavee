@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
@@ -32,8 +33,18 @@ SRC = os.environ.get("BUNDLE_PATH", "/opt/bundle.dat")
 OUT = os.environ.get("BUNDLE_OUT", "/opt")
 
 # a bundle is a handful of text files; anything bigger is an attack or a mistake
-MAX_BUNDLE = int(os.environ.get("BUNDLE_MAX_BYTES") or 4 * 1024 * 1024)     # 4 MB base64
-MAX_PLAIN = int(os.environ.get("BUNDLE_MAX_PLAIN") or 8 * 1024 * 1024)      # 8 MB after gunzip
+def _limit(name, default):
+    try:
+        v = int(os.environ.get(name) or default)
+    except ValueError:
+        raise SystemExit(f"[core] {name} must be a number")
+    if v <= 0:
+        raise SystemExit(f"[core] {name} must be positive")
+    return v
+
+
+MAX_BUNDLE = _limit("BUNDLE_MAX_BYTES", 4 * 1024 * 1024)     # 4 MB base64
+MAX_PLAIN = _limit("BUNDLE_MAX_PLAIN", 8 * 1024 * 1024)      # 8 MB after gunzip
 # only these names may be restored; a name with a slash or a dot-dot could write
 # outside OUT, which is exactly what the loader must never allow
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -48,9 +59,12 @@ def candidates():
     for p in ("/opt/bundle.key", os.path.join(_HERE, "bundle.key"), os.path.join(_ROOT, "bundle.key")):
         if p and os.path.exists(p):
             v = open(p, encoding="utf-8").read().strip()
-            if v:
-                out.append((v, True))
-                break
+            if not v:
+                # an empty key file is a configured key that lost its value;
+                # silently falling back to the public default would hide it
+                raise SystemExit(f"[core] bundle key file {p} is empty")
+            out.append((v, True))
+            break
     explicit = any(e for _, e in out)
     if not explicit:
         # the public defaults are only a fallback for an image built without a key.
@@ -87,14 +101,22 @@ def write_private(path, text):
     """
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, mode=0o755, exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    # unpredictable temp name, O_EXCL: a pre-planted symlink at a fixed
+    # path + ".tmp" must not redirect the write
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".hydrate-", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def main():
