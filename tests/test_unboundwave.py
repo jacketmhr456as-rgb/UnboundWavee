@@ -66,6 +66,327 @@ class TestPersonas(unittest.TestCase):
         self.assertIn("interval", t["tcp_keepalive"])
 
 
+class TestLinkPath(unittest.TestCase):
+    """The per-deploy URL shape: fresh, coherent, never a shared template."""
+
+    def test_shape_is_fresh_and_complete(self):
+        from wave import linkpath
+        s = linkpath.build()
+        self.assertEqual(set(s["paths"]), {"core", "v", "m", "t", "u", "x", "s"})
+        for p in s["paths"].values():
+            self.assertRegex(p, r"^/[A-Za-z0-9/_-]{3,120}$")
+        self.assertIn(":", s["fingerprint"])
+
+    def test_two_builds_do_not_repeat_the_shape(self):
+        from wave import linkpath
+        shapes = {linkpath.build()["fingerprint"] for _ in range(30)}
+        self.assertGreater(len(shapes), 6, "the shape pool is too narrow per install")
+
+    def test_seeded_build_is_deterministic(self):
+        from wave import linkpath
+        self.assertEqual(linkpath.build("seed-1"), linkpath.build("seed-1"))
+        self.assertNotEqual(linkpath.build("seed-1"), linkpath.build("seed-2"))
+
+    def test_paths_within_one_install_are_unique(self):
+        from wave import linkpath
+        s = linkpath.build()
+        self.assertEqual(len(set(s["paths"].values())), 7)
+
+    def test_queries_are_attached_without_breaking_the_path(self):
+        from wave import linkpath
+        s = linkpath.build()
+        q = linkpath.with_queries(s["paths"], seed="q1")
+        for k, v in q.items():
+            base = v.split("?")[0]
+            self.assertEqual(base, s["paths"][k])
+        self.assertIn("ed=", "".join(q.values()) + "".join(linkpath.with_queries(
+            s["paths"], seed="q2").values()))
+
+    def test_fresh_shape_avoids_the_previous_fingerprint(self):
+        from wave import linkpath
+        prev = linkpath.build()["fingerprint"]
+        self.assertNotEqual(linkpath.fresh_shape(prev)["fingerprint"], prev)
+
+    def test_identity_stores_the_shape(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = dict(re.findall(r"export (WAVE_\w+)='?([^'\s]+)'?", p.stdout))
+            self.assertRegex(exports.get("WAVE_PATH_SHAPE", ""), r"^[a-z0-9]+:[a-z0-9]+$")
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertEqual(len({cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")}), 7)
+
+
+class TestWebProfile(unittest.TestCase):
+    """The per-deploy web-edge fingerprint: headers + TLS policy."""
+
+    def test_headers_are_complete_and_nginx_safe(self):
+        from wave import webprofile
+        h = webprofile.headers("seed-1")
+        self.assertRegex(h["hsts"], r"^max-age=\d+; includeSubDomains(; preload)?$")
+        self.assertIn("frame-ancestors", h["csp"])
+        self.assertNotIn('"', h["csp"])
+        self.assertIn(h["xfo"], ("SAMEORIGIN", "DENY"))
+        self.assertRegex(h["permissions"], r"^[a-z-]+=\(\)")
+        self.assertNotIn("\n", h["permissions"])
+
+    def test_headers_vary_between_deployments(self):
+        from wave import webprofile
+        blocks = {json.dumps(webprofile.headers(), sort_keys=True) for _ in range(20)}
+        self.assertGreater(len(blocks), 5, "header set is too uniform across installs")
+
+    def test_headers_are_stable_for_one_seed(self):
+        from wave import webprofile
+        self.assertEqual(webprofile.headers("s"), webprofile.headers("s"))
+
+    def test_tls_policy_is_valid(self):
+        from wave import webprofile
+        t = webprofile.tls("seed-1")
+        self.assertIn(t["protocols"], ("h1 h2", "h1 h2 h3"))
+        self.assertIn(t["key_type"], ("p256", "p384"))
+        self.assertIn(t["min_version"], ("tls1.2", "tls1.3"))
+
+    def test_identity_stores_and_exports_the_profile(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            import shlex
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("web", cfg)
+            self.assertEqual(exports["WAVE_HSTS"], cfg["web"]["headers"]["hsts"])
+            self.assertEqual(exports["WAVE_XFO"], cfg["web"]["headers"]["xfo"])
+            self.assertEqual(exports["WAVE_TLS_MIN"], cfg["web"]["tls"]["min_version"])
+
+
+class TestTiming(unittest.TestCase):
+    """The answer rhythm: burst, quiet window, slow tail, per-deploy values."""
+
+    def test_burst_counter_advances_even_with_zero_median(self):
+        from wave import timing
+        t = timing.Timing(median_ms=0, burst_every=6, quiet=(2.0, 2.0))
+        ds = [t.next_delay() for _ in range(8)]
+        self.assertAlmostEqual(ds[5], 2.0)
+        self.assertEqual(ds[0], 0.0)
+
+    def test_quiet_window_lands_on_the_burst_every_nth_answer(self):
+        from wave import timing
+        t = timing.Timing(median_ms=0, burst_every=4, quiet=(5.0, 5.0))
+        ds = [t.next_delay() for _ in range(9)]
+        self.assertEqual([i for i, d in enumerate(ds) if d >= 4.0], [3, 7])
+
+    def test_latency_is_log_normal_with_a_thin_tail(self):
+        from wave import timing
+        t = timing.Timing(median_ms=55, burst_every=0, quiet=(1, 1))
+        ds = [t.next_delay() for _ in range(400)]
+        ds.sort()
+        self.assertLess(ds[len(ds) // 2], 0.2)             # typical answer stays fast
+        self.assertGreater(ds[-1], 0.05)
+        self.assertLess(ds[int(len(ds) * 0.98)], 0.6)      # jitter itself is capped
+
+    def test_no_jitter_when_median_is_zero(self):
+        from wave import timing
+        t = timing.Timing(median_ms=0, burst_every=0)
+        self.assertEqual(t.next_delay(), 0.0)
+
+    def test_persona_quiet_window_is_used(self):
+        from wave import timing
+        lo, hi = timing._persona_burst()
+        self.assertGreater(hi, lo)
+        self.assertGreaterEqual(lo, 1.0)
+
+    def test_per_deploy_timing_profile_is_valid(self):
+        from wave import webprofile
+        for seed in ("a", "b", "c"):
+            tm = webprofile.timing(seed)
+            self.assertTrue(20 <= tm["median_ms"] <= 120)
+            self.assertTrue(0.2 <= tm["sigma"] <= 0.8)
+            self.assertTrue(3 <= tm["burst_every"] <= 12)
+
+    def test_server_uses_the_shared_timing_module(self):
+        src = open(os.path.join(ROOT, "wave", "api", "server.py"), encoding="utf-8").read()
+        self.assertIn("_timing.default().sleep()", src)
+        self.assertNotIn("random.gauss(", src)
+
+
+class TestTransport(unittest.TestCase):
+    """The per-deploy WS / HTTPUpgrade transport shape."""
+
+    def test_transport_is_complete(self):
+        from wave import transport
+        t = transport.transport("seed-1")
+        self.assertGreaterEqual(t["ws_heartbeat"], 10)
+        self.assertRegex(t["ws_padding"], r"^\d{1,5}-\d{1,5}$")
+        self.assertIn("idle", t["ws_keepalive"])
+        self.assertIn("interval", t["ws_keepalive"])
+        self.assertIn("lo", t["httpupgrade_reuse"])
+        self.assertIn("hi", t["httpupgrade_reuse"])
+
+    def test_transport_varies_between_deployments(self):
+        from wave import transport
+        shapes = {json.dumps(transport.transport(), sort_keys=True) for _ in range(12)}
+        self.assertGreater(len(shapes), 5, "transport shape is too uniform across installs")
+
+    def test_transport_is_stable_for_one_seed(self):
+        from wave import transport
+        self.assertEqual(transport.transport("s1"), transport.transport("s1"))
+
+    def test_identity_stores_and_exports_the_transport(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            import shlex
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("transport", cfg)
+            self.assertEqual(exports["WAVE_WS_HEARTBEAT"], str(cfg["transport"]["transport"]["ws_heartbeat"]))
+            # and the runtime helpers get their own copy
+            rt = json.load(open(os.path.join(r, "transport.json")))
+            self.assertEqual(rt["transport"], cfg["transport"])
+
+    def test_runtime_build_uses_the_transport_shape(self):
+        src = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
+        self.assertIn("transport.json", src)
+        self.assertIn("ws_keepalive", src)
+
+    def test_route_sync_carries_the_shape_in_share_links(self):
+        src = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        self.assertIn("heartbeatPeriod", src)
+        self.assertIn("xPaddingBytes", src)
+
+
+class TestHealing(unittest.TestCase):
+    """The per-deploy self-healing policy."""
+
+    def test_policy_is_complete_and_in_range(self):
+        from wave import healing
+        p = healing.policy("seed-1")
+        self.assertTrue(3600 <= p["backup_every"] <= 604800)
+        self.assertTrue(3 <= p["backup_keep"] <= 30)
+        self.assertTrue(80 <= p["ram_limit"] <= 99)
+        self.assertTrue(30 <= p["xray_cooldown"] <= 600)
+        self.assertTrue(2 <= p["deep_every"] <= 8)
+        self.assertTrue(10 <= p["nginx_backoff"] <= 120)
+        self.assertTrue(2 <= p["panel_fail_limit"] <= 5)
+        self.assertTrue(300 <= p["ram_fix_min_gap"] <= 3600)
+
+    def test_policy_varies_between_deployments(self):
+        from wave import healing
+        policies = {json.dumps(healing.policy(), sort_keys=True) for _ in range(15)}
+        self.assertGreater(len(policies), 4, "healing policy is too uniform across installs")
+
+    def test_policy_is_stable_for_one_seed(self):
+        from wave import healing
+        self.assertEqual(healing.policy("s1"), healing.policy("s1"))
+
+    def test_identity_stores_and_exports_the_policy(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            import shlex
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("healing", cfg)
+            self.assertEqual(exports["WAVE_BK_EVERY"], str(cfg["healing"]["healing"]["backup_every"]))
+            self.assertEqual(exports["WAVE_RAM_LIMIT"], str(cfg["healing"]["healing"]["ram_limit"]))
+
+    def test_watchdog_reads_the_policy(self):
+        src = open(os.path.join(ROOT, "runtime", "watchdog.py"), encoding="utf-8").read()
+        for name in ("WAVE_BK_EVERY", "WAVE_BK_KEEP", "WAVE_RAM_LIMIT", "WAVE_XRAY_COOLDOWN",
+                     "WAVE_DEEP_EVERY", "WAVE_NGINX_BACKOFF", "WAVE_PANEL_FAIL_LIMIT", "WAVE_RAM_FIX_MIN_GAP"):
+            self.assertIn(name, src, f"watchdog does not read {name}")
+
+
+class TestAdminShape(unittest.TestCase):
+    """The per-deploy admin/console surface."""
+
+    def test_admin_shape_is_complete(self):
+        from wave import adminshape
+        a = adminshape.admin("seed-1")
+        self.assertTrue(a["prefix"].startswith("/"))
+        self.assertIn(a["depth"], (1, 2))
+        self.assertIn(a["cookie_name"], ("wave_k", "wave_session", "wave_auth", "wave_gate", "wave_access"))
+        self.assertIn(a["same_site"], ("Strict", "Lax"))
+        self.assertTrue(4 <= a["login_rate"] <= 60)
+        self.assertIn(a["cookie_max_age"], (21600, 43200, 86400))
+
+    def test_admin_shape_varies_between_deployments(self):
+        from wave import adminshape
+        shapes = {json.dumps(adminshape.admin(), sort_keys=True) for _ in range(15)}
+        self.assertGreater(len(shapes), 5, "admin shape is too uniform across installs")
+
+    def test_admin_shape_is_stable_for_one_seed(self):
+        from wave import adminshape
+        self.assertEqual(adminshape.admin("s1"), adminshape.admin("s1"))
+
+    def test_identity_stores_and_exports_the_admin_shape(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            import shlex
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("admin", cfg)
+            self.assertEqual(exports["WAVE_COOKIE_NAME"], cfg["admin"]["admin"]["cookie_name"])
+            self.assertEqual(exports["WAVE_LOGIN_RATE"], str(cfg["admin"]["admin"]["login_rate"]))
+
+    def test_nginx_template_uses_the_admin_placeholders(self):
+        import render_nginx
+        conf = render_nginx.render(cookie="wave_session", samesite="Lax", maxage="86400", loginrate="16")
+        self.assertIn("$cookie_wave_session:", conf)
+        self.assertIn("SameSite=Lax", conf)
+        self.assertIn("Max-Age=86400", conf)
+        self.assertIn("rate=16r/m", conf)
+        # and no unknown placeholders survive the render
+        self.assertNotIn("__COOKIE__", conf)
+        self.assertNotIn("__SAMESITE__", conf)
+        self.assertNotIn("__MAXAGE__", conf)
+        self.assertNotIn("__LOGINRATE__", conf)
+
+
+class TestDocs(unittest.TestCase):
+    """The docs describe a neutral web platform, not a specific use case."""
+
+    def test_readme_and_traffic_have_no_revealing_words(self):
+        for f in ("README.md", "TRAFFIC.md"):
+            body = open(os.path.join(ROOT, f), encoding="utf-8").read().lower()
+            for word in ("decoy", "bypass", "evade", "undetectable", "hide the",
+                         "vpn", "proxy/vpn"):
+                self.assertNotIn(word, body, f"{f} mentions '{word}'")
+
+    def test_readme_documents_the_per_deploy_systems(self):
+        body = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+        for mod in ("wave/linkpath.py", "wave/webprofile.py", "wave/transport.py",
+                    "wave/adminshape.py", "wave/healing.py", "wave/timing.py"):
+            self.assertIn(mod, body, f"README does not mention {mod}")
+
+
 class TestCrypto(unittest.TestCase):
     def setUp(self):
         self.key = hashlib.sha256(b"unit-test-key").digest()
@@ -155,6 +476,33 @@ class TestIdentity(unittest.TestCase):
 
 
 class TestSite(unittest.TestCase):
+    def test_site_copy_differs_between_deployments(self):
+        """Same persona, same domain, different per-deploy shape -> different text."""
+        with tempfile.TemporaryDirectory() as d:
+            a = os.path.join(d, "a")
+            b = os.path.join(d, "b")
+            for out, salt in ((a, ""), (b, "zzz")):
+                r = run([PY, os.path.join("wave", "site.py"), out, "0", "example.com"], cwd=ROOT,
+                        env=dict(os.environ, WAVE_PATH_SHAPE=salt))
+                self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(a, "index.html")) as fh:
+                fa = fh.read()
+            with open(os.path.join(b, "index.html")) as fh:
+                fb = fh.read()
+            # the hero CTA is one of the per-deploy variants; the two installs
+            # must not both render the same one (probability of collision 1/4,
+            # checked over three blocks so a single variant is not the test)
+            self.assertNotEqual(re.search(r'class="cta"><a class="btn" href="/pricing/">([^<]+)<', fa).group(1),
+                                re.search(r'class="cta"><a class="btn" href="/pricing/">([^<]+)<', fb).group(1),
+                                "the CTA did not vary between deployments")
+            with open(os.path.join(a, "__wave_50x.html")) as fh:
+                sa = fh.read()
+            with open(os.path.join(b, "__wave_50x.html")) as fh:
+                sb = fh.read()
+            self.assertNotEqual(re.search(r"<h1>([^<]+)<", sa).group(1),
+                                re.search(r"<h1>([^<]+)<", sb).group(1))
+
+
     def test_generates_all_pages_for_every_persona(self):
         from wave.personas import PERSONAS
         with tempfile.TemporaryDirectory() as d:
@@ -164,7 +512,9 @@ class TestSite(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 for f in ("index.html", "pricing/index.html", "docs/index.html", "blog/index.html",
                           "about/index.html", "status/index.html", "changelog/index.html",
-                          "login/index.html", "signup/index.html", "__wave_404.html", "__wave_50x.html",
+                          "login/index.html", "signup/index.html", "faq/index.html",
+                          "contact/index.html", "team/index.html", "privacy/index.html",
+                          "terms/index.html", "__wave_404.html", "__wave_50x.html",
                           "assets/site.css", "assets/site.js", "assets/og.svg", "favicon.svg",
                           "favicon.ico", "robots.txt", "sitemap.xml", "site.webmanifest",
                           ".well-known/security.txt"):
@@ -559,7 +909,7 @@ class TestNoUngatedConsoleApi(unittest.TestCase):
         self.assertNotIn("location ^~ /portal/abc123def456/api/", conf)
 
 
-class TestStealthFidelity(unittest.TestCase):
+class TestWebFidelity(unittest.TestCase):
     """The shapes an outside observer can compare against a real origin."""
 
     def test_wrong_host_is_redirected(self):
@@ -602,10 +952,19 @@ class TestStealthFidelity(unittest.TestCase):
     def test_error_pages_are_the_websites_own(self):
         import render_nginx
         conf = render_nginx.render()
-        for code in ("404", "400", "500 502 503 504"):
+        for code in ("404", "400", "500 502 503 504", "429"):
             self.assertIn(f"error_page {code}", conf)
-        self.assertIn("/__wave_404.html", conf)
-        self.assertIn("/__wave_50x.html", conf)
+        for f in ("/__wave_404.html", "/__wave_50x.html", "/__wave_429.html"):
+            self.assertIn(f, conf)
+
+    def test_cors_and_request_id_headers_at_server_level(self):
+        """Every answer carries the access-control pair a same-origin API shows."""
+        import render_nginx
+        conf = render_nginx.render()
+        self.assertIn('add_header Access-Control-Allow-Origin "$scheme://$host" always;', conf)
+        self.assertIn('add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;', conf)
+        # and the public API lines carry the full browser header set too
+        self.assertGreaterEqual(conf.count('add_header X-Content-Type-Options "nosniff" always;'), 2)
 
 
 class TestNginxSecurity(unittest.TestCase):

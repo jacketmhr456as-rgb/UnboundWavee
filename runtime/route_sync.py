@@ -115,22 +115,40 @@ def name(route, tag):
         _NOS[route] = len(_NOS) + 1
     return f"{LOCKED_REMARK}{_NOS[route]}"
 
+# the per-deploy transport shape (wave/transport.py): WS heartbeat + body padding
+# that go into the share link, so the client config matches the server's rhythm
+_T = {}
+try:
+    _T = json.load(open(os.environ.get("WAVE_RUN_DIR", "/run/wave") + "/transport.json"))
+except Exception:
+    pass
+_TT = _T.get("transport") or {}
+
+
 def base(path, address=None, sni=None, port=443, frag="", alpn="http/1.1", remark=LOCKED_REMARK, fp="chrome", mux=False):
     sni = sni or DOMAIN
     own = VPS and sni == DOMAIN and (address or sni) in (DOMAIN, os.environ.get("WAVE_PUBLIC_IP") or DOMAIN)
     if own:
         port = PUB_PORT          # straight to this VPS: its one public port
-    return {"remark": remark, "path": path, "address": address or sni, "port": port, "sni": sni, "host": sni,
-            "security": "tls", "alpn": "http/1.1" if SAFE_PLAIN else alpn, "fingerprint": "chrome" if SAFE_FP else fp,
-            "allowinsecure": False, "is_disabled": False, "mux_enable": bool(mux and MUX_ON and not SAFE_PLAIN),
-            "fragment_setting": frag or None}   # explicit, so no config ever inherits a fragment by accident
+    h = {"remark": remark, "path": path, "address": address or sni, "port": port, "sni": sni, "host": sni,
+         "security": "tls", "alpn": "http/1.1" if SAFE_PLAIN else alpn, "fingerprint": "chrome" if SAFE_FP else fp,
+         "allowinsecure": False, "is_disabled": False, "mux_enable": bool(mux and MUX_ON and not SAFE_PLAIN),
+         "fragment_setting": frag or None}   # explicit, so no config ever inherits a fragment by accident
+    if _TT.get("ws_heartbeat"):
+        h["heartbeatPeriod"] = _TT["ws_heartbeat"]
+    if _TT.get("ws_padding"):
+        h["xPaddingBytes"] = _TT["ws_padding"]
+    return h
 
 def reality_hosts():
     out = []
     for label, fp in (("🛰 Primary", "chrome"), ("🌑 Secondary", "firefox")):
-        out.append({"remark": name(label, REALITY_TAG), "address": TCP_DOMAIN, "port": TCP_PORT, "sni": REALITY_SNI, "host": "",
-                    "path": "", "security": "inbound_default", "alpn": "", "fingerprint": "chrome" if SAFE_FP else fp,
-                    "allowinsecure": False, "is_disabled": False, "mux_enable": bool(label in MUX and MUX_ON), "fragment_setting": None})
+        h = {"remark": name(label, REALITY_TAG), "address": TCP_DOMAIN, "port": TCP_PORT, "sni": REALITY_SNI, "host": "",
+             "path": "", "security": "inbound_default", "alpn": "", "fingerprint": "chrome" if SAFE_FP else fp,
+             "allowinsecure": False, "is_disabled": False, "mux_enable": bool(label in MUX and MUX_ON), "fragment_setting": None}
+        if _TT.get("ws_padding"):
+            h["xPaddingBytes"] = _TT["ws_padding"]
+        out.append(h)
     return out
 
 def wanted(tag):
@@ -271,7 +289,7 @@ def direct(tag, path):
         out.append(base(path, frag=frag_of(prof), alpn=alpn, fp=fp, remark=name(label, tag), mux=mux))
     return out
 
-CORE = ("remark", "address", "port", "sni", "host", "path", "security", "alpn", "fingerprint")
+CORE = ("remark", "address", "port", "sni", "host", "path", "security", "alpn", "fingerprint", "heartbeatPeriod", "xPaddingBytes")
 
 def same(cur, want):
     # core fields must match; extra fields only if this Marzban version has them (no endless re-writes)

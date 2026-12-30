@@ -52,7 +52,7 @@ charset utf-8;
 charset_types text/css application/javascript application/json image/svg+xml text/plain text/xml;
 map $http_upgrade $conn_up { default upgrade; '' close; }
 # panel gate: the wave_k cookie or the X-Wave-Key header, nothing else
-map "$cookie_wave_k:$http_x_wave_key" $wave_auth { default 0; "~^__KEY__$" 1; "~^:__KEY__$" 1; }
+map "$__COOKIE_MAP__:$http_x_wave_key" $wave_auth { default 0; "~^__KEY__$" 1; "~^:__KEY__$" 1; }
 # the subscription page's helpers (ping, QR, fonts).
 # A visitor who opened the subscription link must get them: the panel cookie is
 # about the CONSOLE, not about a user's own subscription page. So they are public
@@ -62,7 +62,7 @@ map "$cookie_wave_k:$http_x_wave_key" $wave_auth { default 0; "~^__KEY__$" 1; "~
 # is reachable without the cookie.
 map "$wave_auth" $wave_helper { default 0; "1" 1; }
 # brute-force brake on the login call (works even when the account service is restarting)
-limit_req_zone $wave_client_ip zone=wave_login:10m rate=12r/m;
+limit_req_zone $wave_client_ip zone=wave_login:10m rate=__LGRATE__r/m;
 # QR rendering and the health line are cheap per call but not free; a modest
 # per-address ceiling keeps one client from spending the box on either
 limit_req_zone $wave_client_ip zone=wave_helper:10m rate=60r/m;
@@ -98,6 +98,11 @@ server {
   proxy_hide_header X-Runtime;
   proxy_hide_header Via;
   tcp_nodelay on;
+  # the access-control pair a same-origin JSON API answers with. Locations that
+  # need a narrower rule set their own (the realtime paths do); nginx accumulates
+  # add_header, so this is the baseline the probe sees everywhere.
+  add_header Access-Control-Allow-Origin "$scheme://$host" always;
+  add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
   keepalive_requests 100000;
   keepalive_timeout __KEEPALIVE__s;      # from the install's persona (wave/personas.py)
   limit_conn wave_perip __MAXCONN__;     # generous, persona-shaped per-IP connection ceiling
@@ -129,6 +134,9 @@ server {
   proxy_request_buffering off;
   # every 404 (unknown path, closed panel part, wrong method on a config path) is the website's own 404 page
   error_page 404 /__wave_404.html;
+  # a rate-limited answer is a website's own 429 page, not an empty nginx default
+  error_page 429 /__wave_429.html;
+  location = /__wave_429.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-store" always;  }
   # an invalid request on an XHTTP path: Xray answers 400, the visitor sees the website's own 404
   error_page 400 =404 /__wave_404.html;
   location = /__wave_404.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-cache";  }
@@ -158,8 +166,8 @@ server {
   }
 
   # small public API surface a website of this kind would plausibly have
-  location = /api/v1/status  { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"status":"ok","version":"2.0.0"}'; }
-  location = /api/v1/version { default_type application/json; add_header Cache-Control "no-store" always; return 200 '{"version":"2.0.0"}'; }
+  location = /api/v1/status  { default_type application/json; add_header Cache-Control "no-store" always; add_header X-Content-Type-Options "nosniff" always; add_header Referrer-Policy "strict-origin-when-cross-origin" always; add_header X-Request-Id $request_id always; return 200 '{"status":"ok","version":"2.0.0"}'; }
+  location = /api/v1/version { default_type application/json; add_header Cache-Control "no-store" always; add_header X-Content-Type-Options "nosniff" always; add_header Referrer-Policy "strict-origin-when-cross-origin" always; add_header X-Request-Id $request_id always; return 200 '{"version":"2.0.0"}'; }
 
   # ---------------------------------------------------------------- the website everyone sees
   include /etc/nginx/conf.d/site.inc;
@@ -280,7 +288,7 @@ server {
   # ---------------------------------------------------------------- panel (secret path + cookie)
   location = __PANEL__ { return 302 __PANEL__/; }
   location ^~ __PANEL__/ {
-    add_header Set-Cookie "wave_k=__KEY__; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict" always;
+    add_header Set-Cookie "__CKNAME__=__KEY__; Path=/; Max-Age=__CKAGE__; HttpOnly; Secure; SameSite=__CKSS__" always;
     add_header Cache-Control "no-store" always;
     add_header X-Robots-Tag "noindex, nofollow" always;
     add_header Referrer-Policy no-referrer always;
@@ -295,7 +303,7 @@ server {
   }
   # 🚪 reseller entrance: remembers "reseller" on this device, then opens the normal login
   location = __PANEL__/agent/ {
-    add_header Set-Cookie "wave_k=__KEY__; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict" always;
+    add_header Set-Cookie "__CKNAME__=__KEY__; Path=/; Max-Age=__CKAGE__; HttpOnly; Secure; SameSite=__CKSS__" always;
     add_header Cache-Control "no-store" always;
     default_type text/html; charset utf-8;
     return 200 '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>__BRAND__</title><body style="background:#1a202c"><script>try{localStorage.setItem("wave-agent","1")}catch(e){}location.replace("__PANEL__/")</script><noscript><a href="__PANEL__/">Login</a></noscript></body>';

@@ -219,11 +219,19 @@ location / {
 NGX
   echo "[site] decoy = mirror of ${UP}"
 else
-  cat > /etc/nginx/conf.d/site.inc <<'NGX'
+  # security headers come from the install's own profile (wave/webprofile.py,
+  # stored in wave_identity.json as "web"): HSTS max-age, CSP directives,
+  # X-Frame-Options and the Permissions-Policy feature list differ per deploy,
+  # so two installs never answer a probe with the same header block.
+  _HSTS="${WAVE_HSTS:-max-age=31536000; includeSubDomains}"
+  _CSP="${WAVE_CSP:-default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'}"
+  _XFO="${WAVE_XFO:-SAMEORIGIN}"
+  _PERMS="${WAVE_PERMISSIONS:-camera=(), microphone=(), geolocation=()}"
+  cat > /etc/nginx/conf.d/site.inc <<NGX
 location / {
   root /opt/unboundwave/site;
   index index.html;
-  try_files $uri $uri/index.html =404;
+  try_files \$uri \$uri/index.html =404;
   # Weak ETags derived from the file's timestamp and size: nginx's default tag
   # also includes the inode, which changes whenever the image is rebuilt, so the
   # same content would answer with a new tag after every deploy — the opposite of
@@ -232,11 +240,11 @@ location / {
   etag on;
   add_header X-Content-Type-Options nosniff always;
   add_header Referrer-Policy strict-origin-when-cross-origin always;
-  add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-  add_header X-Frame-Options SAMEORIGIN always;
-  add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
-  add_header Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'" always;
-  add_header X-Request-Id $request_id always;
+  add_header Strict-Transport-Security "${_HSTS}" always;
+  add_header X-Frame-Options ${_XFO} always;
+  add_header Permissions-Policy "${_PERMS}" always;
+  add_header Content-Security-Policy "${_CSP}" always;
+  add_header X-Request-Id \$request_id always;
   gzip on; gzip_vary on; gzip_types text/css application/javascript image/svg+xml application/manifest+json text/plain application/xml;
   # static assets: the caching an ordinary site ships (hashed-ish assets, long TTL,
   # conditional revalidation) — checked by any crawler or monitoring tool
@@ -312,6 +320,13 @@ def _num(name, pval, fb, lo=1, hi=100000):
     return max(lo, min(hi, v))   # a bad env value must not break nginx config
 rep["__MAXCONN__"] = str(_num("WAVE_MAXCONN", _t.get("max_conn"), 96))
 rep["__KEEPALIVE__"] = str(_num("WAVE_KEEPALIVE", _t.get("keepalive"), 180, 1, 3600))
+# admin/console shape from the install's identity (wave/adminshape.py): cookie
+# name, SameSite, max-age and the login rate limit differ per deploy
+rep["__CKNAME__"] = os.environ.get("WAVE_COOKIE_NAME") or "wave_k"
+rep["__COOKIE_MAP__"] = "cookie_" + rep["__CKNAME__"]
+rep["__CKSS__"] = os.environ.get("WAVE_COOKIE_SAME_SITE") or "Strict"
+rep["__CKAGE__"] = str(_num("WAVE_COOKIE_MAX_AGE", 43200, 3600, 604800))
+rep["__LGRATE__"] = str(_num("WAVE_LOGIN_RATE", 12, 4, 60))
 # brotli only when the module is really loaded (Debian package), gzip stays otherwise
 import glob
 _brotli = ""
@@ -512,17 +527,35 @@ ${RMAP}
 NGX
   # behind Caddy: trust the address Caddy passes on (only from inside the container)
   printf 'set_real_ip_from 127.0.0.1;\nset_real_ip_from ::1;\nset_real_ip_from unix:;\nreal_ip_header X-Forwarded-For;\nreal_ip_recursive on;\ngeo $wave_realip {\n  default 1;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n  1      $remote_addr;\n}\n' > /etc/nginx/runtime.d/client-ip.inc
-  if [ "$WAVE_TLS_SELF" = "1" ]; then TLS_LINE="tls internal"; else TLS_LINE="tls {
+  # per-deploy TLS policy (wave/webprofile.py): the certificate key type and the
+  # minimum TLS version differ between installs, so a TLS fingerprint (JA3-style
+  # probing) does not hit every deployment of this project with the same answer.
+  _KEYTYPE="${WAVE_TLS_KEYTYPE:-p256}"
+  case "$_KEYTYPE" in p256|p384) ;; *) _KEYTYPE="p256" ;; esac
+  # minimum TLS version: a modern origin pins 1.2 or 1.3; the two install types
+  # differ, so the handshake a probe sees is not identical across deployments
+  _TSELF="${_KEYTYPE}"
+  if [ "${WAVE_TLS_MIN:-tls1.2}" = "tls1.3" ]; then _TMIN="tls1.3"; else _TMIN="tls1.2"; fi
+  if [ "$WAVE_TLS_SELF" = "1" ]; then
+    TLS_LINE="tls internal {
+      key_type ${_KEYTYPE}
+      protocols ${_TMIN} tls1.3
+    }"
+  else
+    TLS_LINE="tls {
       issuer acme {
         disable_http_challenge
       }
-    }"; fi
+      key_type ${_KEYTYPE}
+      protocols ${_TMIN} tls1.3
+    }"
+  fi
   # HTTP/3 (QUIC): off by default; WAVE_HTTP3=1 advertises h3 and lets Caddy bind
   # all interfaces so the mapped UDP port reaches it (compose maps 443/udp -> 7443/udp)
-  CADDY_PROTOCOLS="h1 h2"
+  CADDY_PROTOCOLS="${WAVE_TLS_PROTOCOLS:-h1 h2}"
   CADDY_BIND="127.0.0.1"
   if [ "${WAVE_HTTP3:-0}" = "1" ]; then
-    CADDY_PROTOCOLS="h1 h2 h3"
+    CADDY_PROTOCOLS="${CADDY_PROTOCOLS} h3"
     CADDY_BIND="0.0.0.0"
   fi
   mkdir -p /var/lib/marzban/caddy

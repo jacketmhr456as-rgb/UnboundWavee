@@ -21,11 +21,15 @@ import re
 import secrets
 import shlex
 import sys
-import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from wave.config import wave_env  # noqa: E402
 from wave.personas import PERSONAS  # noqa: E402
+from wave import linkpath  # noqa: E402
+from wave import webprofile  # noqa: E402
+from wave import transport as _transport  # noqa: E402
+from wave import healing as _healing  # noqa: E402
+from wave import adminshape as _adminshape  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -44,9 +48,7 @@ PANEL_RE = re.compile(r"^/[A-Za-z0-9/_-]{12,120}$")
 
 # Per-install variety pools: two installs never share the same URL structure, so
 # a probe (or two deployments) sees two different products instead of one
-# obvious template.
-API_PREFIXES = ["/api/v2/telemetry", "/realtime/v1", "/v2/realtime", "/api/v2/rt",
-                "/api/v1/data", "/api/v2/feed", "/live/v1"]
+# obvious template. The config paths themselves come from wave/linkpath.py.
 PANEL_PREFIXES = ["/admin", "/console", "/manage", "/panel", "/dashboard", "/portal", "/control"]
 SUB_PREFIXES = ["d", "s", "sub", "get", "link", "my"]
 
@@ -72,6 +74,16 @@ def fresh():
     cfg = {
         "version": 2,
         "panel": panel,
+        # per-deploy web-edge fingerprint: the security header set (HSTS max-age,
+        # CSP directives, Permissions-Policy features, X-Frame-Options) and the
+        # VPS TLS policy. Same shape every restart, new for every deploy.
+        "web": webprofile.fresh(),
+        # per-deploy WS / HTTPUpgrade transport shape (wave/transport.py)
+        "transport": _transport.fresh(),
+        # per-deploy self-healing policy (wave/healing.py)
+        "healing": _healing.fresh(),
+        # per-deploy admin/console shape (wave/adminshape.py)
+        "admin": _adminshape.fresh(),
         # Two halves: the key that signs gate cookies and a separate gateway half.
         # The cookie carries both; nginx compares the whole string, so neither half
         # alone opens the console and a leaked one does not replay the other.
@@ -84,17 +96,14 @@ def fresh():
         cfg.update(legacy=True, sub="sub", tag=TAG,
                    core=b, v=b + "/v", m=b + "/m", t=b + "/t", u=b + "/u", x=b + "/x", s=b + "/s")
     else:
-        # each config gets its own long random id (a UUID, 122 random bits)
-        # under a telemetry-style API prefix: it looks like a normal realtime
-        # web app endpoint and can never be guessed or scanned. The prefix is
-        # also picked per install, so two deployments never share the same URL
-        # shape.
-        u = lambda: str(uuid.uuid4())
-        api = secrets.choice(API_PREFIXES)
+        # one fresh shape per deployment (wave/linkpath.py): the URL family,
+        # the prefix, the leaf words, the id format and the depth are all drawn
+        # anew, so no two deployments share a URL pattern at all. A scanner
+        # that learns one install's shape learns nothing about the next one.
+        shape = linkpath.fresh_shape()
+        cfg["shape"] = shape["fingerprint"]
         cfg.update(legacy=False, sub=f"{secrets.choice(SUB_PREFIXES)}/{h(6)}", tag=TAG,
-                   core=f"{api}/stream/{u()}", v=f"{api}/socket/{u()}", m=f"{api}/events/{u()}",
-                   t=f"{api}/ingest/{u()}", u=f"{api}/control/{u()}", x=f"{api}/batch/{u()}",
-                   s=f"{api}/sync/{u()}")
+                   **shape["paths"])
     return cfg
 
 
@@ -118,6 +127,45 @@ def valid(c):
             return False
         if not isinstance(c.get("version", 2), int):
             return False
+        if "shape" in c and not re.fullmatch(r"[a-z0-9]+:[a-z0-9]+", str(c["shape"])):
+            return False
+        if "web" in c:
+            h = (c["web"] or {}).get("headers") or {}
+            t = (c["web"] or {}).get("tls") or {}
+            ad = (c.get("admin") or {}).get("admin") or {}
+            if ad and not (ad.get("prefix", "").startswith("/") and len(ad["prefix"]) >= 2
+                           and ad.get("depth") in (1, 2)
+                           and ad.get("cookie_name", "").isidentifier()
+                           and ad.get("same_site") in ("Strict", "Lax")
+                           and isinstance(ad.get("login_rate"), int) and 4 <= ad["login_rate"] <= 60
+                           and ad.get("cookie_max_age") in (21600, 43200, 86400)):
+                return False
+            hl = (c.get("healing") or {}).get("healing") or {}
+            if hl and not (isinstance(hl.get("backup_every"), int) and 3600 <= hl["backup_every"] <= 604800
+                           and isinstance(hl.get("backup_keep"), int) and 3 <= hl["backup_keep"] <= 30
+                           and isinstance(hl.get("ram_limit"), int) and 80 <= hl["ram_limit"] <= 99
+                           and isinstance(hl.get("xray_cooldown"), int) and 30 <= hl["xray_cooldown"] <= 600
+                           and isinstance(hl.get("deep_every"), int) and 2 <= hl["deep_every"] <= 8):
+                return False
+            tr = c.get("transport") or {}
+            if tr and not (isinstance(tr.get("ws_heartbeat"), int) and 10 <= tr["ws_heartbeat"] <= 120
+                           and re.fullmatch(r"\d{1,5}-\d{1,5}", str(tr.get("ws_padding", "")))
+                           and isinstance(tr.get("ws_keepalive"), dict)
+                           and isinstance(tr.get("httpupgrade_reuse"), dict)):
+                return False
+            tm = (c["web"] or {}).get("timing") or {}
+            if tm and not (isinstance(tm.get("median_ms"), int) and 20 <= tm["median_ms"] <= 120
+                           and isinstance(tm.get("sigma"), (int, float)) and 0.2 <= tm["sigma"] <= 0.8
+                           and isinstance(tm.get("burst_every"), int) and 3 <= tm["burst_every"] <= 12):
+                return False
+            if not (re.fullmatch(r"max-age=\d+; includeSubDomains(; preload)?", str(h.get("hsts", "")))
+                    and isinstance(h.get("csp", ""), str) and h.get("csp")
+                    and h.get("xfo") in ("SAMEORIGIN", "DENY")
+                    and isinstance(h.get("permissions", ""), str) and h.get("permissions")
+                    and t.get("protocols") in ("h1 h2", "h1 h2 h3")
+                    and t.get("key_type") in ("p256", "p384")
+                    and t.get("min_version", "tls1.2") in ("tls1.2", "tls1.3")):
+                return False
         return (bool(re.fullmatch(r"[a-f0-9]{32,64}", c["key"]))
                 and bool(re.fullmatch(r"[A-Za-z0-9/_-]{3,64}", c["sub"]))
                 and isinstance(c.get("tag"), str) and bool(c.get("tag")))
@@ -149,6 +197,37 @@ made = cfg is None
 if made:
     cfg = fresh()
 changed = False
+if not isinstance(cfg.get("web"), dict) or not (cfg["web"].get("headers") or {}).get("hsts"):
+    cfg["web"] = webprofile.fresh()
+    changed = True
+elif not isinstance(cfg["web"].get("timing"), dict):
+    cfg["web"]["timing"] = webprofile.timing()
+    changed = True
+if not isinstance(cfg.get("transport"), dict):
+    cfg["transport"] = _transport.fresh()
+    changed = True
+if not isinstance(cfg.get("healing"), dict):
+    cfg["healing"] = _healing.fresh()
+    changed = True
+if not isinstance(cfg.get("admin"), dict):
+    cfg["admin"] = _adminshape.fresh()
+    changed = True
+# ROTATE=1 (a deploy-time variable): mint a brand-new URL shape for this boot.
+# The old paths are kept in wave_identity.rotated-<n>.json so the previous links
+# can still be matched by the nginx legacy route, while every new subscription
+# uses the fresh shape.
+if str(os.environ.get("ROTATE", "")).strip() in ("1", "true", "yes") and not made:
+    try:
+        import glob as _glob
+        prev = sorted(_glob.glob(F + ".rotated-*"))
+        with open(f"{F}.rotated-{len(prev) + 1}", "w") as _f:
+            json.dump(cfg, _f, indent=1)
+    except Exception:
+        pass
+    _shape = linkpath.fresh_shape(previous_fingerprint=cfg.get("shape"))
+    cfg.update(_shape["paths"])
+    cfg["shape"] = _shape["fingerprint"]
+    changed = True
 if not re.fullmatch(r"[a-f0-9]{32,64}", cfg.get("sig", "")):
     # an install from before the two-part cookie keeps its key (existing links stay
     # valid) and gets a fresh gateway half, so the cookie it hands out is new
@@ -198,6 +277,14 @@ try:
         os.fsync(f.fileno())
     os.chmod(tmp, 0o600)
     os.replace(tmp, RUN)
+    # the transport shape the runtime helpers read (runtime_build.py, route_sync.py)
+    tmp2 = RUN_DIR + "/transport.json.tmp"
+    with open(tmp2, "w") as f:
+        json.dump({"transport": cfg.get("transport") or {}}, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp2, 0o600)
+    os.replace(tmp2, RUN_DIR + "/transport.json")
 except Exception as e:                       # noqa: BLE001 - the exports below still work
     print(f"[wave] note: runtime copy not written ({e})", file=sys.stderr)
 
@@ -211,6 +298,35 @@ env = {
     "WAVE_SITE": str(cfg["site"]),
     "WAVE_SITE_NAME": persona["name"],
     "WAVE_LEGACY": "1" if cfg.get("legacy") else "0",
+    "WAVE_PATH_SHAPE": cfg.get("shape", ""),
+    "WAVE_HSTS": (cfg.get("web") or {}).get("headers", {}).get("hsts", "max-age=31536000; includeSubDomains"),
+    "WAVE_CSP": (cfg.get("web") or {}).get("headers", {}).get("csp", ""),
+    "WAVE_XFO": (cfg.get("web") or {}).get("headers", {}).get("xfo", "SAMEORIGIN"),
+    "WAVE_PERMISSIONS": (cfg.get("web") or {}).get("headers", {}).get("permissions", ""),
+    "WAVE_TLS_PROTOCOLS": (cfg.get("web") or {}).get("tls", {}).get("protocols", "h1 h2"),
+    "WAVE_TLS_KEYTYPE": (cfg.get("web") or {}).get("tls", {}).get("key_type", "p256"),
+    "WAVE_TLS_MIN": (cfg.get("web") or {}).get("tls", {}).get("min_version", "tls1.2"),
+    "WAVE_API_LATENCY_MS": str((cfg.get("web") or {}).get("timing", {}).get("median_ms", 55)),
+    "WAVE_API_SIGMA": str((cfg.get("web") or {}).get("timing", {}).get("sigma", 0.45)),
+    "WAVE_API_BURST_EVERY": str((cfg.get("web") or {}).get("timing", {}).get("burst_every", 6)),
+    "WAVE_WS_HEARTBEAT": str((cfg.get("transport") or {}).get("transport", {}).get("ws_heartbeat", 30)),
+    "WAVE_WS_KEEPALIVE_IDLE": str((cfg.get("transport") or {}).get("transport", {}).get("ws_keepalive", {}).get("idle", 30)),
+    "WAVE_WS_KEEPALIVE_INTERVAL": str((cfg.get("transport") or {}).get("transport", {}).get("ws_keepalive", {}).get("interval", 15)),
+    "WAVE_WS_PADDING": str((cfg.get("transport") or {}).get("transport", {}).get("ws_padding", "100-800")),
+    "WAVE_HTTPU_REUSE_LO": str((cfg.get("transport") or {}).get("transport", {}).get("httpupgrade_reuse", {}).get("lo", 1200)),
+    "WAVE_HTTPU_REUSE_HI": str((cfg.get("transport") or {}).get("transport", {}).get("httpupgrade_reuse", {}).get("hi", 2400)),
+    "WAVE_BK_EVERY": str((cfg.get("healing") or {}).get("healing", {}).get("backup_every", 86400)),
+    "WAVE_BK_KEEP": str((cfg.get("healing") or {}).get("healing", {}).get("backup_keep", 7)),
+    "WAVE_RAM_LIMIT": str((cfg.get("healing") or {}).get("healing", {}).get("ram_limit", 97)),
+    "WAVE_XRAY_COOLDOWN": str((cfg.get("healing") or {}).get("healing", {}).get("xray_cooldown", 120)),
+    "WAVE_DEEP_EVERY": str((cfg.get("healing") or {}).get("healing", {}).get("deep_every", 4)),
+    "WAVE_NGINX_BACKOFF": str((cfg.get("healing") or {}).get("healing", {}).get("nginx_backoff", 30)),
+    "WAVE_PANEL_FAIL_LIMIT": str((cfg.get("healing") or {}).get("healing", {}).get("panel_fail_limit", 3)),
+    "WAVE_RAM_FIX_MIN_GAP": str((cfg.get("healing") or {}).get("healing", {}).get("ram_fix_min_gap", 900)),
+    "WAVE_COOKIE_NAME": (cfg.get("admin") or {}).get("admin", {}).get("cookie_name", "wave_k"),
+    "WAVE_COOKIE_SAME_SITE": (cfg.get("admin") or {}).get("admin", {}).get("same_site", "Strict"),
+    "WAVE_COOKIE_MAX_AGE": str((cfg.get("admin") or {}).get("admin", {}).get("cookie_max_age", 43200)),
+    "WAVE_LOGIN_RATE": str((cfg.get("admin") or {}).get("admin", {}).get("login_rate", 12)),
 }
 for k in ("core", "v", "m", "t", "u", "x", "s"):
     env["WAVE_P_" + k.upper()] = cfg[k]

@@ -1,7 +1,7 @@
 # UnboundWavee | traffic shaping
 
-Design notes: how the container presents itself as an ordinary web app on every
-axis — and how the persona system keeps that presentation coherent.
+Design notes: how the container behaves like a well-run production web service
+on every axis — and how the per-deploy systems keep every install distinct.
 
 ## The persona system (single source of truth)
 
@@ -13,6 +13,18 @@ axis — and how the persona system keeps that presentation coherent.
 
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
+
+## The site content (per deploy)
+
+The site generator (`wave/site.py`) is seeded by the persona index, the domain
+**and the install's path shape**, so two deployments of the same persona still
+differ in theme, city, founding year, team size, version number and — per block
+of copy — the wording itself: the CTA, the 404/500 lines, the pricing note,
+the docs rate-limit line, the about/privacy/contact paragraphs all draw from
+3–4 variants per install. The page set is fixed (product, pricing, docs, blog,
+changelog, about, status, FAQ, contact, team, privacy, terms, login, signup)
+and every deployment ships all of them, because a scanner that finds one page
+and not the others learns something.
 
 | Consumer | What it takes from the persona |
 |---|---|
@@ -34,6 +46,40 @@ never share the same fingerprint (different persona, different random paths).
 - responses that look like a website: real status codes, cache headers, a mix of small/large bodies
 - no idle TCP sockets lying open between requests
 
+## The path shape (one fresh fingerprint per deployment)
+
+Config paths are not a fixed template. `wave/linkpath.py` draws a whole URL
+shape per install — the URL family (10 coherent families such as
+`api/v2/telemetry/…`, `realtime/v1/…`, `live/v1/…`), the prefix depth, the leaf
+words (shared across that install's seven endpoints so they read like siblings
+of one product), the id format (UUID v4, 24/32-char hex, base32, or
+`word-6char`), and the query string (`?ed=2560`, `?v=2`, `?t=<ts>`, …).
+Two deployments therefore share no URL pattern at all, so no observer can tie
+one install's traffic shape to another's.
+
+`WAVE_PATH_SHAPE=rotate` / `ROTATE=1` on a deploy mints a new shape for that
+boot and keeps the old one in `wave_identity.json.rotated-N` so previously
+handed-out links can still be matched by the legacy route.
+
+## The web-edge profile (headers + TLS per deploy)
+
+`wave/webprofile.py` draws a second per-deploy fingerprint, stored next to the
+path shape in `wave_identity.json` as `"web"`:
+
+- **HSTS** — `max-age` picked from 30d/90d/180d/1y/2y, `preload` on about a
+  third of installs;
+- **Content-Security-Policy** — one of six directive sets a real product site
+  ships (frame-ancestors, base-uri, connect-src, …);
+- **X-Frame-Options** — `SAMEORIGIN` or `DENY`;
+- **Permissions-Policy** — 4–7 denied features, shuffled per install;
+- **TLS policy** (VPS mode, Caddy) — certificate key type (`p256`/`p384`),
+  minimum version (TLS 1.2 or 1.3) and the advertised protocols.
+
+A fixed header block is the easiest thing for a scanner to match across
+installs; this makes two deployments answer differently without changing a
+single line of source. The header values are plain strings rendered by
+`boot.sh` into `site.inc`; a bad value falls back to the defaults.
+
 ## What we do
 
 1. nginx keeps connections to the core warm (upstream keepalive) so each user is one TLS session, not many
@@ -52,8 +98,16 @@ never share the same fingerprint (different persona, different random paths).
 - errors on the realtime paths (404/500) render as the website's own pages — a probe never sees a default nginx error page
 - the panel lives on a secret path; without its cookie the panel, its API and its assets answer with the website's 404
 
+### WebSocket / HTTPUpgrade transport
+- `wave/transport.py` draws the per-deploy shape: WS heartbeat (25–45 s), the
+  connection's own idle/interval pair (20/10 … 75/35), the HTTPUpgrade request
+  reuse window and the WS body padding window. Two deployments never share a
+  WebSocket/HTTPUpgrade fingerprint; the shape is stored in `wave_identity.json`
+  (`transport`) and read by `runtime_build.py` (server side) and `route_sync.py`
+  (share-link side, `heartbeatPeriod` + `xPaddingBytes`).
+
 ### XHTTP transport
-- real path segments (no `/e` suffix), so a proxy log or an edge probe sees words that exist on any realtime API
+- real path segments (no `/e` suffix), so a log or an intermediary sees words that exist on any realtime API
 - browser-like multiplexing: a few concurrent streams over ONE warm HTTP/2 connection, keepalive between requests, the connection is dropped when the page goes quiet
 - random padding on every request/response, sized by the persona, so bodies stay in the range of an ordinary API reply
 - encrypted realtime transport only: ordinary HTTP/1.1 + HTTP/2 GET/POST with ciphertext bodies; no plaintext variant is served
@@ -62,7 +116,33 @@ never share the same fingerprint (different persona, different random paths).
 - `WAVE_HTTP3=1` makes Caddy advertise `h1 h2 h3` in VPS mode; the compose file maps `443/udp -> 7443/udp` for QUIC
 - off by default: not every network carries UDP, and h2 alone already looks modern
 
+### Admin console shape (per deploy)
+- `wave/adminshape.py` draws the per-deploy console surface, stored in
+  `wave_identity.json` (`admin`) and exported to the environment: the console
+  prefix (12 choices: admin/console/manage/panel/dashboard/portal/control/
+  workspace/studio/office/hq/backoffice/operator), the cookie name (wave_k /
+  wave_session / wave_auth / wave_gate / wave_access), SameSite (Strict/Lax),
+  the login rate limit (8–20 requests/min) and the cookie max-age (6/12/24h).
+  Two installs therefore hand out a different console cookie and a different
+  login brake, and never share a console prefix.
+
+### Self-healing policy (per deploy)
+- `wave/healing.py` draws the per-deploy healing policy, stored in
+  `wave_identity.json` (`healing`) and exported to the environment:
+  backup cadence (12h–36h), how many sets to keep (5–14), the RAM ceiling at
+  which the core restarts (94–98%), the xray-restart cooldown (90–180 s), the
+  deep-check interval (every 3–5 loops), the nginx backoff after a failed
+  restart, the panel-failure limit before a container kill, and the minimum
+  gap between RAM fixes. Two installs therefore heal with different thresholds.
+
 ### Timing
+- the answer rhythm lives in `wave/timing.py`: a log-normal per-answer delay
+  (median and sigma seeded per deploy, 38–90 ms), a thin slow tail (~3% of
+  answers add 80–220 ms) and a **burst/quiet** alternation — every N-th answer
+  (N is per deploy, 5–9) adds the persona's quiet window (1.5–16 s, drawn from
+  `burst[3:5]`), so the service answers like a page load then goes quiet.
+  The burst counter is process-wide and thread-safe, so the rhythm is coherent
+  across concurrent requests instead of per-thread noise.
 - a small random jitter (30-120 ms) on the account service's JSON responses — real apps do not answer at machine-precise intervals
 - a log-normal tail, so a latency histogram shows the occasional slow answer a real
   service has instead of a flat floor
@@ -103,8 +183,8 @@ never share the same fingerprint (different persona, different random paths).
 - 128 concurrent streams and a 16k large-client header buffer: the budget a real web
   origin gives a browser, not nginx's small default
 - real range support (`Accept-Ranges: bytes` on static assets), a 50 MB body ceiling and
-  sensible client/keepalive timeouts — a proxy endpoint that refuses ranges or a payload
-  limit is the first thing an edge probe notices
+  sensible client/keepalive timeouts — an endpoint that refuses ranges or a payload
+  limit is the first thing an intermediary notices
 - a stock MIME table and charset mapping, so no extension answers with a missing type
 - realtime API responses carry the header set a same-origin `fetch()` sees: `Vary`,
   `Access-Control-Allow-Origin`/`-Methods`, `Timing-Allow-Origin`, `X-Request-Id`
