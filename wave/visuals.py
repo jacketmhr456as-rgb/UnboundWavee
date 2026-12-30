@@ -61,6 +61,13 @@ _FOR_KIND = {
 _CANVAS = 'viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg"'
 
 
+def _attr(v):
+    """Escape a value interpolated into an SVG attribute (colours come from
+    persona data today, but nothing here should trust that)."""
+    import html
+    return html.escape(str(v), quote=True)
+
+
 def _pick(kind, rng):
     family = _FOR_KIND.get(kind) or ("grid", "orbit", "wave")
     return rng.choice(family)
@@ -69,6 +76,7 @@ def _pick(kind, rng):
 def feature_art(kind, color, accent, rng, variant=0):
     """One 120x120 illustration for a feature card."""
     mark = _MARKS[_pick(kind, rng)]
+    color, accent = _attr(color), _attr(accent)
     return (f'<svg {_CANVAS} width="120" height="120" aria-hidden="true">'
             f'<rect width="120" height="120" rx="26" fill="{color}" opacity=".12"/>'
             + mark.format(a=color, b=accent) + '</svg>')
@@ -78,14 +86,19 @@ def hero_art(kind, color, accent, rng):
     """A larger composition for the hero panel: the mark, a soft backdrop and
     two orbiting accents, sized for a 520x420 slot."""
     mark = _MARKS[_pick(kind, rng)]
+    color, accent = _attr(color), _attr(accent)
+    # gradient ids must be unique per document: two hero panels on one page
+    # with the fixed ids hbg/hln both rendered with the first one's colours
+    import hashlib
+    _gid = hashlib.sha256(f"{kind}:{color}:{accent}:{mark}".encode()).hexdigest()[:8]
     return f'''<svg viewBox="0 0 520 420" width="520" height="420" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-<defs><radialGradient id="hbg" cx=".35" cy=".3" r=".85"><stop offset="0" stop-color="{color}" stop-opacity=".35"/>
+<defs><radialGradient id="hbg-{_gid}" cx=".35" cy=".3" r=".85"><stop offset="0" stop-color="{color}" stop-opacity=".35"/>
 <stop offset="1" stop-color="{color}" stop-opacity="0"/></radialGradient>
-<linearGradient id="hln" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{color}"/><stop offset="1" stop-color="{accent}"/></linearGradient></defs>
+<linearGradient id="hln-{_gid}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{color}"/><stop offset="1" stop-color="{accent}"/></linearGradient></defs>
 <rect width="520" height="420" rx="28" fill="#11151d"/>
-<rect width="520" height="420" rx="28" fill="url(#hbg)"/>
+<rect width="520" height="420" rx="28" fill="url(#hbg-{_gid})"/>
 <g transform="translate(150 96) scale(1.85)">{mark.format(a=color, b=accent)}</g>
-<rect x="24" y="24" width="88" height="8" rx="4" fill="url(#hln)" opacity=".8"/>
+<rect x="24" y="24" width="88" height="8" rx="4" fill="url(#hln-{_gid})" opacity=".8"/>
 <circle cx="452" cy="356" r="34" fill="none" stroke="{accent}" stroke-width="3" opacity=".45"/>
 <circle cx="452" cy="356" r="10" fill="{accent}" opacity=".8"/>
 <rect x="60" y="352" width="90" height="6" rx="3" fill="{color}" opacity=".35"/>
@@ -103,13 +116,20 @@ def customer_logos(rng, count=6):
     names = ["Northwind", "Talbot & Co", "Fenwick", "Marisol", "Bluepeak", "Cinder",
              "Ravensby", "Orpen", "Dunmore", "ASHLAR", "Verity", "Halcyon",
              "Kestrel", "Ionics", "Plume", "Sable Ridge", "Cadwell", "Aperture"]
+    # sample() raises for count > len(names) or count < 0; clamp instead of
+    # taking the whole site build down over a display count
+    try:
+        count = max(0, min(len(names), int(count)))
+    except (TypeError, ValueError):
+        count = 6
     picked = rng.sample(names, count)
     cells = []
     for n in picked:
         letters = "".join(w[0] for w in n.replace("&", "").split() if w)[:2].upper() or n[:2].upper()
         cells.append(
             f'<div class="logo-cell"><span class="logo-badge">{letters}</span>'
-            f'<span class="logo-name">{n}</span></div>')
+            # "Talbot & Co" went out with a raw & (invalid HTML)
+            f'<span class="logo-name">{_attr(n)}</span></div>')
     return '<div class="logos">' + "".join(cells) + '</div>'
 
 
