@@ -403,6 +403,18 @@ for k, v in rep.items():
 left = re.findall(r"__[A-Z_]+__", t)
 if left:
     raise SystemExit(f"[start] nginx template has unknown placeholders: {left}")
+# the realtime header contract (wave/httpnorm.py): every XHTTP route must answer
+# with the browser-fetch header set and must not let an upstream identity header
+# through. A route added later without those lines would otherwise ship silently.
+try:
+    from wave import httpnorm
+    _p = httpnorm.check(t)
+    if _p:
+        print("[start] WARNING: realtime header contract broken: " + "; ".join(_p[:4]), flush=True)
+    else:
+        print("[start] " + httpnorm.describe(), flush=True)
+except Exception as e:
+    print(f"[start] note: header contract check skipped ({e})", flush=True)
 open("/etc/nginx/conf.d/marzban.conf", "w", encoding="utf-8").write(t)
 PY
 # old WAVE v12 paths: only open on an upgraded legacy install (WAVE_OLD_PATHS=0 closes them)

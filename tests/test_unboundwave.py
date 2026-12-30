@@ -207,6 +207,39 @@ class TestTlsFingerprint(unittest.TestCase):
         self.assertIn("*TLS_ECDHE_*|TLS_RSA_*", boot)
 
 
+class TestHttpContract(unittest.TestCase):
+    """Every realtime route answers with the same browser-fetch header set."""
+
+    def test_rendered_config_satisfies_the_contract(self):
+        import render_nginx
+        from wave import httpnorm
+        conf = render_nginx.render()
+        self.assertEqual(httpnorm.check(conf), [], "the shipped template breaks its own contract")
+
+    def test_the_checker_catches_a_missing_header(self):
+        import render_nginx
+        from wave import httpnorm
+        conf = render_nginx.render()
+        broken = conf.replace('add_header Timing-Allow-Origin "$scheme://$host" always;', "")
+        self.assertTrue(httpnorm.check(broken))
+
+    def test_the_checker_catches_a_leaking_upstream_header(self):
+        import render_nginx
+        from wave import httpnorm
+        conf = render_nginx.render()
+        # the server-level block hides Via for every route, so removing the FIRST
+        # occurrence proves nothing; drop the one inside a realtime location
+        i = conf.index("location ^~ /api/v2/telemetry/batch/x")
+        j = conf.index("proxy_hide_header Via;", i)
+        broken = conf[:j] + conf[j + len("proxy_hide_header Via;"):]
+        self.assertTrue(httpnorm.check(broken))
+
+    def test_boot_runs_the_check(self):
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn("httpnorm.check(", boot)
+        self.assertIn("httpnorm.describe()", boot)
+
+
 class TestLinkPath(unittest.TestCase):
     """The per-deploy URL shape: fresh, coherent, never a shared template."""
 
