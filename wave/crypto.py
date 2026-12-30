@@ -28,8 +28,12 @@ def key_from(env_name="BUNDLE_KEY", key_file="bundle.key"):
     k = os.environ.get(env_name) or ""
     if not k:
         for p in (key_file, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", key_file)):
-            if os.path.exists(p):
-                k = open(p, encoding="utf-8").read().strip()
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    k = fh.read().strip()
+            except OSError:
+                continue    # missing, a directory, unreadable: try the next location
+            if k:
                 break
     return hashlib.sha256((k or DEFAULT_KEY).encode()).digest()
 
@@ -66,6 +70,8 @@ def decrypt(body, key, allow_legacy=None):
     if allow_legacy is None:
         allow_legacy = os.environ.get("BUNDLE_ALLOW_LEGACY", "") == "1"
     if body[:4] == MAGIC:
+        if len(body) < 4 + 16 + 32:
+            raise ValueError("bundle is truncated (shorter than an ENC2 header + tag)")
         nonce, rest = body[4:20], body[20:]
         ct, tag = rest[:-32], rest[-32:]
         want = hmac.new(key, nonce + ct, hashlib.sha256).digest()
@@ -74,6 +80,10 @@ def decrypt(body, key, allow_legacy=None):
         return _xor(ct, key, nonce)
     if allow_legacy:
         if body[:4] == LEGACY_MAGIC:
+            if len(body) < 4 + 16:
+                # a truncated ENCS body used to "decrypt" to b"" with a short
+                # nonce instead of being refused as damaged
+                raise ValueError("bundle is truncated (shorter than an ENCS header)")
             return _xor(body[4 + 16:], key, body[4:20])
         return body
     raise ValueError("bundle is not in the authenticated ENC2 format "
@@ -89,15 +99,24 @@ def write_private(path, data, mode=0o600):
     O_CREAT|O_EXCL, written, fsynced and renamed over the target.
     """
     import os as _os
+    import secrets as _secrets
     p = str(path)
-    tmp = p + ".tmp"
     d = _os.path.dirname(p) or "."
     _os.makedirs(d, exist_ok=True)
-    try:
-        _os.unlink(tmp)
-    except OSError:
-        pass
-    fd = _os.open(tmp, _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL, mode)
+    # A predictable "<path>.tmp" could be pre-created (a directory, or a symlink
+    # raced in after the old unlink) to make every secret write fail. Use a
+    # random suffix with O_EXCL instead: no pre-planted name can block or
+    # redirect the write, and concurrent writers do not clobber each other.
+    fd = tmp = None
+    for _ in range(16):
+        tmp = f"{p}.tmp-{_secrets.token_hex(6)}"
+        try:
+            fd = _os.open(tmp, _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL, mode)
+            break
+        except FileExistsError:
+            continue
+    if fd is None:
+        raise FileExistsError(f"could not create a temporary file next to {p}")
     try:
         with _os.fdopen(fd, "wb") as f:
             f.write(data if isinstance(data, bytes) else str(data).encode())
@@ -105,6 +124,16 @@ def write_private(path, data, mode=0o600):
             _os.fsync(f.fileno())
         _os.chmod(tmp, mode)
         _os.replace(tmp, p)
+        # fsync the directory too, or a crash can lose the rename itself and
+        # resurrect the previous secret (or none) despite the file fsync
+        try:
+            dfd = _os.open(d, _os.O_RDONLY)
+            try:
+                _os.fsync(dfd)
+            finally:
+                _os.close(dfd)
+        except OSError:
+            pass
     except Exception:
         try:
             _os.unlink(tmp)
