@@ -23,7 +23,10 @@ try:
         path = (ss.get("wsSettings") or ss.get("httpupgradeSettings") or ss.get("xhttpSettings") or ss.get("splithttpSettings") or {}).get("path")
         if ib.get("port") and path:
             PORTS[ib["tag"]] = ib["port"]; WS_PATHS[ib["tag"]] = path
-            if net in ("xhttp", "splithttp"):
+            if net in ("xhttp", "splithttp", "httpupgrade"):
+                # HTTPUpgrade is not WebSocket: a WS handshake probe can fail on a
+                # healthy inbound and restart the core in a loop (panel hiccups,
+                # dropped configs). Port test only, like XHTTP.
                 HTTP_ONLY.add(ib["tag"])
 except Exception as e:
     print(f"[doctor] could not read xray config: {e}", flush=True)
