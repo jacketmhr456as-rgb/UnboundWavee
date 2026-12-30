@@ -148,6 +148,8 @@ def valid(c):
                            and isinstance(hl.get("deep_every"), int) and 2 <= hl["deep_every"] <= 8):
                 return False
             tr = c.get("transport") or {}
+            if isinstance(tr.get("transport"), dict):
+                tr = tr["transport"]   # identity written by the double-nesting bug
             if tr and not (isinstance(tr.get("ws_heartbeat"), int) and 10 <= tr["ws_heartbeat"] <= 120
                            and re.fullmatch(r"\d{1,5}-\d{1,5}", str(tr.get("ws_padding", "")))
                            and isinstance(tr.get("ws_keepalive"), dict)
@@ -160,8 +162,10 @@ def valid(c):
                 return False
             if not (re.fullmatch(r"max-age=\d+; includeSubDomains(; preload)?", str(h.get("hsts", "")))
                     and isinstance(h.get("csp", ""), str) and h.get("csp")
+                    and not re.search(r'["$\n\r{}]', h["csp"])
                     and h.get("xfo") in ("SAMEORIGIN", "DENY")
                     and isinstance(h.get("permissions", ""), str) and h.get("permissions")
+                    and not re.search(r'["$\n\r{}]', h["permissions"])
                     and t.get("protocols") in ("h1 h2", "h1 h2 h3")
                     and t.get("key_type") in ("p256", "p384")
                     and t.get("min_version", "tls1.2") in ("tls1.2", "tls1.3")):
@@ -203,6 +207,9 @@ if not isinstance(cfg.get("web"), dict) or not (cfg["web"].get("headers") or {})
 elif not isinstance(cfg["web"].get("timing"), dict):
     cfg["web"]["timing"] = webprofile.timing()
     changed = True
+if isinstance(cfg.get("transport"), dict) and isinstance(cfg["transport"].get("transport"), dict):
+    cfg["transport"] = cfg["transport"]["transport"]
+    changed = True
 if not isinstance(cfg.get("transport"), dict):
     cfg["transport"] = _transport.fresh()
     changed = True
@@ -220,8 +227,15 @@ if str(os.environ.get("ROTATE", "")).strip() in ("1", "true", "yes") and not mad
     try:
         import glob as _glob
         prev = sorted(_glob.glob(F + ".rotated-*"))
-        with open(f"{F}.rotated-{len(prev) + 1}", "w") as _f:
+        _dst = f"{F}.rotated-{len(prev) + 1}"
+        _fd = os.open(_dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(_fd, "w") as _f:
             json.dump(cfg, _f, indent=1)
+        for _old in sorted(_glob.glob(F + ".rotated-*"))[:-3]:
+            try:
+                os.remove(_old)
+            except Exception:
+                pass
     except Exception:
         pass
     _shape = linkpath.fresh_shape(previous_fingerprint=cfg.get("shape"))
@@ -280,7 +294,7 @@ try:
     # the transport shape the runtime helpers read (runtime_build.py, route_sync.py)
     tmp2 = RUN_DIR + "/transport.json.tmp"
     with open(tmp2, "w") as f:
-        json.dump({"transport": cfg.get("transport") or {}}, f, ensure_ascii=False)
+        json.dump(cfg.get("transport") or {}, f, ensure_ascii=False)
         f.flush()
         os.fsync(f.fileno())
     os.chmod(tmp2, 0o600)
@@ -309,12 +323,12 @@ env = {
     "WAVE_API_LATENCY_MS": str((cfg.get("web") or {}).get("timing", {}).get("median_ms", 55)),
     "WAVE_API_SIGMA": str((cfg.get("web") or {}).get("timing", {}).get("sigma", 0.45)),
     "WAVE_API_BURST_EVERY": str((cfg.get("web") or {}).get("timing", {}).get("burst_every", 6)),
-    "WAVE_WS_HEARTBEAT": str((cfg.get("transport") or {}).get("transport", {}).get("ws_heartbeat", 30)),
-    "WAVE_WS_KEEPALIVE_IDLE": str((cfg.get("transport") or {}).get("transport", {}).get("ws_keepalive", {}).get("idle", 30)),
-    "WAVE_WS_KEEPALIVE_INTERVAL": str((cfg.get("transport") or {}).get("transport", {}).get("ws_keepalive", {}).get("interval", 15)),
-    "WAVE_WS_PADDING": str((cfg.get("transport") or {}).get("transport", {}).get("ws_padding", "100-800")),
-    "WAVE_HTTPU_REUSE_LO": str((cfg.get("transport") or {}).get("transport", {}).get("httpupgrade_reuse", {}).get("lo", 1200)),
-    "WAVE_HTTPU_REUSE_HI": str((cfg.get("transport") or {}).get("transport", {}).get("httpupgrade_reuse", {}).get("hi", 2400)),
+    "WAVE_WS_HEARTBEAT": str((cfg.get("transport") or {}).get("ws_heartbeat", 30)),
+    "WAVE_WS_KEEPALIVE_IDLE": str((cfg.get("transport") or {}).get("ws_keepalive", {}).get("idle", 30)),
+    "WAVE_WS_KEEPALIVE_INTERVAL": str((cfg.get("transport") or {}).get("ws_keepalive", {}).get("interval", 15)),
+    "WAVE_WS_PADDING": str((cfg.get("transport") or {}).get("ws_padding", "100-800")),
+    "WAVE_HTTPU_REUSE_LO": str((cfg.get("transport") or {}).get("httpupgrade_reuse", {}).get("lo", 1200)),
+    "WAVE_HTTPU_REUSE_HI": str((cfg.get("transport") or {}).get("httpupgrade_reuse", {}).get("hi", 2400)),
     "WAVE_BK_EVERY": str((cfg.get("healing") or {}).get("healing", {}).get("backup_every", 86400)),
     "WAVE_BK_KEEP": str((cfg.get("healing") or {}).get("healing", {}).get("backup_keep", 7)),
     "WAVE_RAM_LIMIT": str((cfg.get("healing") or {}).get("healing", {}).get("ram_limit", 97)),
