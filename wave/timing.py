@@ -41,7 +41,9 @@ def _persona_burst():
     """(quiet_lo, quiet_hi) from the install's persona, or the default."""
     try:
         import sys
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        # wave/timing.py -> the package's parent (repo root, or /opt in the
+        # container); one dirname too many pointed at the parent of that
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for p in (root, "/opt"):
             if p not in sys.path:
                 sys.path.insert(0, p)
@@ -61,9 +63,15 @@ class Timing:
     def __init__(self, median_ms=None, sigma=None, quiet=None, burst_every=None):
         def _f(v, fb, lo, hi):
             try:
-                return max(lo, min(hi, float(v)))
+                x = float(v)
             except (TypeError, ValueError):
                 return fb
+            # float("nan")/float("inf") parse fine from env values, and
+            # max/min with NaN silently yielded the clamp ceiling (a 500 ms
+            # median, burst_every=100) instead of the fallback
+            if not math.isfinite(x):
+                return fb
+            return max(lo, min(hi, x))
         # the install identity exports the per-deploy values (WAVE_API_LATENCY_MS /
         # WAVE_API_SIGMA / WAVE_API_BURST_EVERY); the older WAVE_API_JITTER_MS and
         # WAVE_API_BURSTY names still work as explicit overrides.
@@ -74,8 +82,14 @@ class Timing:
         self.sigma = _f(sigma if sigma is not None else
                         (os.environ.get("WAVE_API_SIGMA") or _DEFAULT_SIGMA),
                         _DEFAULT_SIGMA, 0.05, 1.0)
-        _q = tuple(quiet) if quiet else _persona_burst()
-        self.quiet = (_f(_q[0], 0.2, 0, 1.0), _f(_q[1], 0.8, 0, 1.0))
+        try:
+            _q = tuple(quiet) if quiet else _persona_burst()
+        except TypeError:
+            _q = _persona_burst()
+        if len(_q) < 2:             # a 1-tuple used to raise IndexError here
+            _q = _persona_burst()
+        _lo, _hi = _f(_q[0], 0.2, 0, 1.0), _f(_q[1], 0.8, 0, 1.0)
+        self.quiet = (min(_lo, _hi), max(_lo, _hi))
         self.burst_every = int(_f(burst_every if burst_every is not None else
                                   (os.environ.get("WAVE_API_BURSTY") or
                                    os.environ.get("WAVE_API_BURST_EVERY") or 6), 6, 0, 100))
@@ -92,15 +106,18 @@ class Timing:
             n = self._n
         d = 0.0
         m = max(0.0, self.median)
-        if m > 0:
-            d = min(0.6, m * math.exp(self._rnd.gauss(0, self.sigma)))
-            # the occasional slow answer: a real service has a thin tail of slow
-            # responses (a cold cache, a heavy query). 2-4% of answers.
-            if self._rnd.random() < 0.03:
-                d += self._rnd.uniform(0.08, 0.22)
-        # a burst ends every N answers: the reader is looking at the page
-        if self.burst_every > 0 and n % self.burst_every == 0:
-            d += self._rnd.uniform(self.quiet[0], self.quiet[1])
+        # random.Random.gauss keeps a cached second value; concurrent handler
+        # threads drawing at once can interleave that cache, so draw under lock
+        with self._lock:
+            if m > 0:
+                d = min(0.6, m * math.exp(self._rnd.gauss(0, self.sigma)))
+                # the occasional slow answer: a real service has a thin tail of slow
+                # responses (a cold cache, a heavy query). 2-4% of answers.
+                if self._rnd.random() < 0.03:
+                    d += self._rnd.uniform(0.08, 0.22)
+            # a burst ends every N answers: the reader is looking at the page
+            if self.burst_every > 0 and n % self.burst_every == 0:
+                d += self._rnd.uniform(self.quiet[0], self.quiet[1])
         return min(d, 1.0)   # never hold a gate worker longer than a second
 
     def sleep(self):
