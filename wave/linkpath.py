@@ -177,6 +177,11 @@ def build(seed=None, keys=("core", "v", "m", "t", "u", "x", "s")):
     Returns the seven endpoint paths (without query), the family and tail
     format chosen, and a `fingerprint` string identifying this shape.
     """
+    keys = tuple(keys)
+    if len(set(keys)) != len(keys) or any(k not in LEAVES for k in keys):
+        # duplicate keys silently collapsed to one path, unknown keys raised a
+        # bare KeyError from deep inside the leaf pick
+        raise ValueError(f"keys must be unique members of {sorted(LEAVES)}, got {keys!r}")
     r = _rng(seed)
     fid, segments, tails = r.choice(FAMILIES)
     prefix = "/" + "/".join(segments)
@@ -186,10 +191,15 @@ def build(seed=None, keys=("core", "v", "m", "t", "u", "x", "s")):
     tail = r.choice(tails)
     out, used = {}, set()
     for k in keys:
-        for _ in range(24):
+        for _ in range(64):
             p = f"{prefix}/{leaves[k]}/{_tail(r, tail)}"
             if p not in used:
                 break
+        else:
+            # never hand back two endpoints on one path: identity.valid()
+            # rejects that, so the install would mint a fresh identity (new
+            # panel path and key) on every restart instead of failing here
+            raise RuntimeError("could not draw distinct endpoint paths")
         used.add(p)
         out[k] = p
     return {"family": fid, "tail": tail, "paths": out,
