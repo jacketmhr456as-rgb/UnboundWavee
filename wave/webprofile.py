@@ -71,7 +71,7 @@ def headers(seed=None):
     denied = PERMISSIONS[:1] if _u32(seed, "nd") % 3 == 0 else ()
     policy = "; ".join(f"{f}=()" for f in sorted(set(allowed) | set(denied)))
     age = HSTS_MAX_AGE[_u32(seed, "hsts") % len(HSTS_MAX_AGE)]
-    hsts = f"max-age={age}; includeSubDomains" + ("; preload" if _u32(seed, "preload") % 3 == 0 else "")
+    hsts = f"max-age={age}; includeSubDomains" + ("; preload" if age >= 31536000 and _u32(seed, "preload") % 3 == 0 else "")
     return {
         "hsts": hsts,
         "csp": CSP_BLOCKS[_u32(seed, "csp") % len(CSP_BLOCKS)],
