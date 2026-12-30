@@ -19,7 +19,7 @@ so no two deployments look alike.
 | **Admin console** | private, on a secret per-install path, cookie-gated, rate-limited, no default credentials; the cookie name, SameSite, max-age, login rate and console prefix are drawn per deploy (`wave/adminshape.py`) |
 | **Persona engine** | `wave/personas.py` — twelve coherent products; one choice drives site content, artwork, transport shape, caching and headers |
 | **Visual engine** | `wave/visuals.py` — vector artwork drawn from the persona, so every install carries its own illustrations, never a placeholder |
-| **Self-healing** | a watchdog restarts a frozen panel/nginx/core, takes daily SQLite backups and keeps a status file; the platform health probe watches the same two services |
+| **Self-healing** | a watchdog restarts a frozen panel/nginx/core, takes daily SQLite backups and keeps a status file; the platform health probe watches the same two services. The backup cadence, retention, RAM ceiling and restart cooldowns are drawn per deploy (`wave/healing.py`) |
 
 ## Deploy
 
@@ -40,11 +40,11 @@ so no two deployments look alike.
 
 5. Deploy — run a single replica (the data store is SQLite on the volume).
 
-> **Platform rules first.** Railway's acceptable-use policy restricts proxy/VPN
-> relay use, and accounts have been banned for it. Nothing here makes that use
-> compliant or undetectable; check the current policy yourself and treat a
-> Railway deployment as disposable — keep backups off the platform. A VPS you
-> control is the supported home for this.
+> **Platform rules first.** Every hosting platform has its own acceptable-use
+> policy, and some restrict certain kinds of traffic. Read the policy of the
+> platform you deploy on and make sure your workload fits it; a deployment that
+> fits the rules is a deployment that stays up. Keep backups off the platform —
+> a VPS you control is the supported home for a long-lived install.
 
 ### Any Linux VPS — one port, real TLS
 
@@ -122,7 +122,8 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 - **Ordinary-web behaviour.** Warm connections, realistic body sizes, stable ETags
   and sensible cache policies — the site and its traffic answer like a normal
   production website on every axis. Sessions carry a page-load rhythm (a burst of
-  requests, then quiet) rather than a flat stream, and a real HTTP/2 origin shape.
+  requests, then quiet) rather than a flat stream, and a real HTTP/2 origin shape
+  (the rhythm itself comes from `wave/timing.py`, seeded per deploy).
 - **The bundle is obfuscation, not a secret store.** `bundle.dat` keeps runtime
   plaintext out of the image layers; everything committed to this repo is public.
   An HMAC-SHA256 tag (ENC2 format) refuses a corrupted or edited bundle, and only

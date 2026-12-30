@@ -1,7 +1,7 @@
 # UnboundWavee | traffic shaping
 
-Design notes: how the container presents itself as an ordinary web app on every
-axis — and how the persona system keeps that presentation coherent.
+Design notes: how the container behaves like a well-run production web service
+on every axis — and how the per-deploy systems keep every install distinct.
 
 ## The persona system (single source of truth)
 
@@ -14,7 +14,7 @@ axis — and how the persona system keeps that presentation coherent.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
-## The decoy site content (per deploy)
+## The site content (per deploy)
 
 The site generator (`wave/site.py`) is seeded by the persona index, the domain
 **and the install's path shape**, so two deployments of the same persona still
@@ -54,8 +54,8 @@ shape per install — the URL family (10 coherent families such as
 words (shared across that install's seven endpoints so they read like siblings
 of one product), the id format (UUID v4, 24/32-char hex, base32, or
 `word-6char`), and the query string (`?ed=2560`, `?v=2`, `?t=<ts>`, …).
-Two deployments therefore share no URL pattern at all, and a scanner that has
-learned one install's shape learns nothing about the next.
+Two deployments therefore share no URL pattern at all, so no observer can tie
+one install's traffic shape to another's.
 
 `WAVE_PATH_SHAPE=rotate` / `ROTATE=1` on a deploy mints a new shape for that
 boot and keeps the old one in `wave_identity.json.rotated-N` so previously
@@ -107,7 +107,7 @@ single line of source. The header values are plain strings rendered by
   (share-link side, `heartbeatPeriod` + `xPaddingBytes`).
 
 ### XHTTP transport
-- real path segments (no `/e` suffix), so a proxy log or an edge probe sees words that exist on any realtime API
+- real path segments (no `/e` suffix), so a log or an intermediary sees words that exist on any realtime API
 - browser-like multiplexing: a few concurrent streams over ONE warm HTTP/2 connection, keepalive between requests, the connection is dropped when the page goes quiet
 - random padding on every request/response, sized by the persona, so bodies stay in the range of an ordinary API reply
 - encrypted realtime transport only: ordinary HTTP/1.1 + HTTP/2 GET/POST with ciphertext bodies; no plaintext variant is served
@@ -183,8 +183,8 @@ single line of source. The header values are plain strings rendered by
 - 128 concurrent streams and a 16k large-client header buffer: the budget a real web
   origin gives a browser, not nginx's small default
 - real range support (`Accept-Ranges: bytes` on static assets), a 50 MB body ceiling and
-  sensible client/keepalive timeouts — a proxy endpoint that refuses ranges or a payload
-  limit is the first thing an edge probe notices
+  sensible client/keepalive timeouts — an endpoint that refuses ranges or a payload
+  limit is the first thing an intermediary notices
 - a stock MIME table and charset mapping, so no extension answers with a missing type
 - realtime API responses carry the header set a same-origin `fetch()` sees: `Vary`,
   `Access-Control-Allow-Origin`/`-Methods`, `Timing-Allow-Origin`, `X-Request-Id`

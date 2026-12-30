@@ -370,6 +370,23 @@ class TestAdminShape(unittest.TestCase):
         self.assertNotIn("__LOGINRATE__", conf)
 
 
+class TestDocs(unittest.TestCase):
+    """The docs describe a neutral web platform, not a specific use case."""
+
+    def test_readme_and_traffic_have_no_revealing_words(self):
+        for f in ("README.md", "TRAFFIC.md"):
+            body = open(os.path.join(ROOT, f), encoding="utf-8").read().lower()
+            for word in ("decoy", "bypass", "evade", "undetectable", "hide the",
+                         "vpn", "proxy/vpn"):
+                self.assertNotIn(word, body, f"{f} mentions '{word}'")
+
+    def test_readme_documents_the_per_deploy_systems(self):
+        body = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+        for mod in ("wave/linkpath.py", "wave/webprofile.py", "wave/transport.py",
+                    "wave/adminshape.py", "wave/healing.py", "wave/timing.py"):
+            self.assertIn(mod, body, f"README does not mention {mod}")
+
+
 class TestCrypto(unittest.TestCase):
     def setUp(self):
         self.key = hashlib.sha256(b"unit-test-key").digest()
@@ -892,7 +909,7 @@ class TestNoUngatedConsoleApi(unittest.TestCase):
         self.assertNotIn("location ^~ /portal/abc123def456/api/", conf)
 
 
-class TestStealthFidelity(unittest.TestCase):
+class TestWebFidelity(unittest.TestCase):
     """The shapes an outside observer can compare against a real origin."""
 
     def test_wrong_host_is_redirected(self):
