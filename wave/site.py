@@ -30,13 +30,14 @@ if _PARENT not in sys.path:
 
 from wave.personas import PERSONAS, traffic_of  # noqa: E402
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "/opt/unboundwave/site"
+OUT = (sys.argv[1] if len(sys.argv) > 1 else "") or "/opt/unboundwave/site"  # "" would scatter pages into the cwd
 try:
     IDX = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 except ValueError:
     IDX = 0
 DOMAIN = (sys.argv[3] if len(sys.argv) > 3 else "").strip().lower()
-if DOMAIN and not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", DOMAIN):
+if DOMAIN and (len(DOMAIN) > 253 or any(len(lbl) > 63 for lbl in DOMAIN.split("."))
+               or not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", DOMAIN)):
     DOMAIN = ""      # interpolated into HTML/robots/sitemap: a non-hostname is dropped, never escaped-around
 
 P = PERSONAS[IDX % len(PERSONAS)]
@@ -171,7 +172,7 @@ def _stamp(rel):
 
 def write(rel, data):
     p = os.path.join(OUT, rel)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
+    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
     with open(p, "w", encoding="utf-8") as f:
         f.write(data)
     os.utime(p, (_stamp(rel), _stamp(rel)))
@@ -250,10 +251,15 @@ docs = f"""<section class="sec"><div class="w"><h1>Documentation</h1><p class="m
 
 
 def slug(t):
-    return "".join(ch if ch.isalnum() else "-" for ch in t.lower()).strip("-").replace("--", "-")[:60]
+    # collapse every run of separators (one replace("--","-") pass left
+    # "a---b" as "a--b") and do not let the 60-char cut end on a hyphen
+    return re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:60].rstrip("-")
 
 
-PDATES = sorted((time.strftime("%B %d, %Y", time.gmtime(time.time() - R.randint(9, 400) * 86400)) for _ in P["posts"]), reverse=True)
+# sort by timestamp, not by the formatted string: "%B %d, %Y" sorted
+# alphabetically by month name (October before December before April)
+PDATES = [time.strftime("%B %d, %Y", time.gmtime(ts)) for ts in
+          sorted((time.time() - R.randint(9, 400) * 86400 for _ in P["posts"]), reverse=True)]
 BODY = ["When we started {n}, the hard part was never the happy path. It was the long tail: flaky mobile networks, laptops that sleep mid-transfer, and proxies that cut idle connections without warning.",
         "Our first version opened a new connection for every operation. It worked in the office and fell apart on hotel Wi-Fi. We moved to one long-lived connection per session, with heartbeats every 25 seconds and resumable state on the server.",
         "The second change was chunking. Large payloads are now split into pieces of 64 to 512 KB, sent in parallel over HTTP/2, and confirmed one by one, so an interrupted transfer resumes from the last confirmed piece instead of starting again.",
@@ -264,13 +270,13 @@ about = f"""<section class="sec"><div class="w"><h1>About {N}</h1><p>{ABOUT_LEAD
 <h3 id="privacy">Privacy</h3><p>{ABOUT_PRIV}</p>
 <h3 id="terms">Terms</h3><p>Use of the service is subject to our acceptable use policy. Contact us for the full agreement.</p>
 <h3>Contact</h3><p>{ABOUT_CONTACT.format(d=DOMAIN or "example.com")}</p></div></section>"""
-status = """<section class="sec"><div class="w"><h1>System status</h1><p><span class="dot"></span>{STATUS_TAG}</p>
+status = f"""<section class="sec"><div class="w"><h1>System status</h1><p><span class="dot"></span>{STATUS_TAG}</p>
 <div class="grid"><div class="card"><h3>API</h3><p>Operational &middot; 99.98% (90 days)</p></div><div class="card"><h3>Realtime</h3><p>Operational &middot; 99.97% (90 days)</p></div>
 <div class="card"><h3>Edge delivery</h3><p>Operational &middot; 99.99% (90 days)</p></div><div class="card"><h3>Dashboard</h3><p>Operational &middot; 99.98% (90 days)</p></div></div>
 <p class="mut">Last checked <span id="st"></span></p></div></section>"""
 nf = f'<section class="sec"><div class="w"><h1>404</h1><p class="mut">{NF_LEAD}</p><p><a class="btn g" href="/">{NF_BACK}</a></p></div></section>'
 
-login = f"""<section class="sec"><div class="w form"><h1>{H1_SIGNIN}</h1><p class="mut">{SIGNIN_LEAD.format(n=P['name'])}</p>
+login = f"""<section class="sec"><div class="w form"><h1>{H1_SIGNIN}</h1><p class="mut">{SIGNIN_LEAD.format(n=N)}</p>
 <form id="lf" data-k="in" autocomplete="on"><label>Email<input type="email" name="email" required autocomplete="username"></label>
 <label>Password<input type="password" name="password" required autocomplete="current-password"></label><div class="err" id="er"></div>
 <button class="btn f" type="submit">Sign in</button></form>
@@ -288,7 +294,7 @@ FAQS = [("What is included?", "Every plan includes the full API, realtime connec
         ("How are usage metrics measured?", "Usage is counted per request at the edge; realtime connections are metered separately so they never inflate the API figures."),
         ("Is there a data export?", "Every workspace exports a CSV of its events; the API exposes the same fields for anything that does not fit."),
         ("Do you offer annual billing?", "Annual billing exists for teams that plan ahead — it applies at checkout and can be added later without losing history.")]
-faq = f"""<section class="sec"><div class="w"><h1>FAQ</h1><p class="mut">Common questions about {P['name']}.</p>
+faq = f"""<section class="sec"><div class="w"><h1>FAQ</h1><p class="mut">Common questions about {N}.</p>
 {"".join(f'<div class="card"><h3>{html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for a, b in FAQS)}</div></section>"""
 
 contact = f"""<section class="sec"><div class="w"><h1>Contact</h1><p class="mut">{CONTACT_LEAD}</p>
@@ -304,7 +310,7 @@ privacy = f"""<section class="sec"><div class="w"><h1>Privacy</h1>
 <h3>Deletion</h3><p>Deleting a workspace removes its data within 30 days, backups excepted; the backup window is published on the status page.</p></div></section>"""
 
 terms = f"""<section class="sec"><div class="w"><h1>Terms</h1>
-<p>These terms describe the relationship between {P['name']} and the workspace that uses it. The short version:</p>
+<p>These terms describe the relationship between {N} and the workspace that uses it. The short version:</p>
 <h3>Account</h3><p>You are responsible for the credentials of your workspace and for the content it stores.</p>
 <h3>Fair use</h3><p>The plans include reasonable usage. Sustained abuse is flagged on the dashboard before any action is taken.</p>
 <h3>Availability</h3><p>We aim for high availability; the status page carries the numbers, and maintenance windows are announced there in advance.</p>
