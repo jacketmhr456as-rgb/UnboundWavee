@@ -163,6 +163,70 @@ class TestPageBeacon(unittest.TestCase):
             self.assertEqual(exports["WAVE_BEACON_PATH"], cfg["beacon"]["path"])
 
 
+class TestUaShape(unittest.TestCase):
+    """A real site answers a desktop, a phone and a crawler a little differently."""
+
+    def test_shape_is_complete_and_varies(self):
+        from wave import uashape
+        sh = uashape.shape("s1")
+        for k in ("vary", "page_cache", "mobile_cache", "crawler_cache", "accept_ch"):
+            self.assertIn(k, sh)
+        self.assertGreater(len({json.dumps(uashape.shape(), sort_keys=True) for _ in range(20)}), 5)
+        self.assertEqual(uashape.shape("s1"), uashape.shape("s1"))
+
+    def test_cache_hints_never_contain_a_quote_or_newline(self):
+        """They land inside an nginx directive."""
+        from wave import uashape
+        for _ in range(30):
+            sh = uashape.shape()
+            for k in ("page_cache", "mobile_cache", "crawler_cache", "vary"):
+                self.assertNotIn('"', sh[k])
+                self.assertNotIn("\n", sh[k])
+
+    def test_ua_map_lists_crawler_before_browser(self):
+        """Order matters: a mobile crawler must read as crawler."""
+        from wave import uashape
+        body = uashape.nginx_map()
+        self.assertLess(body.index("crawler"), body.index("mobile"))
+        self.assertLess(body.index("mobile"), body.index("desktop"))
+        self.assertIn("default other;", body)
+
+    def test_edge_family_narrows_the_cache(self):
+        from wave import uashape
+        self.assertEqual(uashape.shape("s", {"family": "light"})["page_cache"], "no-cache")
+        self.assertEqual(uashape.shape("s", {"family": "bulk"})["page_cache"], "public, max-age=60")
+
+    def test_template_and_boot_carry_the_placeholders(self):
+        import render_nginx
+        conf = render_nginx.render(ua_page_cache="no-cache", ua_crawler_cache="public, max-age=86400")
+        self.assertIn("map $http_user_agent $wave_ua_class", conf)
+        self.assertIn("map $wave_ua_class $wave_page_cache", conf)
+        self.assertIn("no-cache", conf)
+        self.assertIn("public, max-age=86400", conf)
+        for ph in ("__UA_MAP__", "__UA_PAGE_CACHE__", "__UA_MOBILE_CACHE__", "__UA_CRAWLER_CACHE__"):
+            self.assertNotIn(ph, conf)
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn("__UA_MAP__", boot)
+        # a header value with a quote or newline must not reach nginx
+        self.assertIn('_hdr(', boot)
+
+    def test_identity_stores_and_exports_the_shape(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("uashape", cfg)
+            self.assertEqual(exports["WAVE_UA_PAGE_CACHE"], cfg["uashape"]["page_cache"])
+
+
 class TestIdentityStability(unittest.TestCase):
     """A restart must never rewrite the identity: every path, cookie and shape
     a user was handed depends on it staying byte-identical."""

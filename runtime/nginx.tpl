@@ -52,6 +52,17 @@ client_max_body_size 50m;
 charset utf-8;
 charset_types text/css application/javascript application/json image/svg+xml text/plain text/xml;
 map $http_upgrade $conn_up { default upgrade; '' close; }
+# client class: a real site answers a desktop, a phone and a crawler a little
+# differently (cache hint, client-hint set). Four classes, first match wins.
+map $http_user_agent $wave_ua_class {
+__UA_MAP__
+}
+# the page cache hint this deploy sends per class (wave/uashape.py)
+map $wave_ua_class $wave_page_cache {
+    default   "__UA_PAGE_CACHE__";
+    mobile    "__UA_MOBILE_CACHE__";
+    crawler   "__UA_CRAWLER_CACHE__";
+}
 # panel gate: the wave_k cookie or the X-Wave-Key header, nothing else
 map "$__COOKIE_MAP__" $wave_auth_c { default 0; "~^__KEY__$" 1; }
 map $http_x_wave_key $wave_auth_h { default 0; "~^__KEY__$" 1; }
