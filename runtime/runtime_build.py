@@ -28,16 +28,24 @@ def xray_version():
     except Exception:
         return (0, 0, 0)
 
+_MARZBAN_KNOWS = {}
 def marzban_knows(word):
+    if word in _MARZBAN_KNOWS:
+        return _MARZBAN_KNOWS[word]
+    found = False
     for root, _, files in os.walk("/code/app"):
         for f in files:
             if f.endswith(".py"):
                 try:
                     if word in open(os.path.join(root, f), encoding="utf-8", errors="ignore").read():
-                        return True
+                        found = True
+                        break
                 except Exception:
                     pass
-    return False
+        if found:
+            break
+    _MARZBAN_KNOWS[word] = found
+    return found
 
 # the per-deploy transport shape (wave/transport.py, stored in wave_identity.json):
 # WS/HTTPUpgrade inbounds carry this install's own keep-alive rhythm, so two
@@ -53,6 +61,11 @@ if not isinstance(_TT, dict):
     _TT = {}
 
 
+def _ka_int(v, default):
+    # keepalive values land in Xray sockopt verbatim: a string/huge/negative
+    # value from a malformed transport.json would make Xray refuse the config
+    return v if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 3600 else default
+
 def inbound(tag, port, net, settings):
     ka = _TT.get("ws_keepalive") or {}
     if not isinstance(ka, dict):
@@ -60,8 +73,8 @@ def inbound(tag, port, net, settings):
     return {"tag": tag, "listen": "127.0.0.1", "port": port, "protocol": "vless",
             "settings": {"clients": [], "decryption": "none"},
             "streamSettings": dict({"network": net, "security": "none",
-                                    "sockopt": {"tcpKeepAliveIdle": ka.get("idle", 30),
-                                                "tcpKeepAliveInterval": ka.get("interval", 15)}}, **settings),
+                                    "sockopt": {"tcpKeepAliveIdle": _ka_int(ka.get("idle"), 30),
+                                                "tcpKeepAliveInterval": _ka_int(ka.get("interval"), 15)}}, **settings),
             "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True}}
 
 # 🔐 per-install config paths (wave_paths.py makes them once and keeps them in the Volume)
@@ -71,12 +84,24 @@ def P(k, default):
 B = P("CORE", "/cdn/wave")
 PX = {k: P(k, B + "/" + k.lower()) for k in ("V", "M", "T", "U", "X", "S")}
 SUB = {"VLESS WS": PX["V"], "VMESS WS": PX["M"], "TROJAN WS": PX["T"]}
-locked["tag"] = (os.environ.get("WAVE_TAG") or locked["tag"]).strip() or locked["tag"]
+locked["tag"] = (os.environ.get("WAVE_TAG") or locked.get("tag") or "Core").strip() or locked.get("tag") or "Core"
+if not isinstance(locked.get("streamSettings"), dict):
+    locked["streamSettings"] = {"network": "ws", "security": "none"}
+if not isinstance(locked["streamSettings"].get("wsSettings"), dict):
+    locked["streamSettings"]["wsSettings"] = {}
 locked["streamSettings"]["wsSettings"]["path"] = B
-for _i in base.get("inbounds", []):
-    _ws = (_i.get("streamSettings") or {}).get("wsSettings")
+for _i in base.get("inbounds", []) if isinstance(base.get("inbounds"), list) else []:
+    if not isinstance(_i, dict):
+        continue
+    _ws = (_i.get("streamSettings") or {}).get("wsSettings") if isinstance(_i.get("streamSettings"), dict) else None
     if isinstance(_ws, dict) and _i.get("tag") in SUB:
         _ws["path"] = SUB[_i["tag"]]
+if not isinstance(base.get("inbounds"), list):
+    base["inbounds"] = []
+base["inbounds"] = [i for i in base["inbounds"] if isinstance(i, dict)]
+if not isinstance(base.get("outbounds"), list):
+    base["outbounds"] = []
+base["outbounds"] = [o for o in base["outbounds"] if isinstance(o, dict)]
 print("[lock] config paths ready", flush=True)
 
 ver = xray_version()
@@ -91,10 +116,33 @@ for _p in ("/opt", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))):
         sys.path.insert(0, _p)
 try:
     from wave.crypto import write_private
-except Exception:                    # the helper is optional at runtime; a plain write still works
+except Exception:                    # the helper is optional at runtime; keep the same guarantees without it
     def write_private(path, data, mode=0o600):
-        open(path, "w").write(data if isinstance(data, str) else data.decode())
-        os.chmod(path, mode)
+        # atomic + owner-only from the first byte, like wave.crypto.write_private:
+        # a plain open("w") follows a pre-planted symlink and a crash mid-write
+        # leaves a corrupt runtime.json (which carries the Reality key)
+        import secrets as _secrets
+        d = os.path.dirname(path) or "."
+        os.makedirs(d, exist_ok=True)
+        raw = data if isinstance(data, bytes) else str(data).encode()
+        fd = tmp = None
+        for _ in range(16):
+            tmp = f"{path}.tmp-{_secrets.token_hex(6)}"
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+                break
+            except FileExistsError:
+                continue
+        if fd is None:
+            raise FileExistsError(f"could not create a temporary file next to {path}")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw); f.flush(); os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try: os.remove(tmp)
+            except OSError: pass
+            raise
         return path
 try:
     from wave.personas import PERSONAS, traffic_of
@@ -111,6 +159,8 @@ if PERSONAS:
         print(f"[lock] persona: {PERSONAS[_pi]['name']} ({PERSONAS[_pi]['id']})", flush=True)
     except Exception as e:
         print(f"[lock] persona lookup failed ({e}) -> preset pools", flush=True)
+if not isinstance(_persona, dict):
+    _persona = None            # malformed persona shape -> preset pools, never a crash further down
 XMUX_PRESETS = [
     {"maxConcurrency": "4-8",  "cMaxReuseTimes": "16-32", "hMaxRequestTimes": "120-300", "hMaxReusableSecs": "600-1200",  "hKeepAlivePeriod": 60},
     {"maxConcurrency": "6-12", "cMaxReuseTimes": "24-48", "hMaxRequestTimes": "180-400", "hMaxReusableSecs": "900-1800",  "hKeepAlivePeriod": 90},
@@ -132,8 +182,9 @@ TCPKA_PRESETS = [
     {"tcpKeepAliveIdle": 35, "tcpKeepAliveInterval": 18},
     {"tcpKeepAliveIdle": 75, "tcpKeepAliveInterval": 35},
 ]
-TCPKA = dict((_persona or {}).get("tcp_keepalive") or {})
-TCPKA = {"tcpKeepAliveIdle": TCPKA.get("idle", 30), "tcpKeepAliveInterval": TCPKA.get("interval", 15)} if TCPKA else TCPKA_PRESETS[(_seed >> 24) % len(TCPKA_PRESETS)]
+_tcpka = (_persona or {}).get("tcp_keepalive")
+TCPKA = dict(_tcpka) if isinstance(_tcpka, dict) else {}
+TCPKA = {"tcpKeepAliveIdle": _ka_int(TCPKA.get("idle"), 30), "tcpKeepAliveInterval": _ka_int(TCPKA.get("interval"), 15)} if TCPKA else TCPKA_PRESETS[(_seed >> 24) % len(TCPKA_PRESETS)]
 
 def _range_shift(rng, factor, add=1):
     """Shift a "lo-hi" range so the two endpoints of one install differ.
@@ -186,7 +237,7 @@ if os.environ.get("WAVE_FAST", "1") != "0":
     XH = os.environ.get("WAVE_XHTTP", "1") != "0"
     # random padding on every XHTTP request/response: sizes look like ordinary web requests, not fixed-size chunks
     XPAD = (os.environ.get("WAVE_XPADDING") or "").strip() or (_persona or {}).get("padding") or XPAD_PRESETS[(_seed >> 8) % len(XPAD_PRESETS)]
-    if not re.fullmatch(r"\d{1,5}-\d{1,5}", XPAD):
+    if not isinstance(XPAD, str) or not re.fullmatch(r"\d{1,5}-\d{1,5}", XPAD):
         XPAD = XPAD_PRESETS[0]
     # Per-request padding, not per-persona: Xray picks a fresh random size in this
     # window for EVERY request and response, so two consecutive requests of the
@@ -215,17 +266,18 @@ if os.environ.get("WAVE_FAST", "1") != "0":
         # many requests, like a browser loading media, instead of a fresh handshake for every chunk
         # browser-like multiplexing: a few requests at a time over ONE warm HTTP/2 connection,
         # shape picked per install so two servers never look identical
-        XMUX = dict((_persona or {}).get("xmux") or XMUX_PRESETS[_seed % len(XMUX_PRESETS)]); XMUX["maxConnections"] = 0
+        _xmux = (_persona or {}).get("xmux")
+        XMUX = dict(_xmux) if isinstance(_xmux, dict) and _xmux else dict(XMUX_PRESETS[_seed % len(XMUX_PRESETS)]); XMUX["maxConnections"] = 0
         # Burst shape: a real product page opens a handful of streams at once and
         # then goes quiet. Deriving the concurrency range from the persona's
         # request mix keeps that "page load, pause, page load" rhythm instead of a
         # flat stream that a traffic analyser reads as a tunnel.
         _burst = (_persona or {}).get("burst")
-        if _burst:
-            _lo, _hi = XMUX.get("maxConcurrency", "4-8").split("-")[:2]
+        if isinstance(_burst, (list, tuple)) and len(_burst) >= 3 and isinstance(_burst[2], (int, float)):
+            _parts = str(XMUX.get("maxConcurrency", "4-8")).split("-")[:2]
             try:
-                lo, hi = int(_lo), int(_hi)
-            except ValueError:
+                lo, hi = int(_parts[0]), int(_parts[1])
+            except (ValueError, IndexError):
                 lo, hi = 4, 8
             big = _burst[2]                                   # share of large fetches
             hi = max(hi, 4 + int(big * 16))                   # heavy personas burst more
@@ -301,7 +353,7 @@ except ValueError:
 if VPS:
     _rp = 2010          # VPS mode: nginx stream sends the Reality SNI here from the one public port (with PROXY protocol)
 if _rp and os.environ.get("WAVE_REALITY", "1" if VPS else "0") != "0":
-    if _rp in (8080, 8000, 8090, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009) or not 1024 <= _rp <= 65535:
+    if _rp in (8080, 8000, 8090, 8081, 8088, 7443, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009) or not 1024 <= _rp <= 65535:
         print(f"[lock] TCP Proxy port {_rp} is already used inside -> set the TCP Proxy port to 2010 (Reality skipped)", flush=True)
     elif ver >= (1, 8, 0) and marzban_knows("reality"):
         try:
@@ -336,7 +388,11 @@ BBR = bbr_ok()
 if BBR:
     for o in base.get("outbounds", []):
         if o.get("protocol") == "freedom":
-            o.setdefault("streamSettings", {}).setdefault("sockopt", {})["tcpcongestion"] = "bbr"
+            if not isinstance(o.get("streamSettings"), dict):
+                o["streamSettings"] = {}
+            if not isinstance(o["streamSettings"].get("sockopt"), dict):
+                o["streamSettings"]["sockopt"] = {}
+            o["streamSettings"]["sockopt"]["tcpcongestion"] = "bbr"
     for i in extra:
         if i.get("tag") == "VLESS REALITY":
             i["streamSettings"]["sockopt"]["tcpcongestion"] = "bbr"
@@ -346,40 +402,50 @@ print(f"[lock] BBR {'on' if BBR else 'not allowed by this server, normal TCP'}",
 #    newer Xray; ignored by older cores, which simply keep their fixed framing) so
 #    frame sizes vary per request instead of being a fixed chunk a histogram shows.
 _ws_pad = str(_TT.get("ws_padding") or "").strip()
-if _ws_pad and re.fullmatch(r"\d{1,5}-\d{1,5}", _ws_pad):
+_ws_pad_m = re.fullmatch(r"(\d{1,5})-(\d{1,5})", _ws_pad)
+if _ws_pad_m and 0 < int(_ws_pad_m.group(1)) < int(_ws_pad_m.group(2)) <= 10000:
     for _i in [locked] + base.get("inbounds", []) + extra:
         _ss = _i.get("streamSettings") or {}
-        if _ss.get("network") == "ws":
+        if isinstance(_ss, dict) and _ss.get("network") == "ws":
             for _k in ("wsSettings",):
                 if isinstance(_ss.get(_k), dict):
-                    _ss[_k].setdefault("xPaddingBytes", _ws_pad)
+                    # overwrite, like heartbeat below: route_sync advertises
+                    # this exact window, a stale baked-in value would mismatch it
+                    _ss[_k]["xPaddingBytes"] = _ws_pad
 
 _hb = (os.environ.get("WAVE_WS_HEARTBEAT") or os.environ.get("WAVE_HEARTBEAT") or "").strip() \
        or str((_persona or {}).get("heartbeat") or _TT.get("ws_heartbeat") or HB_PRESETS[(_seed >> 16) % len(HB_PRESETS)])
 HB = int(_hb) if _hb.isdigit() else 30          # WAVE_HEARTBEAT=0 turns it off
+if HB > 3600:
+    HB = 30                                     # an absurd heartbeat is a typo, not a rhythm Xray should carry
 for i in [locked] + base.get("inbounds", []) + extra:
     ss = i.get("streamSettings") or {}
-    if ss.get("network") == "ws" and isinstance(ss.get("wsSettings"), dict):
+    if isinstance(ss, dict) and ss.get("network") == "ws" and isinstance(ss.get("wsSettings"), dict):
         if HB > 0:
             ss["wsSettings"]["heartbeatPeriod"] = HB
         else:
             ss["wsSettings"].pop("heartbeatPeriod", None)
 
 base["inbounds"] = [locked] + [i for i in base["inbounds"]
-                               if i["tag"] != locked["tag"] and i["port"] != locked["port"]] + extra
+                               if i.get("tag") != locked["tag"] and i.get("port") != locked.get("port")] + extra
 _seen_t, _seen_p, _seen_path, _keep = set(), set(), set(), []
 for i in base["inbounds"]:                       # a duplicate tag/port would stop Xray -> keep the first, drop the copy
     _ss = i.get("streamSettings") or {}
     _path = None
-    for _k in ("wsSettings", "xhttpSettings", "httpupgradeSettings", "grpcSettings"):
-        if isinstance(_ss.get(_k), dict) and _ss[_k].get("path"):
-            _path = _ss[_k]["path"]
-    if i["tag"] in _seen_t or i["port"] in _seen_p or (_path and _path in _seen_path):
-        print(f"[lock] WARNING: duplicate inbound {i['tag']} / {i['port']} / {_path} skipped", flush=True); continue
+    if isinstance(_ss, dict):
+        for _k in ("wsSettings", "xhttpSettings", "httpupgradeSettings", "grpcSettings"):
+            if isinstance(_ss.get(_k), dict) and _ss[_k].get("path"):
+                _path = _ss[_k]["path"]
+    if not i.get("tag") or not i.get("port") or i["tag"] in _seen_t or i["port"] in _seen_p or (_path and _path in _seen_path):
+        print(f"[lock] WARNING: duplicate/invalid inbound {i.get('tag')} / {i.get('port')} / {_path} skipped", flush=True); continue
     _seen_t.add(i["tag"]); _seen_p.add(i["port"])
     if _path:
         _seen_path.add(_path)
     _keep.append(i)
+if not isinstance(base.get("routing"), dict):
+    base["routing"] = {}
+if not isinstance(base["routing"].get("rules"), list):
+    base["routing"]["rules"] = []
 # 🚫 ad blocker: ads and trackers of sites and apps are dropped on the server (less data, pages open faster).
 #    Turned on only if this image's geosite file really has the ads list (a missing list would stop Xray).
 def geosite_has(word):
@@ -394,7 +460,7 @@ def geosite_has(word):
                 # whole-token match: CATEGORY-IR must not match CATEGORY-IRAN-*
                 return re.search(rb"(?<![A-Z0-9-])" + re.escape(word.upper().encode()) + rb"(?![A-Z0-9-])", data) is not None
             except Exception:
-                return False
+                continue       # unreadable copy here: another assets dir may still have a good one
     return False
 if os.environ.get("WAVE_ADBLOCK", "1") != "0" and geosite_has("category-ads-all"):
     rules = base.setdefault("routing", {}).setdefault("rules", [])
@@ -442,7 +508,8 @@ def tfo_ok():
 
 def all_sockopts(cfg):
     for part in (cfg.get("inbounds") or []) + (cfg.get("outbounds") or []):
-        so = (part.get("streamSettings") or {}).get("sockopt")
+        ss = part.get("streamSettings") if isinstance(part, dict) else None
+        so = ss.get("sockopt") if isinstance(ss, dict) else None
         if isinstance(so, dict):
             yield so
 
@@ -484,22 +551,24 @@ def drop_inbound(tag):
         cfg["inbounds"] = [i for i in cfg["inbounds"] if i.get("tag") != tag]
     return f
 def drop_adblock(cfg):
-    r = cfg.get("routing") or {}
-    r["rules"] = [x for x in r.get("rules") or [] if "geosite:category-ads-all" not in (x.get("domain") or [])]
+    r = cfg.get("routing") if isinstance(cfg.get("routing"), dict) else {}
+    r["rules"] = [x for x in r.get("rules") or [] if not isinstance(x, dict) or "geosite:category-ads-all" not in (x.get("domain") or [])]
 def drop_ir(cfg):
-    r = cfg.get("routing") or {}
-    r["rules"] = [x for x in r.get("rules") or [] if "geoip:ir" not in (x.get("ip") or []) and "regexp:\\.ir$" not in (x.get("domain") or [])]
+    r = cfg.get("routing") if isinstance(cfg.get("routing"), dict) else {}
+    r["rules"] = [x for x in r.get("rules") or [] if not isinstance(x, dict) or ("geoip:ir" not in (x.get("ip") or []) and "regexp:\\.ir$" not in (x.get("domain") or []))]
 def drop_sockopt(key):
     def f(cfg):
         for so in all_sockopts(cfg): so.pop(key, None)
     return f
 def drop_heartbeat(cfg):
     for i in cfg.get("inbounds") or []:
-        ws = (i.get("streamSettings") or {}).get("wsSettings")
+        ss = i.get("streamSettings") if isinstance(i, dict) else None
+        ws = ss.get("wsSettings") if isinstance(ss, dict) else None
         if isinstance(ws, dict): ws.pop("heartbeatPeriod", None)
 def drop_ws_padding(cfg):
     for i in cfg.get("inbounds") or []:
-        ws = (i.get("streamSettings") or {}).get("wsSettings")
+        ss = i.get("streamSettings") if isinstance(i, dict) else None
+        ws = ss.get("wsSettings") if isinstance(ss, dict) else None
         if isinstance(ws, dict): ws.pop("xPaddingBytes", None)
 
 ok, why = xray_test(base)
