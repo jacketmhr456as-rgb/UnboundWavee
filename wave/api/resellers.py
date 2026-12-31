@@ -97,7 +97,9 @@ def rs_meta(d, name):
         # a corrupt limit must fail CLOSED: int("abc") used to raise a bare
         # ValueError (500s), a negative burned quietly refunded quota, and
         # enabled=0/"false" read as enabled because it "is not False"
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")) or v < 0:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")) or v < 0 \
+                or (isinstance(v, float) and not v.is_integer()):
+            # a fractional limit truncating to 0 read as "unlimited"/"never"
             raise StoreBroken(f"agency field {k} is corrupt")
         return int(v)
 
@@ -126,6 +128,7 @@ def now_naive():
 
 _who_cache = {}
 _who_gen = [0]
+_who_lock = threading.Lock()
 
 
 class Unknown(Exception):
@@ -137,8 +140,9 @@ class Unknown(Exception):
 
 
 def who_cache_clear():
-    _who_gen[0] += 1   # in-flight lookups from before the clear must not repopulate
-    _who_cache.clear()
+    with _who_lock:    # gen bump + clear + the set in who() are one atomic step,
+        _who_gen[0] += 1   # else an in-flight lookup could repopulate after a clear
+        _who_cache.clear()
 
 
 def who(auth):
@@ -148,31 +152,35 @@ def who(auth):
     and raises Unknown when the answer cannot be obtained at all."""
     if not auth or not auth.lower().startswith("bearer "):
         return None
-    gen = _who_gen[0]
-    hit = _who_cache.get(auth)
+    with _who_lock:
+        gen = _who_gen[0]
+        hit = _who_cache.get(auth)
     if hit and time.time() - hit[0] < 20:
         if hit[1] is None and hit[2]:      # cached "unknown" answer
             raise Unknown("admin lookup unavailable (cached)")
         return hit[1]
     try:
-        r = urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin", headers={"Authorization": auth}), timeout=8)
-        a = json.loads(r.read(65536))
+        with urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin", headers={"Authorization": auth}), timeout=8) as r:
+            a = json.loads(r.read(65536))
         res = {"username": a.get("username"), "is_sudo": bool(a.get("is_sudo"))} \
             if isinstance(a, dict) and a.get("username") else None
         unknown = False
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
+        code = e.code
+        e.close()
+        if code in (401, 403):
             res, unknown = None, False          # the panel answered: this token is not an admin
         else:
             res, unknown = None, True           # 5xx: the panel is in trouble, we do not know
     except Exception:
         res, unknown = None, True               # timeout / connection refused / bad JSON
-    if len(_who_cache) > 500:
-        _who_cache.clear()
-    # sudo positives are never cached: management routes trust this answer
-    # directly, so a demoted/revoked sudo token must die at once, not in 20s
-    if gen == _who_gen[0] and not (res and res.get("is_sudo")):
-        _who_cache[auth] = (time.time(), res, unknown)
+    with _who_lock:
+        if len(_who_cache) > 500:
+            _who_cache.clear()
+        # sudo positives are never cached: management routes trust this answer
+        # directly, so a demoted/revoked sudo token must die at once, not in 20s
+        if gen == _who_gen[0] and not (res and res.get("is_sudo")):
+            _who_cache[auth] = (time.time(), res, unknown)
     if unknown:
         raise Unknown("admin lookup unavailable")
     return res
@@ -321,12 +329,16 @@ def rs_create(caller, body):
         if db.query(Admin).filter(Admin.username == nu).first() is not None:
             return 409, "username_taken"
         d = rs_load()
-        f.update(enabled=f.get("enabled", True), burned=0, created=int(time.time()), by=caller["username"], killed=False)
+        f.update(enabled=f.get("enabled", True), burned=0, created=int(time.time()), by=caller["username"])
+        f["killed"] = rs_state(rs_meta({nu: f}, nu)) != "active"
         d[nu] = f
         rs_log(d, nu, caller["username"], "create")
         rs_save(d)
         try:
-            db.add(Admin(username=nu, hashed_password=hashed, is_sudo=False))
+            # password_reset_at=now: a token issued to a deleted admin of the
+            # same name must not come back to life on the recreated row
+            extra = {"password_reset_at": now_naive()} if hasattr(Admin, "password_reset_at") else {}
+            db.add(Admin(username=nu, hashed_password=hashed, is_sudo=False, **extra))
             db.commit()
         except Exception:
             db.rollback()
@@ -519,6 +531,7 @@ def rs_delete(caller, name):
             db.delete(a)
             db.commit()
         except Exception:
+            db.rollback()   # the user moves above are part of the same transaction
             if saved is not None:
                 d[name] = saved
                 rs_save(d)
@@ -629,10 +642,19 @@ def rs_watch():
             print(f"[reseller] alert error: {e}", flush=True)
         try:
             with rs_lock:
-                d = rs_load()
-                dirty = False
-                for name in list(d):
-                  try:
+                names = list(rs_load())
+            for name in names:
+              # agency lock first, then the register lock (the gate's order):
+              # holding only rs_lock let a gate write that had already passed
+              # its state check create a live user after this loop disabled
+              # the reseller and stopped its users, and let an account change
+              # overwrite the strict session kill with a plain one
+              try:
+                with agency_lock(name), rs_lock:
+                    d = rs_load()
+                    if name not in d:
+                        continue
+                    dirty = False
                     # orphan record for a now-sudo admin blocks that sudo's
                     # login forever with no API cleanup: prune it
                     GetDB, Admin, User = _db()
@@ -641,30 +663,29 @@ def rs_watch():
                     if _a is not None and _a.is_sudo:
                         d.pop(name, None); dirty = True
                         print(f"[reseller] pruned orphan register record for sudo '{name}'", flush=True)
-                        continue
-                    m = rs_meta(d, name)
-                    if rs_state(m) != "active":
-                        # check the users even when killed is already set: an
-                        # update/charge that disabled the panel used to set
-                        # killed=True without stopping its users, and this loop
-                        # then skipped it forever
-                        GetDB, Admin, User = _db()
-                        stopped = 0
-                        with GetDB() as db:
-                            a = db.query(Admin).filter(Admin.username == name).first()
-                            if a is not None and not a.is_sudo:
-                                if not m["killed"]:
-                                    kill_sessions(db, a, strict=True)
-                                stopped = _disable_users(db, a)
-                                db.commit()
-                        if not m["killed"] or stopped:
-                            d[name]["killed"] = True
-                            dirty = True
-                            print(f"[reseller] '{name}' is {rs_state(m)} -> logged out, {stopped} users stopped", flush=True)
-                  except Exception as e:  # one corrupt record must not stop enforcement for all
-                    print(f"[reseller] watch record '{name}' skipped: {e}", flush=True)
-                if dirty:
-                    rs_save(d)
+                    else:
+                        m = rs_meta(d, name)
+                        if rs_state(m) != "active":
+                            # check the users even when killed is already set: an
+                            # update/charge that disabled the panel used to set
+                            # killed=True without stopping its users, and this loop
+                            # then skipped it forever
+                            stopped = 0
+                            with GetDB() as db:
+                                a = db.query(Admin).filter(Admin.username == name).first()
+                                if a is not None and not a.is_sudo:
+                                    if not m["killed"]:
+                                        kill_sessions(db, a, strict=True)
+                                    stopped = _disable_users(db, a)
+                                    db.commit()
+                            if not m["killed"] or stopped:
+                                d[name]["killed"] = True
+                                dirty = True
+                                print(f"[reseller] '{name}' is {rs_state(m)} -> logged out, {stopped} users stopped", flush=True)
+                    if dirty:
+                        rs_save(d)
+              except Exception as e:  # one corrupt record must not stop enforcement for all
+                print(f"[reseller] watch record '{name}' skipped: {e}", flush=True)
         except Exception as e:
             print(f"[reseller] watch error: {e}", flush=True)
         finally:
@@ -858,7 +879,9 @@ def login_failed(keys, ip=None):
             for k in [k for k, v in _lf_alerted.items() if v < cutoff]:
                 _lf_alerted.pop(k, None)
         for k in keys:
-            _lf.setdefault(k, []).append(time.time())
+            lst = _lf.setdefault(k, [])
+            lst.append(time.time())
+            del lst[:-20]          # the lock reads the last LOGIN_MAX stamps only
             if len(_lf[k]) >= 10 and time.time() - _lf_alerted.get(k, 0) > 1800:
                 _lf_alerted[k] = time.time()
                 who_ = k.split(":", 1)[1] or "?"
@@ -984,6 +1007,16 @@ def gate_check(method, path, auth, body, want_ws=False):
         if name in d:
             st = rs_state(rs_meta(d, name))
             if st != "active":
+                # an orphan record for an admin since promoted to sudo (the
+                # watcher prunes it within 30s) must not lock the owner out
+                try:
+                    GetDB, Admin, User = _db()
+                    with GetDB() as db:
+                        a = db.query(Admin).filter(Admin.username == name).first()
+                    if a is not None and a.is_sudo:
+                        return None
+                except Exception:
+                    pass        # cannot tell: the register block stands
                 return 403, MSG[st]
         return None
     try:
@@ -1029,6 +1062,11 @@ def gate_check(method, path, auth, body, want_ws=False):
             re.match(r"^/api/user/[^/]+$", path) and method in ("PUT", "DELETE")) and not (
             re.match(r"^/api/user/[^/]+/(reset|revoke_sub|active-next)$", path) and method == "POST"):
         return 403, MSG["gated"]
+    if method == "DELETE":
+        # the modelled single-user delete (bulk stayed refused above): the
+        # panel ignores any body and ownership is its check, so judging body
+        # fields here only refused deletes an over-quota reseller must make
+        return None
     # active-next is a POST on an existing user and it gives that user a fresh
     # allowance later without passing the create/edit path: it has to be charged
     # like a data-limit change, so it is NOT in the "nothing to check" set below.
@@ -1174,7 +1212,12 @@ def gate_check(method, path, auth, body, want_ws=False):
         if cur is not None:
             charge -= max(int(cur.data_limit or 0), int(getattr(cur, "used_traffic", 0) or 0))
             new = max(new, int(getattr(cur, "used_traffic", 0) or 0))
-        if charge + new > m["quota"]:
+        # a plain limit edit that does not raise the total charge stays
+        # allowed over quota: the panel UI sends data_limit with every edit,
+        # so refusing it bricked disabling/reducing an over-quota user.
+        # Reactivation (status flip / hold) is a fresh allowance: strict.
+        if charge + new > m["quota"] and (status_flip or on_hold_set
+                                          or charge + new > u["charge"] + m["burned"]):
             return 403, MSG["quota"].format(left=size_txt(max(0, m["quota"] - charge)))
     return None
 
@@ -1186,6 +1229,9 @@ def _parse_when(v):
     arrives as "2027-05-01T00:00:00" (sometimes with a "Z" or an offset, sometimes
     as an epoch integer). Guessing wrong here means a hold that outlives the panel.
     """
+    if isinstance(v, datetime):             # the row's own stored timeout
+        dt = v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
     if isinstance(v, (int, float)):
         try:
             return int(v)
@@ -1253,10 +1299,15 @@ def _expiry_of(data, current=None, cap=None):
         except (TypeError, ValueError, OverflowError):
             secs = 0
     raw_to = data.get("on_hold_timeout")
+    if "on_hold_timeout" not in data and current is not None:
+        # an edit that does not mention the timeout keeps the row's own,
+        # like expire/duration above; reading it as "no timeout" refused
+        # every edit of a held row that did not resend the field
+        raw_to = getattr(current, "on_hold_timeout", None)
     # a null timeout in an ordinary edit is not a hold; it only matters when a
     # duration is being set, a real timeout is being moved, or the row is /
     # becomes on_hold (clearing the timeout of a held row makes it indefinite)
-    hold_relevant = secs > 0 or raw_to not in (None, "") \
+    hold_relevant = secs > 0 or data.get("on_hold_timeout") not in (None, "") \
         or str(data.get("status") or "") == "on_hold" \
         or (current is not None and _status_of(current) == "on_hold"
             and "on_hold_timeout" in data)
@@ -1281,7 +1332,10 @@ def _expiry_of(data, current=None, cap=None):
                 # unparseable is not "now": for a capped reseller that would be the
                 # most permissive reading of a field we do not understand
                 return None if cap else int(time.time()) + 10 ** 10
-            reactivates = at
+            # a timeout already past reactivates now, not in the past:
+            # past+duration sat inside the cap while the real account
+            # lived now+duration, straight past the panel's own end
+            reactivates = max(at, int(time.time()))
         on_hold_end = reactivates + secs
         if exp:
             return max(exp, on_hold_end)
@@ -1317,8 +1371,10 @@ def burn_before(method, path, auth):
     if not ((method == "DELETE" and re.match(r"^/api/user/[^/]+$", path)) or (method == "POST" and re.match(r"^/api/user/[^/]+/(reset|active-next)$", path))):
         return None
     r = reseller_of(auth)
-    if not r or not r[1] or not r[1]["quota"]:
+    if not r or not r[1]:
         return None
+    # burn even with no quota cap today: if the owner sets one later, the
+    # deleted/reset traffic must already be in "burned", not refunded
     uname = _uname(path)
     GetDB, Admin, User = _db()
     with GetDB() as db:
