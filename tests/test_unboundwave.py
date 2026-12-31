@@ -2880,10 +2880,16 @@ class TestBatch3BugFixes(unittest.TestCase):
 
 
 class TestTransportFixes(unittest.TestCase):
-    def test_xhttp_inbounds_accept_auto_clients(self):
+    def test_xhttp_forces_packet_up_through_http11_edge(self):
+        # auto + h2 ALPN -> client picks stream-up (streaming POST), which
+        # stalls at the HTTP/1.1 edge/nginx hop: configs never ping. The
+        # inbound mode is copied into the share link by Marzban, so pin
+        # packet-up there and keep ALPN http/1.1 on XHTTP hosts.
         src = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
-        self.assertIn('"VMESS XHTTP SU", 2009, "S", "auto"', src)
-        self.assertNotIn('"stream-up"))', src)
+        self.assertIn('"VMESS XHTTP", 2008, "X", "packet-up"', src)
+        self.assertIn('"VMESS XHTTP SU", 2009, "S", "packet-up"', src)
+        rs = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        self.assertNotIn("h2,http/1.1", rs)
 
     def test_padding_not_on_httpupgrade_or_xhttp_hosts(self):
         rb = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
