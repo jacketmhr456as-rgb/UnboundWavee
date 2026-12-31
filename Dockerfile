@@ -46,6 +46,8 @@ RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *mult
       && sed -i '1i worker_rlimit_nofile 65535;\nworker_processes 2;' /etc/nginx/nginx.conf \
       && (grep -q '^worker_rlimit_nofile' /etc/nginx/nginx.conf || sed -i '1i worker_rlimit_nofile 65535;' /etc/nginx/nginx.conf) \
       && sed -i 's/^\(.*\)keepalive_timeout .*;/\1keepalive_timeout 65s;/' /etc/nginx/nginx.conf \
+      && (grep -Eq '^[[:space:]]*multi_accept on;' /etc/nginx/nginx.conf || sed -i 's/^events {/events {\n\tmulti_accept on;/' /etc/nginx/nginx.conf) \
+      && (grep -Eq '^[[:space:]]*server_tokens off;' /etc/nginx/nginx.conf || sed -i 's/^http {/http {\n\tserver_tokens off;/' /etc/nginx/nginx.conf) \
       && grep -Eq '^worker_processes 2;' /etc/nginx/nginx.conf \
       && grep -Eq '^worker_rlimit_nofile 65535;' /etc/nginx/nginx.conf \
       && grep -Eq '^[[:space:]]*worker_connections 16384;' /etc/nginx/nginx.conf \
