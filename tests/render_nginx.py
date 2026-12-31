@@ -46,7 +46,7 @@ def render(tpl_path=None, **over):
         rep[f"__P_{k}__"] = p
     for k, v in rep.items():
         t = t.replace(k, v)
-    left = re.findall(r"__[A-Z_]+__", t)
+    left = re.findall(r"__[A-Za-z0-9_]+__", t)
     if left:
         raise AssertionError(f"nginx template has unknown placeholders: {left}")
     return t
