@@ -186,7 +186,12 @@ jobs:
           # a blank console is exactly this path failing
           curl -s -c /tmp/cj.txt -H 'Host: ci.example.com' http://127.0.0.1:18081/ -o /dev/null
           panel="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave cat /var/lib/marzban/wave_panel.txt | sed 's|https\?://[^/]*||')"
-          ck="$(curl -sL -D - -H 'Host: ci.example.com' "http://127.0.0.1:18081$panel" -o /dev/null | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | tr -d '\r' | paste -sd';' -)"
+          ck=""
+          for i in $(seq 1 20); do
+            ck="$(curl -sL -D - -H 'Host: ci.example.com' "http://127.0.0.1:18081$panel" -o /dev/null | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | tr -d '\r' | paste -sd';' -)"
+            [ -n "$ck" ] && break
+            sleep 3
+          done
           code="$(curl -s -H "Cookie: $ck" -H 'Host: ci.example.com' -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/wave.js)"
           [ "$code" = "200" ] || { echo "panel asset with gate cookie returned $code cookies=$(echo "$ck" | sed "s/=.*//") panel=$panel status=$(curl -s -o /dev/null -w %{http_code} -H "Host: ci.example.com" http://127.0.0.1:18081$panel)"; docker compose -f docker-compose.yml --project-directory . logs --tail 100; exit 1; }
           echo "compose: panel assets load with gate cookie"
