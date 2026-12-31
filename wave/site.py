@@ -127,9 +127,28 @@ MARKS = {"aurora": '<rect width="32" height="32" rx="8" fill="url(#g)"/><path d=
          "minimal": '<rect width="32" height="32" rx="2" fill="url(#g)"/><circle cx="16" cy="16" r="6" fill="none" stroke="#fff" stroke-width="3"/>',
          "editorial": '<rect width="32" height="32" rx="0" fill="url(#g)"/><line x1="8" y1="12" x2="24" y2="12" stroke="#fff" stroke-width="3"/><line x1="8" y1="20" x2="20" y2="20" stroke="#fff" stroke-width="3"/>',
          "mono": '<rect width="32" height="32" rx="6" fill="url(#g)"/><rect x="9" y="13" width="14" height="6" rx="1" fill="#fff"/>'}
-FAV = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
-       f'<stop offset="0" stop-color="{P["color"]}"/><stop offset="1" stop-color="{P["accent"]}"/></linearGradient></defs>'
-       + MARKS[THEME] + '</svg>')
+# the icon set comes from the install identity (wave/iconshape.py): the mark,
+# the corner radius and a real multi-size ICO. A second draw here would change
+# the files on every restart and contradict what identity.py stored.
+def _ienv(name, default):
+    v = (os.environ.get(name) or "").strip()
+    return v if v else default
+
+
+_ICON = {
+    "mark": _ienv("WAVE_ICON_MARK", "summit"),
+    "radius": int(_ienv("WAVE_ICON_RADIUS", "4") or 4),
+    "gradient": _ienv("WAVE_ICON_GRADIENT", "1") == "1",
+    "sizes": [16, 32, 48],
+}
+try:
+    from wave import iconshape as _icons
+except Exception:
+    _icons = None
+
+FAV = (_icons.svg(_ICON, P["color"], P["accent"]) if _icons else
+       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+       f'<rect width="32" height="32" rx="6" fill="{P["color"]}"/></svg>')
 
 JS = """(function(){var y=document.getElementById('y');if(y)y.textContent=new Date().getFullYear();
 var f=document.getElementById('lf');if(f){f.addEventListener('submit',function(e){e.preventDefault();var b=f.querySelector('button'),m=document.getElementById('er');b.disabled=true;m.textContent='';
@@ -159,7 +178,7 @@ def page(path, title, body, desc=None):
 <meta property="og:site_name" content="{N}"><meta property="og:url" content="{site}{path}"><meta property="og:image" content="{site}/assets/og.svg">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{html.escape(title)}"><meta name="twitter:description" content="{d}"><meta name="twitter:image" content="{site}/assets/og.svg">
 <meta name="robots" content="index, follow"><meta name="color-scheme" content="dark light">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/favicon.svg"><link rel="manifest" href="/site.webmanifest">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48"><link rel="apple-touch-icon" href="/favicon.svg"><link rel="manifest" href="/site.webmanifest">
 <link rel="stylesheet" href="/assets/site.css"><meta name="theme-color" content="{P['color']}">
 <link rel="alternate" type="application/rss+xml" title="{N} — Engineering" href="/blog/feed.xml">
 <script type="application/ld+json">{{"@context":"https://schema.org","@type":"WebSite","name":"{N}","url":"{site}/"}}</script>
@@ -423,6 +442,9 @@ write("assets/.headers", _CACHE.get(T["cache"], _CACHE["public"]) + "\n")
 
 
 def ico():
+    """A real multi-size ICO (16/32/48), each body drawn at its own size."""
+    if _icons:
+        return _icons.ico(_ICON, P["color"], P["accent"])
     c = P["color"].lstrip("#")
     r, g, b = (int(c[i:i + 2], 16) for i in (0, 2, 4))
     px = bytes([b, g, r, 255]) * 256
@@ -552,6 +574,8 @@ _feed = ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
          "</rss>\n")
 write("blog/feed.xml", _feed)
 
-write("site.webmanifest", json.dumps({"name": P["name"], "short_name": P["name"], "icons": [{"src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any"}],
+write("site.webmanifest", json.dumps({"name": P["name"], "short_name": P["name"], "icons": [
+    {"src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any"},
+    {"src": "/favicon.ico", "type": "image/x-icon", "sizes": "16x16 32x32 48x48"}],
                                        "theme_color": P["color"], "background_color": "#0b0d12", "display": "standalone"}))
 print(f"[site] website ready: {P['name']} ({P['kind']})")

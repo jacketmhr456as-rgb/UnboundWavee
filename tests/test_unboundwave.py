@@ -553,6 +553,84 @@ class TestCrawlerCredibility(unittest.TestCase):
             self.assertEqual(exports["WAVE_CHANGEFREQ"], cfg["crawlshape"]["changefreq"])
 
 
+class TestIconShape(unittest.TestCase):
+    """A real multi-size icon, drawn per deploy."""
+
+    def test_shape_is_valid_and_varies(self):
+        from wave import iconshape
+        sh = iconshape.shape("s1")
+        self.assertTrue(iconshape.valid(sh))
+        self.assertEqual(sh["sizes"], [16, 32, 48])
+        self.assertGreater(len({json.dumps(iconshape.shape(), sort_keys=True) for _ in range(25)}), 5)
+        bad = iconshape.shape("s1")
+        bad["sizes"] = [16]
+        self.assertFalse(iconshape.valid(bad))
+
+    def test_ico_is_a_real_multi_size_file(self):
+        """"an ICO with one 16px body" is exactly what an icon checker flags."""
+        import struct
+        from wave import iconshape
+        body = iconshape.ico(iconshape.shape("s1"), "#2f6fed", "#16b8a6")
+        count = struct.unpack("<H", body[4:6])[0]
+        self.assertEqual(count, 3)
+        offsets = []
+        for i in range(count):
+            w, _h, _c, _r, _pl, _bpp, size, off = struct.unpack("<BBBBHHII", body[6 + 16 * i:6 + 16 * (i + 1)])
+            self.assertIn(w, (16, 32, 48))
+            # each body really carries that many pixels, not a stretched 16 px one
+            self.assertGreaterEqual(size, w * w * 4)
+            offsets.append(off)
+        self.assertEqual(offsets, sorted(offsets))
+        # every entry points inside the file
+        self.assertTrue(all(0 < off < len(body) for off in offsets))
+
+    def test_svg_uses_the_stored_mark(self):
+        from wave import iconshape
+        for mark in iconshape.MARKS:
+            sh = iconshape.shape("s1")
+            sh["mark"] = mark
+            svg = iconshape.svg(sh, "#2f6fed", "#16b8a6")
+            self.assertTrue(svg.startswith("<svg") and svg.endswith("</svg>"))
+            self.assertIn(iconshape.MARKS[mark], svg)
+
+    def test_site_reads_the_identity_values(self):
+        src = open(os.path.join(ROOT, "wave", "site.py"), encoding="utf-8").read()
+        self.assertIn("WAVE_ICON_MARK", src)
+        self.assertIn("WAVE_ICON_RADIUS", src)
+        self.assertIn("WAVE_ICON_GRADIENT", src)
+
+    def test_generated_site_ships_both_icons(self):
+        import struct
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, WAVE_ICON_MARK="pulse", WAVE_ICON_RADIUS="6")
+            r = run([PY, os.path.join("wave", "site.py"), d, "0", "example.com"], cwd=ROOT, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            body = open(os.path.join(d, "favicon.ico"), "rb").read()
+            self.assertEqual(struct.unpack("<H", body[4:6])[0], 3)
+            page = open(os.path.join(d, "index.html"), encoding="utf-8").read()
+            self.assertIn('href="/favicon.ico"', page)
+            import json as _j
+            man = _j.load(open(os.path.join(d, "site.webmanifest"), encoding="utf-8"))
+            self.assertEqual(len(man["icons"]), 2)
+
+    def test_identity_stores_and_exports_it(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("iconshape", cfg)
+            self.assertEqual(exports["WAVE_ICON_MARK"], cfg["iconshape"]["mark"])
+
+
 class TestIdentityStability(unittest.TestCase):
     """A restart must never rewrite the identity: every path, cookie and shape
     a user was handed depends on it staying byte-identical."""
