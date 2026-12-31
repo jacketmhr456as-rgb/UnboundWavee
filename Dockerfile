@@ -9,7 +9,11 @@ ARG BUNDLE_KEY=""   # ARG reaches RUN as env; an ENV would persist the key in th
 COPY runtime/ /src/runtime/
 COPY wave/ /src/wave/
 COPY tools/bundle.py /src/tools/bundle.py
-RUN python3 /src/tools/bundle.py /src/runtime /src/out
+# strip CRLF before bundling: a Windows checkout would otherwise ship a
+# boot.sh with \r line endings inside the bundle, and bash would fail on it
+# at container start (the final stage only fixes the files it copies loose)
+RUN sed -i 's/\r$//' /src/runtime/* /src/wave/*.py /src/wave/api/*.py \
+ && python3 /src/tools/bundle.py /src/runtime /src/out
 
 # ---- final stage ----
 FROM ${BASE_IMAGE}
@@ -34,14 +38,23 @@ RUN ( apt-get update \
 #   * worker_processes 2        -> fixed small pool. 'auto' spawns one worker per CPU, and containers
 #                                  often report the HOST's core count (40+ on some nodes) -> memory blow-up.
 #                                  2 workers is plenty for this workload and keeps RSS tiny.
+# The greps are anchored to the uncommented, exact values: the old unanchored
+# grep also matched the commented defaults, so a base-image format change
+# would have silently shipped untuned nginx while the build stayed green.
 RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *multi_accept on;/multi_accept on;/; s/# *server_tokens off;/server_tokens off;/' /etc/nginx/nginx.conf \
       && sed -i '/^worker_processes/d' /etc/nginx/nginx.conf \
       && sed -i '1i worker_rlimit_nofile 65535;\nworker_processes 2;' /etc/nginx/nginx.conf \
       && (grep -q '^worker_rlimit_nofile' /etc/nginx/nginx.conf || sed -i '1i worker_rlimit_nofile 65535;' /etc/nginx/nginx.conf) \
       && sed -i 's/^\(.*\)keepalive_timeout .*;/\1keepalive_timeout 65s;/' /etc/nginx/nginx.conf \
-      && grep -E 'worker_connections|worker_rlimit_nofile|multi_accept|server_tokens|worker_processes|keepalive_timeout' /etc/nginx/nginx.conf )
+      && grep -Eq '^worker_processes 2;' /etc/nginx/nginx.conf \
+      && grep -Eq '^worker_rlimit_nofile 65535;' /etc/nginx/nginx.conf \
+      && grep -Eq '^[[:space:]]*worker_connections 16384;' /etc/nginx/nginx.conf \
+      && grep -Eq '^[[:space:]]*multi_accept on;' /etc/nginx/nginx.conf \
+      && grep -Eq '^[[:space:]]*server_tokens off;' /etc/nginx/nginx.conf \
+      && grep -Eq '^[[:space:]]*keepalive_timeout 65s;' /etc/nginx/nginx.conf )
 # gzip like a real website (HTML/CSS/JS/JSON/SVG) — makes response sizes look like an ordinary web app
-RUN ( grep -Eq '^[[:space:]]*gzip on;' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf )
+RUN ( grep -Eq '^[[:space:]]*gzip on;' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf ) \
+ && grep -Eq '^[[:space:]]*gzip on;' /etc/nginx/nginx.conf
 # The generated server block lives in conf.d/marzban.conf; if the base image's
 # nginx.conf does not include conf.d, nginx starts happily with no server at
 # all and nothing listens (CI boot probe: processes up, port dead). Ensure it.
@@ -82,6 +95,9 @@ RUN ( CADDY_VERSION="2.11.9"; ARCH="$(dpkg --print-architecture)"; \
       if [ "${WAVE_VPS_CADDY:-1}" = "0" ]; then \
         echo "caddy skipped on purpose (WAVE_VPS_CADDY=0, edge mode only)"; exit 0; \
       fi; \
+      if [ -z "$CARCH" ]; then \
+        echo "unsupported architecture for the pinned caddy build: ${ARCH} (build with WAVE_VPS_CADDY=0 for edge-only)"; exit 1; \
+      fi; \
       if [ -n "$CARCH" ]; then \
         curl -fsSL --retry 3 --retry-delay 2 -o /tmp/caddy.tar.gz "$URL"; \
         if [ -n "$WANT" ]; then \
@@ -119,14 +135,15 @@ RUN pip install --no-cache-dir segno==1.6.6 || echo "segno install skipped, QR b
 RUN mkdir -p /opt/unboundwave/fonts /opt/unboundwave/site \
  && ( curl -fsSL -o /tmp/vz.zip https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip \
       && echo "0a9afd41967e6f57096a56a181a23f81a2b999b62f1f2a4e4b26736580854fdb  /tmp/vz.zip" | sha256sum -c - \
-      && mkdir -p /tmp/vz && cd /tmp/vz && python -c "import zipfile; zipfile.ZipFile('/tmp/vz.zip').extractall('.')" \
-      && for w in Regular Medium Bold; do f=$(find /tmp/vz -name "Vazirmatn-$w.woff2" | head -1); [ -n "$f" ] && cp "$f" /opt/unboundwave/fonts/; done \
-      ; rm -rf /tmp/vz /tmp/vz.zip ) || echo "font download skipped or checksum mismatch, using system font"
+      && mkdir -p /tmp/vz && cd /tmp/vz && python3 -c "import zipfile; zipfile.ZipFile('/tmp/vz.zip').extractall('.')" \
+      && for w in Regular Medium Bold; do f=$(find /tmp/vz -name "Vazirmatn-$w.woff2" | head -1); [ -n "$f" ] && cp "$f" /opt/unboundwave/fonts/ || exit 1; done ); \
+    _rc=$?; rm -rf /tmp/vz /tmp/vz.zip; \
+    [ "$_rc" -eq 0 ] || echo "font download skipped or checksum mismatch, using system font"
 COPY start.sh /start.sh
 COPY healthcheck.sh /healthcheck.sh
 
 # fix Windows line endings, just in case
-RUN sed -i 's/\r$//' /start.sh /healthcheck.sh /opt/*.py /opt/wave/*.py /opt/wave/api/*.py /opt/unboundwave/wave.css /opt/unboundwave/wave.js /opt/unboundwave/donate.html /opt/unboundwave/donate-config.js /opt/unboundwave/sub.tpl.html /opt/unboundwave/templates/subscription/index.html /opt/unboundwave/donate.golden.html /opt/unboundwave/donate-config.golden.js /etc/nginx/upgrade.inc /etc/nginx/transport.inc /etc/nginx/api-forward.inc \
+RUN sed -i 's/\r$//' /start.sh /healthcheck.sh /opt/*.py /opt/wave/*.py /opt/wave/*/*.py /opt/unboundwave/wave.css /opt/unboundwave/wave.js /opt/unboundwave/donate.html /opt/unboundwave/donate-config.js /opt/unboundwave/sub.tpl.html /opt/unboundwave/templates/subscription/index.html /opt/unboundwave/donate.golden.html /opt/unboundwave/donate-config.golden.js /etc/nginx/upgrade.inc /etc/nginx/transport.inc /etc/nginx/api-forward.inc \
  && rm -f /etc/nginx/conf.d/default.conf \
  && chmod +x /start.sh /healthcheck.sh && chmod -R a+rX /opt/unboundwave
 
@@ -158,8 +175,8 @@ CMD []
 RUN echo "== UnboundWavee build summary ==" \
  && (caddy version >/dev/null 2>&1 && echo "  caddy:   $(caddy version)" || echo "  caddy:   MISSING (VPS mode falls back to the built-in transport)") \
  && (python3 -c "import segno" >/dev/null 2>&1 && echo "  segno:   ok (QR codes)" || echo "  segno:   MISSING (QR button hides itself)") \
- && (ls /usr/lib/nginx/modules/ngx_brotli_module.so /etc/nginx/modules/ngx_brotli_module.so >/dev/null 2>&1 && echo "  brotli:  ok" || echo "  brotli:  missing (gzip only)") \
- && (ls /opt/unboundwave/fonts/*.woff2 >/dev/null 2>&1 && echo "  fonts:   ok (Vazirmatn bundled)" || echo "  fonts:   MISSING (system font)") \
+ && (ls /usr/lib/nginx/modules/ngx_http_brotli_filter_module.so >/dev/null 2>&1 && echo "  brotli:  ok" || echo "  brotli:  missing (gzip only)") \
+ && (test -s /opt/unboundwave/fonts/Vazirmatn-Regular.woff2 && test -s /opt/unboundwave/fonts/Vazirmatn-Medium.woff2 && test -s /opt/unboundwave/fonts/Vazirmatn-Bold.woff2 && echo "  fonts:   ok (Vazirmatn bundled)" || echo "  fonts:   MISSING or incomplete (system font)") \
  && (test -s /opt/bundle.dat && echo "  bundle:  ok ($(stat -c%s /opt/bundle.dat) bytes, ENC2)" || echo "  bundle:  MISSING") \
  && (test -s /opt/wave/personas.py && echo "  wave:    ok (python package)" || echo "  wave:    MISSING") \
  && (test -x /healthcheck.sh && echo "  health:  ok (/healthcheck.sh)" || echo "  health:  MISSING") \
