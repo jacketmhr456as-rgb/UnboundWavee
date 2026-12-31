@@ -23,6 +23,13 @@ def render(tpl_path=None, **over):
            "__SUB__": over.get("sub", "link/e2338768e3c5"),
            "__BRAND__": over.get("brand", "Unbound Wave"),
            "__BEACON__": over.get("beacon", "/api/v1/events"),
+           "__UA_MAP__": over.get("ua_map", '    "~*(Googlebot|bingbot)" crawler;\n'
+                                           '    "~*(Android|iPhone|Mobile)" mobile;\n'
+                                           '    "~*(Windows NT|Macintosh)" desktop;\n'
+                                           '    default other;'),
+           "__UA_PAGE_CACHE__": over.get("ua_page_cache", "public, max-age=0, must-revalidate"),
+           "__UA_MOBILE_CACHE__": over.get("ua_mobile_cache", "public, max-age=0, must-revalidate"),
+           "__UA_CRAWLER_CACHE__": over.get("ua_crawler_cache", "public, max-age=3600"),
            "__CKNAME__": over.get("cookie", "wave_k"),
            "__COOKIE_MAP__": "cookie_" + over.get("cookie", "wave_k"),
            "__CKAGE__": over.get("maxage", "43200"),

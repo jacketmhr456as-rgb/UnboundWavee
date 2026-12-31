@@ -44,6 +44,21 @@ restart, and is exported as `WAVE_EDGE_*` for the runtime helpers.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
+## The answer shape by client (per deploy)
+
+A real site answers a desktop, a phone and a crawler a little differently — and a
+site that returns one identical answer to every user agent is the thing no real
+deployment does. `wave/uashape.py` draws, per install:
+
+- the `Vary` header the origin sends,
+- a page cache hint per client class (desktop / mobile / crawler), narrowed by the
+  edge family (a CDN-like product caches longer, a chat-like one revalidates),
+- the `Accept-CH` client-hint set (or none).
+
+nginx resolves the class with one `map $http_user_agent $wave_ua_class` lookup —
+no process per request, so the difference is a header and not a delay. The four
+classes are matched in order: crawler, mobile, desktop, then everything else.
+
 ## The page-view beacon (per deploy)
 
 A product site reports page views; a site with a stats band and a status page

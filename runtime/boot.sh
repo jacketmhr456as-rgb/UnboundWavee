@@ -369,7 +369,7 @@ location / {
   location ~* \.(xml|txt)$ { root /opt/unboundwave/site; add_header Cache-Control "public, max-age=86400" always; add_header X-Content-Type-Options nosniff always; add_header Referrer-Policy strict-origin-when-cross-origin always; add_header Strict-Transport-Security "${_HSTS}" always; add_header X-Request-Id $request_id always; }
   location ~* \.(html?)$ {                                       # pages revalidate, like a CMS
     root /opt/unboundwave/site;
-    add_header Cache-Control "public, max-age=0, must-revalidate" always;
+    add_header Cache-Control \$wave_page_cache always;
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
     add_header Strict-Transport-Security "${_HSTS}" always;
@@ -442,6 +442,20 @@ _bp = (os.environ.get("WAVE_BEACON_PATH") or "/api/v1/events").strip()
 rep["__CKNAME__"] = _ck if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", _ck) else "wave_k"
 rep["__COOKIE_MAP__"] = "cookie_" + rep["__CKNAME__"]
 rep["__BEACON__"] = _bp if re.fullmatch(r"/[A-Za-z0-9/_-]{3,120}", _bp) else "/api/v1/events"
+# client-class shape (wave/uashape.py): the UA map body and the three cache hints
+try:
+    from wave import uashape as _ua
+    rep["__UA_MAP__"] = _ua.nginx_map()
+except Exception:
+    rep["__UA_MAP__"] = '    "~*(Googlebot|bingbot)" crawler;\n    "~*(Android|iPhone|Mobile)" mobile;\n    "~*(Windows NT|Macintosh)" desktop;\n    default other;'
+def _hdr(name, fb):
+    v = (os.environ.get(name) or "").strip()
+    # a header value may not contain a quote or a newline: it lands inside an
+    # nginx directive, so a bad value falls back rather than breaking the config
+    return v if v and not re.search(r'["\r\n]', v) else fb
+rep["__UA_PAGE_CACHE__"] = _hdr("WAVE_UA_PAGE_CACHE", "public, max-age=0, must-revalidate")
+rep["__UA_MOBILE_CACHE__"] = _hdr("WAVE_UA_MOBILE_CACHE", "public, max-age=0, must-revalidate")
+rep["__UA_CRAWLER_CACHE__"] = _hdr("WAVE_UA_CRAWLER_CACHE", "public, max-age=3600")
 _ss = os.environ.get("WAVE_COOKIE_SAME_SITE") or "Strict"
 rep["__CKSS__"] = _ss if _ss in ("Strict", "Lax", "None") else "Strict"
 rep["__CKAGE__"] = str(_num("WAVE_COOKIE_MAX_AGE", None, 43200, 3600, 604800))
