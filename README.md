@@ -110,6 +110,10 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 - **Single replica.** The data store is SQLite on a volume; run one container.
 - **Persona-driven.** Every install is one coherent web product: site content,
   artwork, transport shape, caching and headers all come from a single choice.
+- **A page-view beacon that stores nothing.** The generated site reports page
+  views the way a product site does, at a per-deploy route that answers `204`
+  from the web server and proxies nowhere — no identifier, no cookie, no stored
+  event log.
 - **A fresh TLS handshake per deployment.** `wave/tlsfp.py` orders the cipher
   suites, the curves, the session-ticket setting and the version window per
   install, so a JA3-style probe does not read the same list from two

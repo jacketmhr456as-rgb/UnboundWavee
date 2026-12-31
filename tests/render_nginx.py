@@ -22,6 +22,7 @@ def render(tpl_path=None, **over):
            "__KEY__": over.get("key", "95ffbf29ba4e454ed78f572eec86603c948075b20eb46f27"),
            "__SUB__": over.get("sub", "link/e2338768e3c5"),
            "__BRAND__": over.get("brand", "Unbound Wave"),
+           "__BEACON__": over.get("beacon", "/api/v1/events"),
            "__CKNAME__": over.get("cookie", "wave_k"),
            "__COOKIE_MAP__": "cookie_" + over.get("cookie", "wave_k"),
            "__CKAGE__": over.get("maxage", "43200"),

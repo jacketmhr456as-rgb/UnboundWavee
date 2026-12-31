@@ -44,6 +44,17 @@ restart, and is exported as `WAVE_EDGE_*` for the runtime helpers.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
+## The page-view beacon (per deploy)
+
+A product site reports page views; a site with a stats band and a status page
+that emits nothing is doing something no product does. `wave/beacon.py` supplies
+the smallest honest version: `site.js` sends one beacon per page view (via
+`sendBeacon`, a `keepalive` fetch otherwise) carrying a timestamp and the page
+path — and nothing that could identify a visitor. The endpoint is a per-deploy
+route that answers `204` from nginx itself: it stores no body, proxies nowhere,
+has no cookie and no third-party destination. A decoy that collected real data
+would stop being a decoy.
+
 ## The site content (per deploy)
 
 A generated page carries the signals a real product ships and a template does

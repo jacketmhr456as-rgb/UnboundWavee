@@ -168,6 +168,25 @@ server {
   # small public API surface a website of this kind would plausibly have
   location = /api/v1/status  { default_type application/json; add_header Cache-Control "no-store" always; add_header X-Content-Type-Options "nosniff" always; add_header Referrer-Policy "strict-origin-when-cross-origin" always; add_header X-Request-Id $request_id always; return 200 '{"status":"ok","version":"2.0.0"}'; }
   location = /api/v1/version { default_type application/json; add_header Cache-Control "no-store" always; add_header X-Content-Type-Options "nosniff" always; add_header Referrer-Policy "strict-origin-when-cross-origin" always; add_header X-Request-Id $request_id always; return 200 '{"version":"2.0.0"}'; }
+  # page-view beacon: an ordinary analytics pixel. It stores nothing, proxies
+  # nowhere and answers a body-less 204, which is exactly what the endpoint of a
+  # real product site returns. The path is per deploy (wave/beacon.py).
+  location = __BEACON__ {
+    access_log off;
+    if ($request_method !~ ^(POST|OPTIONS)$) { return 405; }
+    if ($request_method = OPTIONS) { return 204; }
+    limit_req zone=wave_helper burst=8 nodelay;
+    limit_req_status 429;
+    client_max_body_size 2k;
+    default_type application/json;
+    add_header Cache-Control "no-store" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Access-Control-Allow-Origin "$scheme://$host" always;
+    add_header Access-Control-Allow-Headers "content-type" always;
+    add_header Access-Control-Allow-Methods "POST, OPTIONS" always;
+    add_header X-Request-Id $request_id always;
+    return 204;
+  }
 
   # ---------------------------------------------------------------- the website everyone sees
   include /etc/nginx/conf.d/site.inc;
