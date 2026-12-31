@@ -231,7 +231,7 @@ if os.environ.get("WAVE_FAST", "1") != "0":
     # 🔒 Encrypted XHTTP only: ordinary HTTP/1.1 + HTTP/2 requests whose bodies are VMess AEAD ciphertext.
     #   An edge that ends TLS sees random bytes, not the sites the user opens. No plaintext XHTTP is created.
     #     packet-up  = many short uploads + one download stream (passes every web edge, best on strict operators)
-    #     stream-up  = one long upload + one download stream (fewer requests = higher speed)
+    #     stream-up  = one long upload + one download stream (needs h2 end to end; see mode note below)
     #   Each has its own path so nginx sends it to its own port.
     #   disableInsecureEncryption rejects legacy non-AEAD VMess clients.
     XH = os.environ.get("WAVE_XHTTP", "1") != "0"
@@ -296,7 +296,13 @@ if os.environ.get("WAVE_FAST", "1") != "0":
         # how a client may post; they are only written when the installed core
         # advertises them, so an older image never gets an unstartable config.
         _xy = 0
-        for _tag, _port, _key, _mode in (("VMESS XHTTP", 2008, "X", "auto"), ("VMESS XHTTP SU", 2009, "S", "auto")):  # auto accepts packet-up/stream-up/stream-one; a fixed stream-up server rejects auto clients (TLS auto = packet-up)
+        # mode MUST be packet-up, not auto: Marzban copies this mode into the share
+        # link, and an "auto" client that negotiates h2 with the TLS edge picks
+        # stream-up (one never-ending streaming POST). The edge and nginx both
+        # speak HTTP/1.1 to this inbound, so that upload stalls at the middlebox
+        # and the config never pings. packet-up (short POSTs + one GET stream)
+        # is the mode that survives an HTTP/1.1 reverse-proxy hop.
+        for _tag, _port, _key, _mode in (("VMESS XHTTP", 2008, "X", "packet-up"), ("VMESS XHTTP SU", 2009, "S", "packet-up")):
             _xm = dict(XMUX)
             _pad = XPAD
             if _key == "X":
