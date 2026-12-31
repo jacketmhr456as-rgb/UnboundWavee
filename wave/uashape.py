@@ -88,3 +88,15 @@ def nginx_map():
         lines.append('    "%s" %s;' % (UA_MAP[cls], cls))
     lines.append("    default other;")
     return "\n".join(lines)
+
+def valid(s):
+    """Only the drawn values may pass: these strings land inside nginx
+    add_header directives, so a corrupt identity must not export arbitrary
+    header text."""
+    if not isinstance(s, dict):
+        return False
+    return bool(s.get("vary") in VARYS
+                and s.get("page_cache") in PAGE_CACHE
+                and s.get("mobile_cache") in PAGE_CACHE
+                and s.get("crawler_cache") in CRAWLER_CACHE
+                and s.get("accept_ch") in ACCEPT_CH)
