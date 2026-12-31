@@ -31,8 +31,8 @@ def key_from(env_name="BUNDLE_KEY", key_file="bundle.key"):
             try:
                 with open(p, encoding="utf-8") as fh:
                     k = fh.read().strip()
-            except OSError:
-                continue    # missing, a directory, unreadable: try the next location
+            except (OSError, UnicodeError):
+                continue    # missing, a directory, unreadable, not UTF-8: try the next location
             if k:
                 break
     return hashlib.sha256((k or DEFAULT_KEY).encode()).digest()
@@ -119,7 +119,10 @@ def write_private(path, data, mode=0o600):
         raise FileExistsError(f"could not create a temporary file next to {p}")
     try:
         with _os.fdopen(fd, "wb") as f:
-            f.write(data if isinstance(data, bytes) else str(data).encode())
+            # bytes-like must go out verbatim: str(bytearray(b"x")) would
+            # write the repr "bytearray(b'x')" as the secret
+            f.write(bytes(data) if isinstance(data, (bytes, bytearray, memoryview))
+                    else str(data).encode())
             f.flush()
             _os.fsync(f.fileno())
         _os.chmod(tmp, mode)
