@@ -19,6 +19,8 @@ event log, or a third-party destination. A fake beacon that shipped real
 telemetry would turn a decoy into a data collector, which is the one thing this
 project must not become.
 """
+import json
+import re
 import secrets
 
 # The beacon path is per-deploy like every other path, so the endpoint does not
@@ -53,6 +55,9 @@ def snippet(beacon_path):
     two fields a real analytics pixel sends — and nothing that could identify a
     visitor.
     """
+    if not re.fullmatch(r"/api/v[12]/[a-z]{3,12}", str(beacon_path or "")):
+        beacon_path = PREFIXES[0]   # never interpolate an unvalidated path into JS
+    bp = json.dumps(beacon_path)
     return (
         "(function(){"
         "try{"
@@ -62,8 +67,8 @@ def snippet(beacon_path):
         "function go(){"
         "try{"
         "var b=new Blob([JSON.stringify({p:location.pathname,t:Date.now()})],{type:'application/json'});"
-        "if(navigator.sendBeacon&&navigator.sendBeacon('" + beacon_path + "',b)){return;}"
-        "fetch('" + beacon_path + "',{method:'POST',body:b,keepalive:true,headers:{'Content-Type':'application/json'}}).catch(function(){});"
+        "if(navigator.sendBeacon&&navigator.sendBeacon(" + bp + ",b)){return;}"
+        "fetch(" + bp + ",{method:'POST',body:b,keepalive:true,headers:{'Content-Type':'application/json'}}).catch(function(){});"
         "}catch(e){}"
         "}"
         "if(document.readyState==='complete'){setTimeout(go,1);}"
