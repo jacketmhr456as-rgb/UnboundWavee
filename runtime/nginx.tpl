@@ -76,7 +76,6 @@ limit_req_status 429;
 # (only when this container really sits behind a trusted edge), never taken from a
 # header a visitor could set. The include is http-level (geo/set_real_ip_from live there).
 limit_conn_zone $wave_client_ip zone=wave_perip:10m;
-limit_conn_zone $server_name zone=wave_health:1m;
 include /etc/nginx/runtime.d/client-ip.inc;
 # relay: optional ceiling on simultaneous forwarded streams (idea from avaco-railway MAX_INFLIGHT); zone always declared
 limit_conn_zone $server_name zone=wave_relay_conn:1m;
@@ -156,10 +155,9 @@ server {
   # through the account service, which is the only upstream it needs.
   location = /healthz {
     access_log off;
-    # limit_conn cannot be "0" (nginx refuses to start); a health line does not
-    # need the visitor ceiling removed, it needs to not queue behind it, so it
-    # counts against its own zone, not the visitor's per-IP total
-    limit_conn wave_health 16;
+    # no limit_conn of its own: it inherits the per-IP ceiling, so slow
+    # clients from other addresses cannot fill a shared health zone and
+    # starve the platform probe (which arrives from its own peer address)
     limit_req zone=wave_helper burst=20 nodelay;
     limit_req_status 429;
     client_max_body_size 0;
@@ -203,6 +201,10 @@ server {
     proxy_set_header X-Forwarded-For $wave_client_ip;
     proxy_set_header X-Real-IP "";
     proxy_hide_header Server;
+    proxy_hide_header Via;
+    proxy_hide_header X-Powered-By;
+    proxy_hide_header X-Backend-Server;
+    proxy_hide_header X-Runtime;
     proxy_intercept_errors on;      # a wrong or revoked token gets the website's 404, not the panel's JSON error
     add_header Cache-Control "no-store" always;
     add_header Referrer-Policy same-origin always;
@@ -265,6 +267,9 @@ server {
     proxy_send_timeout 1d;
     proxy_hide_header Server;
     proxy_hide_header Via;
+    proxy_hide_header X-Powered-By;
+    proxy_hide_header X-Backend-Server;
+    proxy_hide_header X-Runtime;
     proxy_intercept_errors on;
     client_max_body_size 0;
     access_log off;
@@ -300,6 +305,9 @@ server {
     proxy_send_timeout 1d;
     proxy_hide_header Server;
     proxy_hide_header Via;
+    proxy_hide_header X-Powered-By;
+    proxy_hide_header X-Backend-Server;
+    proxy_hide_header X-Runtime;
     proxy_intercept_errors on;
     client_max_body_size 0;
     access_log off;
@@ -326,6 +334,10 @@ server {
     proxy_set_header X-Real-IP "";
     proxy_set_header Accept-Encoding "";
     proxy_hide_header Server;
+    proxy_hide_header Via;
+    proxy_hide_header X-Powered-By;
+    proxy_hide_header X-Backend-Server;
+    proxy_hide_header X-Runtime;
     sub_filter_once on;
     sub_filter '<title>Marzban</title>' '<title>__BRAND__</title>';
     sub_filter '</head>' '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#7c5cff"><meta name="robots" content="noindex,nofollow"><script>window.WAVE_PANEL="__PANEL__/";window.WAVE_REPO="__REPO__";</script><link rel="stylesheet" href="/wave.css?v=8"><script src="/wave.js?v=8"></script></head>';
@@ -381,6 +393,10 @@ server {
     proxy_hide_header ETag;
     proxy_hide_header Last-Modified;
     proxy_hide_header Server;
+    proxy_hide_header Via;
+    proxy_hide_header X-Powered-By;
+    proxy_hide_header X-Backend-Server;
+    proxy_hide_header X-Runtime;
     add_header Cache-Control "private, max-age=86400";
     sub_filter_types application/javascript text/javascript;
     sub_filter_once off;
@@ -394,6 +410,8 @@ server {
     proxy_set_header X-Wave-Remote $wave_client_ip;
     proxy_set_header X-Wave-Real "";
     proxy_set_header X-Wave-XFF "";
+    proxy_set_header X-Forwarded-For $wave_client_ip;
+    proxy_set_header X-Real-IP "";
     client_max_body_size 8k;
     add_header Cache-Control "no-store" always;
   }
@@ -465,6 +483,10 @@ server {
     proxy_set_header X-Wave-Real "";
     proxy_set_header X-Wave-XFF "";
     proxy_hide_header Server;
+    proxy_hide_header Via;
+    proxy_hide_header X-Powered-By;
+    proxy_hide_header X-Backend-Server;
+    proxy_hide_header X-Runtime;
     # fail closed: when the account service is down the request waits with the
     # website's own 503. Falling through to the panel here would let an
     # unmodelled write (or a login that should be rate-limited) skip the gate.
