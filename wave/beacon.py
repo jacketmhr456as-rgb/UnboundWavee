@@ -43,7 +43,7 @@ def path(seed=None):
 
 
 def fresh(seed=None):
-    """Stored form: {"beacon": {"path": ..., "max_body": ...}}."""
+    """Stored form (identity keeps it under "beacon"): {"path": ..., "max_body": ...}."""
     return {"path": path(seed), "max_body": MAX_BODY}
 
 
@@ -66,8 +66,12 @@ def snippet(beacon_path):
         "window.__pw=1;"
         "function go(){"
         "try{"
-        "var b=new Blob([JSON.stringify({p:location.pathname,t:Date.now()})],{type:'application/json'});"
-        "if(navigator.sendBeacon&&navigator.sendBeacon(" + bp + ",b)){return;}"
+        # pathname is capped so the body stays under MAX_BODY: an over-long
+        # URL otherwise made the endpoint answer 413 and the beacon vanish
+        "var b=new Blob([JSON.stringify({p:location.pathname.slice(0,512),t:Date.now()})],{type:'application/json'});"
+        # sendBeacon can throw (not just return false); without its own
+        # try the throw hit the outer catch and the fetch fallback never ran
+        "try{if(navigator.sendBeacon&&navigator.sendBeacon(" + bp + ",b)){return;}}catch(e){}"
         "fetch(" + bp + ",{method:'POST',body:b,keepalive:true,headers:{'Content-Type':'application/json'}}).catch(function(){});"
         "}catch(e){}"
         "}"
