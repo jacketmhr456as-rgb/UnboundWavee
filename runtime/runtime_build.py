@@ -251,6 +251,13 @@ if os.environ.get("WAVE_FAST", "1") != "0":
         _plo, _phi = 100, 800
     if _plo > _phi:
         _plo, _phi = _phi, _plo
+    # clamp to a window Xray accepts: an out-of-range env/persona value used
+    # to make the xray test drop BOTH XHTTP inbounds instead of just fixing
+    # the padding (the per-endpoint scaling below clamps the same way)
+    _plo = max(20, min(10000, _plo))
+    _phi = max(_plo + 1, min(10000, _phi))
+    if _phi <= _plo:
+        _plo = _phi - 1
     _jitter = (_seed >> 12) % 3
     if _jitter == 0:                       # wider: occasional large replies
         _phi = int(_phi * 1.6)
@@ -421,7 +428,10 @@ if _ws_pad_m and 0 < int(_ws_pad_m.group(1)) < int(_ws_pad_m.group(2)) <= 10000:
 
 _hb = (os.environ.get("WAVE_WS_HEARTBEAT") or os.environ.get("WAVE_HEARTBEAT") or "").strip() \
        or str((_persona or {}).get("heartbeat") or _TT.get("ws_heartbeat") or HB_PRESETS[(_seed >> 16) % len(HB_PRESETS)])
-HB = int(_hb) if _hb.isdigit() else 30          # WAVE_HEARTBEAT=0 turns it off
+# length-capped before int(): a thousands-of-digits env value raises
+# ValueError from int() itself (the 4300-digit limit) and crashed the builder
+_hb_digits = _hb.lstrip("0") or "0"
+HB = int(_hb_digits) if _hb.isdigit() and len(_hb_digits) <= 4 else 30   # WAVE_HEARTBEAT=0 turns it off
 if HB > 3600:
     HB = 30                                     # an absurd heartbeat is a typo, not a rhythm Xray should carry
 for i in [locked] + base.get("inbounds", []) + extra:
