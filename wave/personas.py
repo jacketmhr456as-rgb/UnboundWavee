@@ -422,7 +422,11 @@ PERSONAS = [
 
 def pick(index, domain=""):
     """Deterministic persona for an install: same index -> same persona, forever."""
-    return PERSONAS[int(index) % len(PERSONAS)]
+    try:
+        i = int(index)
+    except (TypeError, ValueError):
+        i = 0
+    return PERSONAS[i % len(PERSONAS)]
 
 
 def traffic_of(persona):
