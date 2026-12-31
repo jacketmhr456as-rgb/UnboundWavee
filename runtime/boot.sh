@@ -63,7 +63,8 @@ case "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" in ''|*[!0-9]*) JWT_ACCESS_TOKEN_EXPIRE_
 # a token in localStorage is a stolen session waiting to happen: cap the
 # lifetime at one day even when the environment asks for more (revocation on
 # password change/rename already happens via password_reset_at)
-[ "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" -gt 1440 ] && JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440
+[ "${#JWT_ACCESS_TOKEN_EXPIRE_MINUTES}" -gt 4 ] && JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440
+[ "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" -gt 1440 ] 2>/dev/null && JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440
 [ "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" -lt 5 ] && JWT_ACCESS_TOKEN_EXPIRE_MINUTES=5
 export JWT_ACCESS_TOKEN_EXPIRE_MINUTES
 export DOCS=False
@@ -90,9 +91,9 @@ export RT
 chmod 700 /run/wave 2>/dev/null || true
 
 # 🔐 per-install identity: config paths, secret panel path + cookie key, subscription path, persona
-if ! eval "$(python /opt/wave/identity.py)"; then
-  echo "[wave] FATAL: could not create the install identity"; exit 1
-fi
+_IDENT_OUT="$(python /opt/wave/identity.py)" || { echo "[wave] FATAL: could not create the install identity"; exit 1; }
+eval "$_IDENT_OUT" || { echo "[wave] FATAL: install identity exports are invalid"; exit 1; }
+[ -n "${WAVE_PANEL:-}" ] && [ -n "${WAVE_KEY:-}" ] || { echo "[wave] FATAL: install identity is incomplete"; exit 1; }
 export DASHBOARD_PATH="${WAVE_PANEL}/"
 export XRAY_SUBSCRIPTION_PATH="$WAVE_SUB"
 export WAVE_WS_BASE="$WAVE_P_CORE"          # kept for older helper code
@@ -103,10 +104,10 @@ export WAVE_BRAND_FA="${WAVE_BRAND_FA:-}"
 # The brand reaches the <title> of the panel, the subscription page and every
 # config name. Strip anything that could break out of an HTML attribute or a JSON
 # string before it is used (the renderer escapes again; this is the first line).
-WAVE_BRAND="$(printf '%s' "$WAVE_BRAND" | tr -cd 'A-Za-z0-9 ._-\x600-\x6ff' | cut -c1-32)"
+WAVE_BRAND="$(printf '%s' "$WAVE_BRAND" | python3 -c 'import sys; print("".join(c for c in sys.stdin.read() if c.isalnum() or c in " ._-")[:32], end="")')"
 [ -n "$WAVE_BRAND" ] || WAVE_BRAND="Unbound Wave"
 export WAVE_BRAND
-WAVE_BRAND_FA="$(printf '%s' "$WAVE_BRAND_FA" | tr -d '<>"\x27\\\x600-\x6ff' | cut -c1-32)"
+WAVE_BRAND_FA="$(printf '%s' "$WAVE_BRAND_FA" | python3 -c 'import sys; print("".join(c for c in sys.stdin.read() if c not in "<>\"\x27\\")[:32], end="")')"
 export WAVE_BRAND_FA
 # the container's clock and locale come from the environment; a value that is not a
 # known zone would make every timestamp nonsense, so only a sane pattern is passed on
@@ -125,6 +126,9 @@ export WAVE_MODE="${WAVE_MODE:-edge}"
 if [ "$WAVE_MODE" = "vps" ]; then
   PUB_PORT="${WAVE_PUBLIC_PORT:-443}"
   case "$PUB_PORT" in ''|*[!0-9]*) PUB_PORT=443;; esac
+  if [ "${#PUB_PORT}" -gt 5 ] || [ "$PUB_PORT" -lt 1 ] || [ "$PUB_PORT" -gt 65535 ]; then
+    echo "[vps] WARNING: WAVE_PUBLIC_PORT '$PUB_PORT' is out of range -> 443"; PUB_PORT=443
+  fi
   case "$PUB_PORT" in 8000|8080|8081|8088|8090|7443|200[0-9]|2010)
     echo "[vps] FATAL: port $PUB_PORT is used inside the container, pick another (443 is best)"; exit 1;; esac
   export WAVE_PUBLIC_PORT="$PUB_PORT"
@@ -149,16 +153,48 @@ if [ "$WAVE_MODE" = "vps" ]; then
   echo "[vps] one public port: $PUB_PORT (TLS configs + Reality + panel)"
 fi
 
+# Reality SNI normalised ONCE here so runtime_build (serverNames), the stream
+# map below and route_sync (share links) all inherit the same value
+WAVE_REALITY_SNI="$(printf '%s' "${WAVE_REALITY_SNI:-www.speedtest.net}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9.-')"
+case "$WAVE_REALITY_SNI" in ''|.*|*.|*..*|*[!a-z0-9.-]*) WAVE_REALITY_SNI="www.speedtest.net";; esac
+printf '%s' "$WAVE_REALITY_SNI" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' || WAVE_REALITY_SNI="www.speedtest.net"
+export WAVE_REALITY_SNI
 if ! python $RT/runtime_build.py; then
   # safety net: never a dead deploy because of the config builder -> last good config, else the plain repo config
   echo "[lock] WARNING: config builder failed -> using the last good config"
-  [ -s /var/lib/marzban/runtime.json ] || cp $RT/runtime.json /var/lib/marzban/runtime.json
+  if [ ! -s /var/lib/marzban/runtime.json ]; then
+    # plain repo copy has default paths and no locked inbound: nginx would
+    # proxy the identity's secret paths to inbounds that reject them.
+    # Patch paths/tag from the identity and prepend the anchor inbound.
+    RT="$RT" python3 - <<'PYF' || cp $RT/runtime.json /var/lib/marzban/runtime.json
+import json, os
+rt = os.environ["RT"]
+cfg = json.load(open(rt + "/runtime.json"))
+paths = {"VLESS WS": os.environ.get("WAVE_P_V"), "VMESS WS": os.environ.get("WAVE_P_M"),
+         "TROJAN WS": os.environ.get("WAVE_P_T")}   # runtime.json tags, not protocol names
+for ib in cfg.get("inbounds", []):
+    p = paths.get(ib.get("tag"))
+    ss = ib.get("streamSettings") or {}
+    if p and isinstance(ss.get("wsSettings"), dict):
+        ss["wsSettings"]["path"] = p
+try:
+    anchor = json.load(open(rt + "/anchor.json"))
+    anchor["tag"] = os.environ.get("WAVE_TAG") or anchor.get("tag")
+    if os.environ.get("WAVE_P_CORE"):
+        anchor["streamSettings"]["wsSettings"]["path"] = os.environ["WAVE_P_CORE"]
+    cfg["inbounds"] = [anchor] + [i for i in cfg.get("inbounds", []) if i.get("port") != anchor.get("port")]
+except Exception:
+    pass
+json.dump(cfg, open("/var/lib/marzban/runtime.json", "w"))
+PYF
+  fi
 fi
 # runtime.json carries the Reality private key: owner-only, whichever path wrote it
 chmod 600 /var/lib/marzban/runtime.json 2>/dev/null || true
 
-PUBLIC_DOMAIN="${PANEL_DOMAIN:-${RAILWAY_PUBLIC_DOMAIN:-}}"
-PUBLIC_DOMAIN="$(printf '%s' "$PUBLIC_DOMAIN" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##' | tr 'A-Z' 'a-z')"
+_clean_dom() { printf '%s' "$1" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##; s#:[0-9]+$##' | tr 'A-Z' 'a-z'; }
+PUBLIC_DOMAIN="$(_clean_dom "${PANEL_DOMAIN:-}")"
+[ -n "$PUBLIC_DOMAIN" ] || PUBLIC_DOMAIN="$(_clean_dom "${RAILWAY_PUBLIC_DOMAIN:-}")"
 # A host name is nearly always typed by a person (or copied from a platform panel),
 # but it lands, unquoted, inside a Caddy site block, an nginx server_name and every
 # share link. One stray space or brace and the generated config is broken or worse,
@@ -169,7 +205,8 @@ case "$PUBLIC_DOMAIN" in
     if printf '%s' "$PUBLIC_DOMAIN" | grep -Eqv '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$' \
        || [ "${#PUBLIC_DOMAIN}" -gt 253 ]; then
       echo "[start] WARNING: PANEL_DOMAIN '$PUBLIC_DOMAIN' is not a valid host name -> ignored"
-      PUBLIC_DOMAIN=""
+      PUBLIC_DOMAIN="$(_clean_dom "${RAILWAY_PUBLIC_DOMAIN:-}")"
+      printf '%s' "$PUBLIC_DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$' || PUBLIC_DOMAIN=""
     fi ;;
 esac
 export PANEL_DOMAIN="$PUBLIC_DOMAIN"
@@ -197,7 +234,13 @@ python /opt/wave/site.py /opt/unboundwave/site "$WAVE_SITE" "$PUBLIC_DOMAIN" || 
 chmod -R a+rX /opt/unboundwave/site
 SITE_SRC="${WAVE_SITE_SOURCE:-${WAVE_DECOY_UPSTREAM:-}}"
 if [ -n "$SITE_SRC" ]; then
-  UP="$(printf '%s' "$SITE_SRC" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##' | tr -cd 'A-Za-z0-9.-')"
+  UP="$(printf '%s' "$SITE_SRC" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##' | tr 'A-Z' 'a-z')"
+  if ! printf '%s' "$UP" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?$'; then
+    echo "[site] WARNING: WAVE_SITE_SOURCE host '$UP' is not valid -> static site kept"
+    UP=""
+  fi
+  if [ -n "$UP" ]; then
+  UP_HOST="${UP%%:*}"
   cat > /etc/nginx/conf.d/site.inc <<NGX
 location / {
   proxy_pass https://${UP};
@@ -210,7 +253,7 @@ location / {
   proxy_set_header Cookie "";
   proxy_set_header Authorization "";
   proxy_redirect https://${UP}/ /;
-  proxy_cookie_domain ${UP} \$host;
+  proxy_cookie_domain ${UP_HOST} \$host;
   proxy_hide_header Strict-Transport-Security;
   sub_filter_once off;
   sub_filter_types text/css application/javascript;
@@ -218,7 +261,10 @@ location / {
 }
 NGX
   echo "[site] decoy = mirror of ${UP}"
-else
+  fi
+  [ -n "$UP" ] || SITE_SRC=""
+fi
+if [ -z "$SITE_SRC" ]; then
   # security headers come from the install's own profile (wave/webprofile.py,
   # stored in wave_identity.json as "web"): HSTS max-age, CSP directives,
   # X-Frame-Options and the Permissions-Policy feature list differ per deploy,
@@ -228,9 +274,9 @@ else
   _XFO="${WAVE_XFO:-SAMEORIGIN}"
   _PERMS="${WAVE_PERMISSIONS:-camera=(), microphone=(), geolocation=()}"
   case "$_HSTS" in *[!A-Za-z0-9' ;=-']*) _HSTS="max-age=31536000; includeSubDomains";; esac
-  case "$_CSP" in *'"'*|*'$'*|*'{'*|*'}'*|*'
+  case "$_CSP" in *'"'*|*'\'*|*'$'*|*'{'*|*'}'*|*'
 '*) _CSP="default-src 'self'; frame-ancestors 'self'";; esac
-  case "$_PERMS" in *'"'*|*'$'*|*'{'*|*'}'*|*'
+  case "$_PERMS" in *'"'*|*'\'*|*'$'*|*'{'*|*'}'*|*'
 '*) _PERMS="camera=(), microphone=(), geolocation=()";; esac
   case "$_XFO" in SAMEORIGIN|DENY) ;; *) _XFO="SAMEORIGIN";; esac
   cat > /etc/nginx/conf.d/site.inc <<NGX
@@ -297,7 +343,8 @@ print("[start] subscription page ready")
 PY
 
 # nginx config rendered from the template (every start, so it always matches Xray and the identity)
-python - <<'PY'
+# (in an if: under `set -e` a bare failing python exited the boot before the emergency config below)
+if python - <<'PY'
 import os, re, sys
 sys.path.insert(0, "/opt")
 try:
@@ -393,10 +440,10 @@ if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[
         # The site root itself is public on any Host (it is the cover page, and
         # a bare-IP visit or a CI probe asks for / with an IP Host); only the
         # exact root, never a prefix — everything under it still redirects.
-        "  if ($request_uri ~* \"^(/($|\\?)|(" + _keep_re + "))\") { set $wave_keep 1; }\n"
+        "  if ($uri ~* \"^(/($|\\?)|(" + _keep_re + "))\") { set $wave_keep 1; }\n"   # $uri is normalised: /assets/../<panel> must not ride the keep-list
         "  if ($wave_keep = 1) { set $wave_bad_host 0; }\n"
         "  if ($wave_bad_host = 1) {\n"
-        "    return 301 https://" + _dom + "$request_uri;\n"
+        "    return 301 https://" + _dom + ((":" + os.environ.get("WAVE_PUBLIC_PORT", "443")) if os.environ.get("WAVE_MODE") == "vps" and os.environ.get("WAVE_PUBLIC_PORT", "443") != "443" else "") + "$request_uri;\n"
         "  }")
 else:
     rep["__HOST_REDIRECT__"] = ""
@@ -419,6 +466,11 @@ except Exception as e:
     print(f"[start] note: header contract check skipped ({e})", flush=True)
 open("/etc/nginx/conf.d/marzban.conf", "w", encoding="utf-8").write(t)
 PY
+then _RENDER_RC=0; else _RENDER_RC=$?; fi
+if [ "$_RENDER_RC" != "0" ]; then
+  echo "[start] WARNING: nginx render failed (rc=$_RENDER_RC) -> emergency config will be used"
+  printf 'wave_render_failed;\n' > /etc/nginx/conf.d/marzban.conf   # invalid on purpose: forces emergency config below
+fi
 # old WAVE v12 paths: only open on an upgraded legacy install (WAVE_OLD_PATHS=0 closes them)
 OLD_DEFAULT=0; [ "$WAVE_LEGACY" = "1" ] && OLD_DEFAULT=1
 if [ "${WAVE_OLD_PATHS:-$OLD_DEFAULT}" = "1" ]; then
@@ -499,6 +551,7 @@ NGX
     echo "[relay] ${RP}/ -> ${RH}${RU}/ (XHTTP packet-up)"
   fi
 fi
+case "${PORT:-}" in 8000|8080|8081|8088|8090|7443|200[0-9]|2010) echo "[start] WARNING: PORT=$PORT is used inside the container -> extra listen skipped"; PORT="";; esac
 if [ -n "$PORT" ] && [ "$PORT" != "8080" ] && [ "$PORT" -ge 1 ] 2>/dev/null && [ "$PORT" -le 65535 ] 2>/dev/null; then
   echo "listen ${PORT};" > /etc/nginx/conf.d/listen-extra.inc
   echo "[start] PORT=$PORT -> nginx listens on 8080 and $PORT"
@@ -525,7 +578,7 @@ server {
   location / { root /opt/unboundwave/site; try_files \$uri \$uri/index.html =404; }
 }
 NGX
-  RSNI="$(printf '%s' "${WAVE_REALITY_SNI:-www.speedtest.net}" | tr -cd 'A-Za-z0-9.-')"
+  RSNI="$WAVE_REALITY_SNI"
   RMAP=""; [ "${WAVE_REALITY:-1}" != "0" ] && RMAP="    \"~:${RSNI//./\\.}\$\" 127.0.0.1:2010;"
   # one public port: TLS is NOT opened here, nginx only reads the name the client asks for (SNI) and passes the bytes on
   cat > /etc/nginx/runtime.d/edge-stream.conf <<NGX
@@ -610,6 +663,10 @@ NGX
     CADDY_BIND="0.0.0.0"
   fi
   mkdir -p /var/lib/marzban/caddy
+  # no domain and no public IP: an empty site address restart-loops Caddy;
+  # serve on the bare port instead (self-signed/Reality still work)
+  CAD_SITE="${PANEL_DOMAIN:-:7443}"
+  [ -n "$PANEL_DOMAIN" ] || echo "[vps] WARNING: no domain/IP known -> Caddy on bare port, set PANEL_DOMAIN or WAVE_PUBLIC_IP"
   cat > /run/wave/Caddyfile <<CAD
 {
   admin off
@@ -631,7 +688,7 @@ NGX
     level ERROR
   }
 }
-${PANEL_DOMAIN} {
+${CAD_SITE} {
   bind ${CADDY_BIND}
   ${TLS_LINE}
   encode {
@@ -702,11 +759,19 @@ if ! nginx -t; then
   else
     : > /etc/nginx/runtime.d/edge-stream.conf
   fi
+  # the emergency config interpolates these raw: sanitise like the renderer does,
+  # or one bad env value breaks the fallback that exists for broken configs
+  case "${WAVE_COOKIE_NAME:-}" in ''|*[!A-Za-z0-9_]*|[0-9]*) WAVE_COOKIE_NAME=wave_k;; esac
+  [ "${#WAVE_COOKIE_NAME}" -gt 32 ] && WAVE_COOKIE_NAME=wave_k
+  case "${WAVE_COOKIE_MAX_AGE:-}" in ''|*[!0-9]*) WAVE_COOKIE_MAX_AGE=43200;; esac
+  case "${WAVE_COOKIE_SAME_SITE:-}" in Strict|Lax|None) ;; *) WAVE_COOKIE_SAME_SITE=Strict;; esac
   cat > /etc/nginx/conf.d/marzban.conf <<NGX
 map_hash_bucket_size 128;
 map_hash_max_size 512;
 map \$http_upgrade \$conn_up { default upgrade; '' close; }
-map "\$cookie_${WAVE_COOKIE_NAME:-wave_k}:\$http_x_wave_key" \$wave_auth { default 0; "~^${WAVE_KEY}(:|$)" 1; "~^:${WAVE_KEY}$" 1; }
+map "\$cookie_${WAVE_COOKIE_NAME:-wave_k}" \$wave_auth_c { default 0; "~^${WAVE_KEY}$" 1; }
+map \$http_x_wave_key \$wave_auth_h { default 0; "~^${WAVE_KEY}$" 1; }
+map "\$wave_auth_c\$wave_auth_h" \$wave_auth { default 0; "~1" 1; }
 map \$request_uri \$wave_log_path {
     default                    \$request_uri;
     "~^${WAVE_PANEL}"          "/[console]";
