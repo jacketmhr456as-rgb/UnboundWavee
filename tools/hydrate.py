@@ -7,8 +7,8 @@ Only the authenticated format is accepted; ENCS / plain-gzip bundles from before
 the rename load solely when BUNDLE_ALLOW_LEGACY=1 is set for that one upgrade.
 
 Keys are tried in order: BUNDLE_KEY env, /opt/bundle.key, bundle.key next to the
-script, the built-in default, and the legacy default — but ONLY the built-in ones
-while no explicit key is configured. A deployment that sets its own BUNDLE_KEY
+script, and the built-in default — but ONLY the built-in one while no explicit
+key is configured. A deployment that sets its own BUNDLE_KEY
 must not be silently openable with the key that ships in this repository.
 """
 import base64
@@ -58,7 +58,11 @@ def candidates():
         out.append((v, True))
     for p in ("/opt/bundle.key", os.path.join(_HERE, "bundle.key"), os.path.join(_ROOT, "bundle.key")):
         if p and os.path.exists(p):
-            v = open(p, encoding="utf-8").read().strip()
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    v = fh.read().strip()
+            except OSError as e:
+                raise SystemExit(f"[core] bundle key file {p} is not readable: {e}")
             if not v:
                 # an empty key file is a configured key that lost its value;
                 # silently falling back to the public default would hide it
@@ -166,6 +170,9 @@ def main():
             raise SystemExit(f"[core] bundle entry {name!r} is not text")
         todo.append((p, raw[name]))
 
+    for p, _text in todo:   # preflight: no half-restored runtime
+        if os.path.isdir(p):
+            raise SystemExit(f"[core] bundle target is a directory: {p}")
     for p, text in todo:
         write_private(p, text)
     print(f"[core] restored {len(todo)} runtime files to {OUT}")
