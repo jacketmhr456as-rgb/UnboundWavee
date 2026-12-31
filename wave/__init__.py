@@ -12,7 +12,7 @@ Modules:
     httpnorm  realtime response header contract checker
     timing    per-answer latency rhythm
     visuals   generated artwork for the website
-    site      decoy website generator driven by the chosen persona
+    site      public website generator driven by the chosen persona
     admin     first-boot admin bootstrap (no default credentials)
     api/      the account service: account changes, reseller panels, QR codes, HTTP server
 """

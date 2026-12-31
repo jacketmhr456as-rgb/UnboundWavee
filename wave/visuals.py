@@ -1,4 +1,4 @@
-"""Generated artwork for the decoy website.
+"""Generated artwork for the public website.
 
 Everything here is vector artwork drawn from the persona (its colours, its kind,
 its shape language), so a page carries real illustrations instead of empty

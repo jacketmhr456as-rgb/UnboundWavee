@@ -1,10 +1,9 @@
-"""Stealth path engine — one fresh, unguessable URL shape per deployment.
+"""Per-deploy URL shape — one fresh, unguessable route set per deployment.
 
-Every deploy gets a *new* fingerprint: the path family, the prefix, the leaf
-format and the query string are all drawn fresh, so two Railway deploys of the
-same repo never share a single URL shape. Nothing here is compatible by
-accident; the shape is chosen from pools wide enough to make a scan or a
-pattern-match useless.
+Every deploy gets a new shape: the path family, the prefix, the leaf format and
+the query string are all drawn fresh, so two deployments of the same source never
+share a single URL pattern. The shape is chosen from pools wide enough that two
+installs look like two unrelated products rather than one template.
 
 Why this exists:
   - a fixed template (`/api/v2/telemetry/stream/<uuid>`) is a fingerprint. Two

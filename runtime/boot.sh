@@ -223,7 +223,7 @@ echo "[start] domain: ${PUBLIC_DOMAIN:-NOT SET (set PANEL_DOMAIN)}"
   || echo "[start] WARNING: /var/lib/marzban not writable"
 mountpoint -q /var/lib/marzban 2>/dev/null || echo "[start] WARNING: /var/lib/marzban is not a mounted volume, data resets on redeploy"
 
-# 🌐 decoy website (what everyone else sees)
+# 🌐 the public website (what a visitor sees)
 python /opt/wave/site.py /opt/unboundwave/site "$WAVE_SITE" "$PUBLIC_DOMAIN" || {
   echo "[site] WARNING: website builder failed -> minimal page"
   printf '<!doctype html><meta charset="utf-8"><title>Welcome</title><h1>Welcome</h1>\n' > /opt/unboundwave/site/index.html
@@ -232,7 +232,7 @@ python /opt/wave/site.py /opt/unboundwave/site "$WAVE_SITE" "$PUBLIC_DOMAIN" || 
 # chmod changes modes only: the deterministic mtimes the site builder set stay
 # intact, so ETag/Last-Modified are identical across restarts
 chmod -R a+rX /opt/unboundwave/site
-SITE_SRC="${WAVE_SITE_SOURCE:-${WAVE_DECOY_UPSTREAM:-}}"
+SITE_SRC="${WAVE_SITE_SOURCE:-${WAVE_SITE_MIRROR:-}}"
 if [ -n "$SITE_SRC" ]; then
   UP="$(printf '%s' "$SITE_SRC" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##' | tr 'A-Z' 'a-z')"
   if ! printf '%s' "$UP" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?$'; then
@@ -260,7 +260,7 @@ location / {
   sub_filter "https://${UP}" "https://\$host";
 }
 NGX
-  echo "[site] decoy = mirror of ${UP}"
+  echo "[site] public site = mirror of ${UP}"
   fi
   [ -n "$UP" ] || SITE_SRC=""
 fi

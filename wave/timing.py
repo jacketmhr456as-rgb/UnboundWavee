@@ -1,7 +1,7 @@
 """Session timing — the rhythm a real web service answers in.
 
 A flat, machine-regular answer rate is the one thing a traffic analyser reads as
-a tunnel. Real services answer in **bursts**: a page load is a handful of quick
+something machine-generated. Real services answer in **bursts**: a page load is a handful of quick
 responses (HTML, CSS, JS, icons), then the reader looks at the page and the
 server goes quiet for a second or two, then the next page load.
 

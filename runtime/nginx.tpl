@@ -1,5 +1,6 @@
 # WAVE | nginx in front of Marzban + Xray (rendered by start.sh on every start, placeholders = double-underscore NAMES)
-# What anyone on the internet sees: an ordinary website (the decoy). Everything else is invisible:
+# What a visitor sees: an ordinary public website. Everything else answers only
+# to its real clients:
 #   - config paths look like the API / static endpoints of a web app and answer only to real WebSocket / XHTTP clients
 #   - the panel lives on a secret path; visiting it sets a cookie, and without that cookie the panel's API,
 #     assets and helper services answer with the website's own 404 page (a scanner learns nothing)

@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - panel/API are not served on an arbitrary Host when a domain is configured
   (the public site root still answers); JWT lifetime clamped to 24h
 - assorted: rename fail-closed, .env keep-extras, WAVE_SUB_FAMILIES literal
-  handling and stale-host removal, QR/Referer log redaction, decoy-mirror
+  handling and stale-host removal, QR/Referer log redaction, site-mirror
   cookie leak, watchdog argument/alert caps, runtime.json 0600, per-IP login
   lockout, benchmark probes, compose env pass-through, emergency-config
   client-IP, operator status/metrics sudo-only, .dockerignore secrets,

@@ -1,7 +1,7 @@
 """HTTP response normalisation — the last layer before a probe reads an answer.
 
-nginx hides the upstream `Server` header for every realtime path, but it cannot
-hide *its own*: a stock nginx always writes `Server: nginx`, on every answer,
+nginx strips the upstream `Server` header on every realtime path, but it cannot
+suppress *its own*: a stock nginx always writes `Server: nginx`, on every answer,
 including the ones that proxy to the realtime core. That single line is the most
 common thing a scanner matches on — two installs of any nginx-based project
 answer it identically no matter how different the paths, headers or TLS shapes
@@ -20,7 +20,7 @@ around it:
   * the 404 that a probe gets on a config path is the site's own page, not
     nginx's
 
-So this module is a *contract*, not a new proxy: it holds the header set each
+So this module is a *contract*, not a new tier: it holds the header set each
 realtime family must answer with, the list that must never leak upstream, and the
 function that checks a rendered nginx config against it. The check runs at boot
 (fail loud, fall back) and in the test suite, which is where a regression would

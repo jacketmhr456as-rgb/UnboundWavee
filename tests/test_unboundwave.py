@@ -731,6 +731,36 @@ class TestAdminShape(unittest.TestCase):
 class TestDocs(unittest.TestCase):
     """The docs describe a neutral web platform, not a specific use case."""
 
+    def test_traffic_files_do_not_reveal_the_use_case(self):
+        """The modules and the runtime the user never configures must not name it
+        either: a comment or an env var is read by whoever looks at the source."""
+        files = ("wave/linkpath.py", "wave/edge.py", "wave/webprofile.py", "wave/timing.py",
+                 "wave/transport.py", "wave/healing.py", "wave/adminshape.py",
+                 "wave/tlsfp.py", "wave/beacon.py", "wave/httpnorm.py",
+                 "runtime/boot.sh", "runtime/nginx.tpl", "runtime/runtime_build.py")
+        words = ("decoy", "bypass", "evade", "undetectable", "censor", "ninja stealth")
+        for f in files:
+            body = open(os.path.join(ROOT, f), encoding="utf-8").read().lower()
+            for w in words:
+                self.assertNotIn(w, body, f"{f} mentions '{w}'")
+
+    def test_config_names_are_product_words(self):
+        """The names the panel and the subscription link show must read like a
+        product's, and the previous release's names stay recognised."""
+        src = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        for name in ("🥷 Fast Lane", "🛡 Vault Route", "👻 Quiet Lane"):
+            self.assertIn(name, src)
+        # an install upgraded onto this one still carries the older names, so they
+        # must stay in the recognised set or the guard rewrites them twice
+        self.assertIn("OLD_NAMES", src)
+        for old in ("🥷 Ninja Stealth", "🛡 Vault Tunnel"):
+            self.assertIn(old, src)
+
+    def test_the_site_source_variable_keeps_a_neutral_name(self):
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn("WAVE_SITE_SOURCE", boot)
+        self.assertIn("WAVE_SITE_MIRROR", boot)
+
     def test_readme_and_traffic_have_no_revealing_words(self):
         for f in ("README.md", "TRAFFIC.md"):
             body = open(os.path.join(ROOT, f), encoding="utf-8").read().lower()
@@ -2569,7 +2599,7 @@ class TestBatch2BugFixes(unittest.TestCase):
     def test_mirror_strips_cookie(self):
         boot = open(os.path.join(ROOT, "runtime", "boot.sh"),
                     encoding="utf-8").read()
-        i = boot.index("decoy = mirror")
+        i = boot.index("public site = mirror")
         block = boot[boot.rindex("location / {", 0, i):i]
         self.assertIn('proxy_set_header Cookie "";', block)
 

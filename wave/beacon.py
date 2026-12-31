@@ -7,17 +7,17 @@ footer, but emits no beacon at all, is doing something no real product does.
 This module supplies the smallest honest version of that:
 
   * `POST /api/v1/events` answers 204 and nothing else — it stores no body, no
-    address and no identifier (there is nothing to store it in: the route is a
-    `return` in nginx, not a proxy to an upstream)
+    address and no identifier (the route is a `return` in nginx, so it never
+    reaches an upstream service)
   * `site.js` sends at most one beacon per page view, and only when the browser
     allows it (`navigator.sendBeacon` / `fetch keepalive`)
   * the endpoint answers exactly like an ordinary analytics pixel: no CORS
     preflight, no cookies, `Cache-Control: no-store`, and a 204 body-less reply
 
 Deliberately NOT included: visitor identifiers, cookies, cohorts, a stored
-event log, or a third-party destination. A fake beacon that shipped real
-telemetry would turn a decoy into a data collector, which is the one thing this
-project must not become.
+event log, or a third-party destination. A beacon that shipped real telemetry
+would turn the page into a data collector, which is more than an ordinary
+product page needs.
 """
 import json
 import re

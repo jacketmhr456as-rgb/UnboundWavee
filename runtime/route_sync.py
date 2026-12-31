@@ -37,7 +37,7 @@ PATHS = {LOCKED_TAG: WSB + "?ed=2560", "VLESS WS": _PX["V"] + "?ed=2560", "VMESS
 # paths of v12 and before: hosts that still have them are ours too and get moved to the new path
 OLD_PATHS = {LOCKED_TAG: "/panel-ws", "VLESS WS": "/vless", "VMESS WS": "/vmess", "TROJAN WS": "/trojan",
              "VLESS HTTPUPGRADE": "/vhu", "VLESS XHTTP": "/vxh", "VLESS XHTTP SU": ""}
-# 🛰 Reality over a Railway TCP Proxy (only when TCP Proxy is on; see runtime_build.py)
+# 🛰 Reality over a TCP proxy (only when the platform's TCP proxy is on; see runtime_build.py)
 REALITY_TAG = "VLESS REALITY"
 TCP_DOMAIN = os.environ.get("RAILWAY_TCP_PROXY_DOMAIN", "").strip()
 try:
@@ -85,7 +85,7 @@ METHODS = [
     ("VLESS HTTPUPGRADE", "⚡ Control",       "chrome",     "http/1.1", ""),        # 8
     ("VLESS HTTPUPGRADE", "🌠 Sync",          "ios",        "http/1.1", "light"),   # 9
     ("VMESS XHTTP",       "🔐 Secure Stream",    "chrome",     "h2,http/1.1", ""),     # 10 (encrypted XHTTP packet-up)
-    ("VLESS HTTPUPGRADE", "🌌 Secure Sync",          "firefox",    "http/1.1", ""),        # 11 (upgrade = no 15-min cap on Railway)
+    ("VLESS HTTPUPGRADE", "🌌 Secure Sync",          "firefox",    "http/1.1", ""),        # 11 (upgrade: no per-request time cap on the edge)
     ("VMESS XHTTP SU",    "🛡 Secure Tunnel",    "firefox",    "h2,http/1.1", ""),     # 12 (encrypted XHTTP stream-up)
 ]
 # 🔁 Mux (only in apps that get the full Xray JSON: v2rayNG, v2rayN, Streisand, Happ; sing-box / Clash ignore it):
@@ -100,7 +100,10 @@ SAFE_FP = False                                     # True after the panel refus
 SAFE_PLAIN = False
 NO_TRANSPORT_FIELDS = False   # True after panel 422 on heartbeat/padding fields                                  # True if the panel refused even that: plain http/1.1, no mux (last safe step)
 AVAILABLE = set()                                   # inbound tags this panel really has (filled from the panel every round)
-OLD_AUTO = {"🚀 Rocket", "👻 Ghost Anti-Filter", "💫 Hyper Drive", "🌪 Swift Shield", "🌀 Vortex", "🔱 Trident", "🥷 Ninja Stealth", "⚡ Lightning", "🌠 Meteor", "🔐 Vault Stream", "🌌 Nebula", "🛡 Vault Tunnel", "🛰 Reality Pulse", "🌑 Dark Matter"}      # names of older versions -> renamed
+OLD_AUTO = {"🚀 Rocket", "👻 Quiet Lane", "💫 Hyper Drive", "🌪 Swift Shield", "🌀 Vortex", "🔱 Trident", "🥷 Fast Lane", "⚡ Lightning", "🌠 Meteor", "🔐 Vault Stream", "🌌 Stream Lane", "🛡 Vault Route", "🛰 Reality Pulse", "🌑 Dark Matter"}      # current names, recognised as ours
+# names from earlier releases: an install upgraded onto this one still carries them,
+# so they stay recognised (otherwise the guard would rewrite every host twice)
+OLD_NAMES = {"🚀 Rocket", "👻 Ghost Anti-Filter", "💫 Hyper Drive", "🌪 Swift Shield", "🌀 Vortex", "🔱 Trident", "🥷 Ninja Stealth", "⚡ Lightning", "🌠 Meteor", "🔐 Vault Stream", "🌌 Nebula", "🛡 Vault Tunnel", "🛰 Reality Pulse", "🌑 Dark Matter"}
 
 # 🌐 mirrors: more Railway domains for the same service (Settings > Domains). If an operator or a city ever blocks
 #    one domain name, the same server is still reachable through the others -> nothing goes down.
@@ -315,7 +318,7 @@ def ours(tag, lst):
     num = _re.compile(r"^(?:{0}) ?\d{{1,3}}$".format("|".join(_re.escape(x) for x in (LOCKED_REMARK,) + OLD_REMARKS)))
     def named(h):
         r = str(h.get("remark") or "")
-        return h.get("remark") in OLD_AUTO | {LOCKED_REMARK} | set(OLD_REMARKS) or r.startswith(pre) or bool(num.match(r))
+        return h.get("remark") in OLD_AUTO | OLD_NAMES | {LOCKED_REMARK} | set(OLD_REMARKS) or r.startswith(pre) or bool(num.match(r))
     if tag == REALITY_TAG:
         # Reality hosts carry no path; named-by-us is the ownership signal,
         # otherwise stale Reality routes never leave the subscription.

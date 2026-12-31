@@ -21,7 +21,7 @@ import secrets
 
 # WebSocket keep-alive rhythm: heartbeat period and the connection idle/interval
 # pair that goes with it. A real browser keeps one socket open for minutes; a
-# proxy that drops it every 30 s looks different from one that keeps it 10 min.
+# edge that drops it every 30 s looks different from one that keeps it 10 min.
 WS_HEARTBEATS = (25, 30, 35, 40, 45)
 WS_KEEPALIVES = ((20, 10), (30, 15), (45, 20), (60, 30), (75, 35))
 # HTTPUpgrade request-reuse window (how long one upgraded connection is reused

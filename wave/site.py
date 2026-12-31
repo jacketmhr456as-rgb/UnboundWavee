@@ -145,7 +145,7 @@ def page(path, title, body, desc=None):
     nav = "".join(f'<a href="{h}"{" class=on" if h == path else ""}>{t}</a>' for h, t in NAV)
     d = html.escape(desc or P["tag"])
     canon = f'<link rel="canonical" href="https://{DOMAIN}{path}">' if DOMAIN else ""
-    # browser-like meta: a real product site carries these; a bare proxy page usually does not.
+    # browser-like meta: a real product site carries these; a bare generated page usually does not.
     # og:image points at a generated social card so link previews look like a real app.
     site = f"https://{DOMAIN}" if DOMAIN else ""
     return f"""<!doctype html>
