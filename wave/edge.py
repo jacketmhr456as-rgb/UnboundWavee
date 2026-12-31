@@ -157,9 +157,11 @@ def clamp_window(family, field, window):
         a, b = b, a
     a, b = max(lo, min(hi, a)), max(lo, min(hi, b))
     if a >= b:
-        # a window clamped entirely above the family range landed on hi-hi,
-        # which downstream (Xray padding) rejects as an empty window
-        a, b = hi - 1, hi
+        # a window clamped entirely outside the family range landed on lo-lo
+        # or hi-hi, which downstream (Xray padding) rejects as an empty
+        # window; widen around where it actually landed, not always at hi
+        a = max(lo, min(b - 1, hi - 1))
+        b = a + 1
     return f"{a}-{b}"
 
 
@@ -184,7 +186,6 @@ def profile(persona, seed=None):
     qhi = clamp(fam, "quiet", quiet[4])
     if qlo >= qhi:
         qlo, qhi = FAMILY_RANGES[fam]["quiet"]
-    burst_every = clamp(fam, "burst_every", int(t.get("heartbeat") or 6) if False else FAMILY_RANGES[fam]["burst_every"][0])
     burst_every = r.randint(*FAMILY_RANGES[fam]["burst_every"])
     lat = r.randint(*FAMILY_RANGES[fam]["latency_ms"])
     return {
