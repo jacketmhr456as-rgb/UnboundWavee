@@ -40,7 +40,11 @@ def password_problem(pw):
         return "password_required"
     if len(pw.strip()) < MIN_PASSWORD or len(pw) < MIN_PASSWORD:
         return "password_too_short"
-    if len(pw.encode("utf-8")) > MAX_PASSWORD_BYTES:
+    try:
+        pw_bytes = len(pw.encode("utf-8"))
+    except UnicodeEncodeError:
+        return "password_bad_chars"   # lone surrogates from JSON \ud800 escapes
+    if pw_bytes > MAX_PASSWORD_BYTES:
         return "password_too_long"
     if pw.strip() != pw:
         return "password_no_spaces"     # leading/trailing spaces get lost when typed on a phone
@@ -94,7 +98,10 @@ class PanelDown(Exception):
 
 
 def panel_login(username, password):
-    data = urllib.parse.urlencode({"username": username, "password": password, "grant_type": "password"}).encode()
+    try:
+        data = urllib.parse.urlencode({"username": username, "password": password, "grant_type": "password"}).encode()
+    except (UnicodeEncodeError, ValueError):
+        return None
     try:
         r = urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin/token", data=data), timeout=10)
         tok = json.loads(r.read(65536)).get("access_token")
@@ -133,7 +140,7 @@ def blocked(key):
             _fails[key] = f
         else:
             del _fails[key]
-        return len(f) >= (50 if key.startswith("global:") else 5)
+        return len(f) >= (50 if key.startswith("global:") else 20 if key.startswith("ip:") else 5)
 
 
 def failed(key):
@@ -142,6 +149,8 @@ def failed(key):
         if len(_fails) > 5000:      # never grows without limit
             for k in [k for k, v in _fails.items() if not v or now - v[-1] >= 300]:
                 _fails.pop(k, None)
+            while len(_fails) > 5000:   # hard cap: prune oldest, rotating names must not pin memory
+                _fails.pop(min(_fails, key=lambda k: _fails[k][-1] if _fails[k] else 0), None)
         _fails.setdefault(key, []).append(now)
 
 
@@ -178,14 +187,15 @@ def change_account(body, ip="?"):
     if not all(isinstance(body.get(k, ""), str) for k in
                ("current_username", "current_password", "new_username", "new_password")):
         return 400, "bad_request"   # a JSON list/number must not become a literal password
-    cu = str(body.get("current_username", "")).strip()
+    cu = str(body.get("current_username", "")).strip()[:64]
     cp = str(body.get("current_password", ""))
     nu = str(body.get("new_username", "")).strip() or cu
     np = str(body.get("new_password", ""))
     if not cu or not cp:
         return 400, "current_required"
     key = cu.lower() + "@" + str(ip)
-    if blocked(key) or blocked("global:" + cu.lower()):
+    ip_key = "ip:" + str(ip)
+    if blocked(key) or blocked("global:" + cu.lower()) or blocked(ip_key):
         return 429, "too_many"
     if cu == SYSTEM or nu == SYSTEM:
         return 403, "reserved"
@@ -196,6 +206,7 @@ def change_account(body, ip="?"):
     if not ok_login:
         failed(key)
         failed("global:" + cu.lower())   # distributed guessing hits a ceiling too
+        failed(ip_key)                   # rotating usernames from one address too
         return 401, "wrong_current"
     # A reseller whose panel is disabled or expired must not be able to mint a fresh
     # token by changing its own password: that path skipped the gate entirely. The
@@ -235,6 +246,16 @@ def change_account(body, ip="?"):
     # still held by a pooled thread, wedging every later reseller operation.
     with ExitStack() as stack:
         stack.enter_context(agency_lock(cu))
+        # re-verify UNDER the lock: the first check ran before queueing, so a
+        # password reset that landed while this request waited (owner or sudo)
+        # must invalidate the now-stale current password, not be undone by it
+        try:
+            still = panel_login(cu, cp)
+        except PanelDown:
+            return 503, "network"
+        if not still:
+            failed(key); failed("global:" + cu.lower()); failed(ip_key)
+            return 401, "wrong_current"
         if nu != cu:
             stack.enter_context(rs_lock)
         # re-check under the lock: the panel may have been disabled while the
@@ -249,9 +270,15 @@ def change_account(body, ip="?"):
         if nu != cu:
             try:
                 d = rs_load()
-                if cu in d:
+                if cu in d or nu in d:
                     reg_before = json.loads(json.dumps(d))
-                    d[nu] = d.pop(cu)
+                    if cu in d:
+                        d[nu] = d.pop(cu)
+                    else:
+                        # orphan record under the new name (its admin is gone):
+                        # the renamed owner must not inherit its limits or its
+                        # disabled state and lock itself out of its own panel
+                        d.pop(nu, None)
                     rs_save(d)
             except Exception as e:
                 print(f"[account] reseller rename refused, register not moved: {e}", flush=True)
@@ -274,6 +301,11 @@ def change_account(body, ip="?"):
                 except Exception:
                     db.rollback()
                     raise
+            try:
+                from wave.api.resellers import who_cache_clear
+                who_cache_clear()   # immediately: old token must not ride the 20s cache
+            except Exception:
+                pass
         except _RenameAbort as e:
             _restore_register(reg_before)
             return e.args
