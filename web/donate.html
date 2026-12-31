@@ -301,7 +301,7 @@ html[dir=ltr] .msg ul{padding-right:0;padding-left:16px}html[dir=ltr] .back .ico
 <script src="config.js"></script>
 <script>/* 🎨 per-install accent: shift the gold accent per device (seeded once in localStorage)
    so two donation pages never look identical. --cr is the accent's RGB triplet (used in rgba()). */
-(function(){try{var h=localStorage.getItem("waveDonateHue");if(!h){h=String(Math.floor(Math.random()*360));localStorage.setItem("waveDonateHue",h)}h=parseInt(h,10)%360;if(isNaN(h))h=40;
+(function(){try{var h=localStorage.getItem("waveDonateHue");if(!h){h=String(Math.floor(Math.random()*360));localStorage.setItem("waveDonateHue",h)}h=((parseInt(h,10)%360)+360)%360;if(isNaN(h))h=40;
 function rgb(hh,ss,ll){ss/=100;ll/=100;var c=(1-Math.abs(2*ll-1))*ss,x=c*(1-Math.abs((hh/60)%2-1)),m=ll-c/2,r,g,b;if(hh<60){r=c;g=x;b=0}else if(hh<120){r=x;g=c;b=0}else if(hh<180){r=0;g=c;b=x}else if(hh<240){r=0;g=x;b=c}else if(hh<300){r=x;g=0;b=c}else{r=c;g=0;b=x}return[Math.round((r+m)*255),Math.round((g+m)*255),Math.round((b+m)*255)]}
 var s=document.documentElement.style,gc=rgb(h,45,63);s.setProperty("--gold","hsl("+h+",45%,63%)");s.setProperty("--gold2","hsl("+((h+12)%360)+",55%,74%)");s.setProperty("--cr",gc[0]+","+gc[1]+","+gc[2])}catch(e){}})();</script>
 <script>var __L = (function () { try { var q = (location.search.match(/[?&]lang=([a-z]{2})/i) || [])[1], l = (q || localStorage.getItem("i18nextLng") || "fa").slice(0, 2).toLowerCase(); return l === "fa" ? "fa" : "en"; } catch (e) { return "fa"; } })();
