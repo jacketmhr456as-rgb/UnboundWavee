@@ -90,6 +90,11 @@ if not _re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-
     # Reality share link would carry an SNI the inbound does not accept
     print(f"[guard] WARNING: WAVE_REALITY_SNI={REALITY_SNI!r} is not a hostname -> using www.speedtest.net", flush=True)
     REALITY_SNI = "www.speedtest.net"
+if TCP_DOMAIN and not _valid_address(TCP_DOMAIN):
+    # same poisoning as a bad relay entry: one invalid address makes the panel
+    # reject the WHOLE host write, freezing every route, not just Reality's
+    print(f"[guard] WARNING: Reality address {TCP_DOMAIN!r} is not an IP/host name -> Reality routes off", flush=True)
+    TCP_DOMAIN = ""
 # on a web edge Reality is off by default (see runtime_build.py); VPS mode keeps it on
 if TCP_DOMAIN and TCP_PORT and os.environ.get("WAVE_REALITY", "1" if VPS else "0") != "0":
     PATHS[REALITY_TAG] = ""
@@ -142,8 +147,10 @@ OLD_NAMES = {"🚀 Rocket", "👻 Ghost Anti-Filter", "💫 Hyper Drive", "🌪 
 # 🌐 mirrors: more Railway domains for the same service (Settings > Domains). If an operator or a city ever blocks
 #    one domain name, the same server is still reachable through the others -> nothing goes down.
 _RW = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
-MIRRORS = [d.lower() for d in dict.fromkeys(_list("WAVE_EXTRA_DOMAINS") + ([_RW] if _RW and DOMAIN and _RW != DOMAIN else []))
-           if d and d.lower() != DOMAIN and "." in d and _valid_host(d.lower())]
+# dedupe AFTER lower-casing: "A.example.com,a.example.com" used to publish the
+# same mirror twice under two different config numbers
+MIRRORS = [d for d in dict.fromkeys(x.lower() for x in _list("WAVE_EXTRA_DOMAINS") + ([_RW] if _RW and DOMAIN else []))
+           if d and d != DOMAIN and "." in d and _valid_host(d)]
 HAS_RAILWAY_DOMAIN = bool(DOMAIN)
 
 _NOS = {}
@@ -321,9 +328,18 @@ try:
 except Exception:
     pass
 _AS = (_TX.get("seed_hint") or "") if isinstance(_TX, dict) else ""
-_TX_FPS = (_TX.get("fingerprints") if isinstance(_TX, dict) else None) or [
+if not isinstance(_AS, str):
+    _AS = ""
+# validate the pools before they reach a share link: a malformed txshape.json
+# (a string instead of a list) made _fp_for/_fr_for pick single CHARACTERS as
+# the fingerprint/fragment, and an unknown fingerprint value makes the panel
+# reject the whole host write
+_KNOWN_FP = {"chrome", "firefox", "safari", "ios", "android", "edge", "random"}
+_TX_FPS = [x for x in (_TX.get("fingerprints") if isinstance(_TX, dict) else None) or []
+           if isinstance(x, str) and x in _KNOWN_FP] or [
     "chrome", "firefox", "safari", "ios", "android", "edge", "random"]
-_TX_FRS = (_TX.get("fragments") if isinstance(_TX, dict) else None) or ["", "light", "strong"]
+_TX_FRS = [x for x in (_TX.get("fragments") if isinstance(_TX, dict) else None) or []
+           if x in ("", "light", "strong")] or ["", "light", "strong"]
 
 
 def _fp_for(transport, index, fallback):
