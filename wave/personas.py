@@ -438,9 +438,13 @@ def traffic_of(persona):
     # adjust per-install values) silently rewrote the persona for every later
     # caller in the process.
     t = copy.deepcopy(raw) if isinstance(raw, dict) else {}
-    if not isinstance(t.get("xmux"), dict) or not t["xmux"]:
+    if not isinstance(t.get("xmux"), dict) or not t["xmux"] or not all(
+            isinstance(k, str) and isinstance(v, (str, int, float))
+            and not isinstance(v, bool) for k, v in t["xmux"].items()):
         t.pop("xmux", None)         # present-but-wrong-type/empty gets the fallback too
-    if not isinstance(t.get("headers"), dict) or not t["headers"]:
+    if not isinstance(t.get("headers"), dict) or not t["headers"] or not all(
+            isinstance(k, str) and isinstance(v, str)
+            for k, v in t["headers"].items()):
         t.pop("headers", None)
     _ka = t.get("tcp_keepalive")
     if not (isinstance(_ka, dict)
@@ -455,8 +459,26 @@ def traffic_of(persona):
     if "burst" in t and not (isinstance(_burst, (list, tuple)) and len(_burst) == 5
                              and all(isinstance(x, (int, float)) and not isinstance(x, bool)
                                      and abs(x) < float("inf") for x in _burst)
-                             and min(_burst[:3]) >= 0 and 0 < _burst[3] <= _burst[4]):
+                             and min(_burst[:3]) >= 0 and max(_burst[:3]) <= 1
+                             and 0 < _burst[3] <= _burst[4]):
         t.pop("burst", None)        # a present-but-malformed burst kept its bad shape
+    # The remaining scalars get the same treatment: present-but-malformed
+    # used to pass through verbatim, so a list "cache" raised TypeError
+    # (unhashable) in site.py's _CACHE lookup and a string/negative
+    # heartbeat/keepalive/max_conn reached the config builders as-is.
+    import re as _re
+    _pad = _re.fullmatch(r"(\d{1,5})-(\d{1,5})", t["padding"]) \
+        if isinstance(t.get("padding"), str) else None
+    if "padding" in t and not (_pad and 0 < int(_pad.group(1)) < int(_pad.group(2))):
+        t.pop("padding", None)
+    for _k in ("heartbeat", "keepalive", "max_conn"):
+        _v = t.get(_k)
+        if _k in t and not (isinstance(_v, (int, float))
+                            and not isinstance(_v, bool) and 0 < _v < float("inf")):
+            t.pop(_k, None)
+    for _k in ("cache", "etag", "transport"):
+        if _k in t and not isinstance(t[_k], str):
+            t.pop(_k, None)
     t.setdefault("xmux", {"maxConcurrency": "4-8", "cMaxReuseTimes": "16-32", "hMaxRequestTimes": "120-300",
                           "hMaxReusableSecs": "600-1200", "hKeepAlivePeriod": 60})
     t.setdefault("padding", "100-800")
