@@ -12,8 +12,8 @@ map_hash_max_size 512;
 # site is healthy — and replaces the path of the console, the subscription and
 # every config with a placeholder. A request to an ordinary page is logged as
 # itself.
-map $request_uri $wave_log_path {
-    default                          $request_uri;
+map $uri $wave_log_path {
+    default                          $uri;   # $uri, not $request_uri: a secret path in the query must not be logged
     "~^__PANEL__"                    "/[console]";
     "~^/__SUB__/"                    "/[subscription]";
     "~^__P_CORE__"                   "/[realtime]";
@@ -52,7 +52,9 @@ charset utf-8;
 charset_types text/css application/javascript application/json image/svg+xml text/plain text/xml;
 map $http_upgrade $conn_up { default upgrade; '' close; }
 # panel gate: the wave_k cookie or the X-Wave-Key header, nothing else
-map "$__COOKIE_MAP__:$http_x_wave_key" $wave_auth { default 0; "~^__KEY__(:|$)" 1; "~^:__KEY__$" 1; }
+map "$__COOKIE_MAP__" $wave_auth_c { default 0; "~^__KEY__$" 1; }
+map $http_x_wave_key $wave_auth_h { default 0; "~^__KEY__$" 1; }
+map "$wave_auth_c$wave_auth_h" $wave_auth { default 0; "~1" 1; }   # either credential alone passes
 # the subscription page's helpers (ping, QR, fonts).
 # A visitor who opened the subscription link must get them: the panel cookie is
 # about the CONSOLE, not about a user's own subscription page. So they are public
@@ -101,7 +103,7 @@ server {
   # the access-control pair a same-origin JSON API answers with. Locations that
   # need a narrower rule set their own (the realtime paths do); nginx accumulates
   # add_header, so this is the baseline the probe sees everywhere.
-  add_header Access-Control-Allow-Origin "$scheme://$host" always;
+  add_header Access-Control-Allow-Origin "https://$host" always;   # $scheme is http behind the edge; the real origin is https
   add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
   keepalive_requests 100000;
   keepalive_timeout __KEEPALIVE__s;      # from the install's persona (wave/personas.py)
@@ -339,6 +341,7 @@ server {
     add_header Cache-Control "no-cache"; add_header X-Content-Type-Options nosniff; add_header Referrer-Policy no-referrer;
   }
   location = __PANEL__/donate/config.js { if ($wave_auth = 0) { return 404; } root /opt/unboundwave; try_files /donate-config.js =404; default_type application/javascript; charset utf-8; add_header Cache-Control "no-cache";  }
+  location = /wave-api/config.js { if ($wave_auth = 0) { return 404; } root /opt/unboundwave; try_files /donate-config.js =404; default_type application/javascript; charset utf-8; add_header Cache-Control "no-cache";  }
 
   # everything below exists only for a browser that opened the panel (cookie) or a tool with the X-Wave-Key header
   location = /wave.css { if ($wave_auth = 0) { return 404; } alias /opt/unboundwave/wave.css; default_type text/css; add_header Cache-Control "no-cache";  }
