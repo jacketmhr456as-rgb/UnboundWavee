@@ -71,9 +71,11 @@ def valid(s):
     if not isinstance(s, dict):
         return False
     return bool(
-        isinstance(s.get("asset_ttl"), int) and 3600 <= s["asset_ttl"] <= 31536000
+        isinstance(s.get("asset_ttl"), int) and not isinstance(s.get("asset_ttl"), bool)
+        and 3600 <= s["asset_ttl"] <= 31536000
         and isinstance(s.get("asset_immutable"), bool)
-        and isinstance(s.get("feed_ttl"), int) and 60 <= s["feed_ttl"] <= 2592000
+        and isinstance(s.get("feed_ttl"), int) and not isinstance(s.get("feed_ttl"), bool)
+        and 60 <= s["feed_ttl"] <= 2592000
         and s.get("etag") in ("on", "off")
         and isinstance(s.get("last_modified"), bool)
         and s.get("accept_ranges") in ("bytes", None)
@@ -82,7 +84,12 @@ def valid(s):
 
 def asset_cache_header(s):
     """The Cache-Control value an asset carries."""
-    cc = "public, max-age=%d" % int(s.get("asset_ttl") or 2592000)
+    if not isinstance(s, dict):
+        s = {}
+    ttl = s.get("asset_ttl")
+    if not isinstance(ttl, int) or isinstance(ttl, bool) or not 3600 <= ttl <= 31536000:
+        ttl = 2592000
+    cc = "public, max-age=%d" % ttl
     if s.get("asset_immutable"):
         cc += ", immutable"
     return cc
