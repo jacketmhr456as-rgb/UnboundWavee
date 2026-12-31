@@ -21,6 +21,7 @@ It produces bytes, not a directive, so `site.py` writes the result directly and
 nothing here runs at request time.
 """
 import hashlib
+import re
 import secrets
 import struct
 
@@ -80,13 +81,22 @@ def valid(s):
                 and s.get("sizes") == list(SIZES))
 
 
+def _color(v, fallback="#2f6fed"):
+    """A #rrggbb colour or the fallback: colours land raw in SVG attributes
+    and are parsed as hex in the ICO, so anything else is rejected here."""
+    return v if isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", v) else fallback
+
+
 def svg(s, color, accent):
     """The SVG favicon body for this shape."""
+    if not isinstance(s, dict):
+        s = {}
+    color, accent = _color(color), _color(accent, "#16b8a6")
     g = ('<linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
          f'<stop offset="0" stop-color="{color}"/><stop offset="1" stop-color="{accent}"/>'
          '</linearGradient>') if s.get("gradient") else ''
     fill = 'url(#g)' if s.get("gradient") else color
-    r = int(s.get("radius") or 0)
+    r = s.get("radius") if s.get("radius") in RADII else 0
     body = MARKS.get(s.get("mark"), MARKS["summit"])
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
             f'<defs>{g}</defs>'
@@ -101,10 +111,10 @@ def _bmp(size, color, accent, radius):
     thing an icon checker flags, and the whole point here is that the file is a
     real icon.
     """
-    c = color.lstrip("#")
-    ar = int(c[0:2], 16)
-    ag = int(c[2:4], 16)
-    ab = int(c[4:6], 16)
+    c = _color(color).lstrip("#")
+    a = _color(accent, "#16b8a6").lstrip("#")
+    ar, ag, ab = int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+    xr, xg, xb = int(a[0:2], 16), int(a[2:4], 16), int(a[4:6], 16)
     half = size / 2.0
     # BGRA, bottom-up, as the ICO format stores a 32-bit DIB
     px = bytearray()
@@ -121,9 +131,9 @@ def _bmp(size, color, accent, radius):
                     continue
             # a soft diagonal band gives the icon a mark without a second draw
             t = (x + y) / (2.0 * size)
-            r = int(ar + (int(accent.lstrip('#')[0:2], 16) - ar) * t)
-            g = int(ag + (int(accent.lstrip('#')[2:4], 16) - ag) * t)
-            b = int(ab + (int(accent.lstrip('#')[4:6], 16) - ab) * t)
+            r = int(ar + (xr - ar) * t)
+            g = int(ag + (xg - ag) * t)
+            b = int(ab + (xb - ab) * t)
             # the mark: a light diagonal stroke through the middle third
             if abs((x - y)) <= max(1, size // 12) and size * 0.22 <= x <= size * 0.78:
                 r = g = b = 255
@@ -135,8 +145,11 @@ def _bmp(size, color, accent, radius):
 
 def ico(s, color, accent):
     """A real multi-size ICO: one image entry per size, each drawn at its size."""
-    sizes = s.get("sizes") or list(SIZES)
-    radius = int(s.get("radius") or 0) * 2      # the 32-unit radius scaled to pixels
+    if not isinstance(s, dict):
+        s = {}
+    # only the drawn sizes: a stored 100000 would allocate a giant DIB
+    sizes = list(SIZES)
+    radius = (s.get("radius") if s.get("radius") in RADII else 0) * 2
     bodies = [(sz, _bmp(sz, color, accent, min(radius * sz // 32, sz // 2))) for sz in sizes]
     out = bytearray(struct.pack("<HHH", 0, 1, len(bodies)))
     offset = 6 + 16 * len(bodies)
