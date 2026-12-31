@@ -12,8 +12,11 @@ def wave_env(name, default=""):
     v = os.environ.get("WAVE_" + name)
     # whitespace-only is "not set" too: WAVE_DATA_DIR=" " otherwise became a
     # directory literally named " ", and WAVE_DOMAIN=" " shadowed the
-    # PANEL_DOMAIN fallback in panel_domain() below
-    return default if not v or not v.strip() else v
+    # PANEL_DOMAIN fallback in panel_domain() below. Surrounding whitespace
+    # is stripped for the same reason: every caller wants a path, domain or
+    # knob, and WAVE_DATA_DIR=" /var/lib/marzban " (a copy-paste artefact in
+    # a deploy panel) otherwise pointed at a directory with spaces in it.
+    return default if not v or not v.strip() else v.strip()
 
 
 def wave_int(name, default):
