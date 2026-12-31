@@ -48,17 +48,23 @@ def transport(seed=None, edge=None):
     idle, interval = WS_KEEPALIVES[_u32(seed, "ka") % len(WS_KEEPALIVES)]
     reuse_lo, reuse_hi = HTTPU_REUSE[_u32(seed, "reuse") % len(HTTPU_REUSE)]
     pad = WS_PADDING[_u32(seed, "pad") % len(WS_PADDING)]
-    if isinstance(edge, dict) and edge.get("heartbeat") and edge.get("padding"):
+    if isinstance(edge, dict):
+        # heartbeat and padding apply independently: coupling them meant one
+        # malformed field silently discarded the other, valid one as well
         try:
             hb = int(edge["heartbeat"])
-            plo, phi = (int(x) for x in str(edge["padding"]).split("-")[:2])
-        except (TypeError, ValueError):
-            hb, plo, phi = 0, 0, 0
-        if 10 <= hb <= 120 and 0 < plo < phi <= 10000:
+        except (KeyError, TypeError, ValueError):
+            hb = 0
+        if 10 <= hb <= 120:
             hbeat = hb
             # the keep-alive pair is derived from the same heartbeat so the two agree
             idle = max(15, min(120, int(hbeat * 1.5)))
             interval = max(5, min(60, int(hbeat / 2)))
+        try:
+            plo, phi = (int(x) for x in str(edge["padding"]).split("-")[:2])
+        except (KeyError, TypeError, ValueError):
+            plo, phi = 0, 0
+        if 0 < plo < phi <= 10000:
             pad = f"{plo}-{phi}"
     return {
         "ws_heartbeat": hbeat,
