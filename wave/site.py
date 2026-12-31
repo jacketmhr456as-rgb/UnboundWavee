@@ -135,9 +135,16 @@ def _ienv(name, default):
     return v if v else default
 
 
+def _ienv_int(name, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(_ienv(name, str(default)))))
+    except ValueError:
+        return default
+
+
 _ICON = {
     "mark": _ienv("WAVE_ICON_MARK", "summit"),
-    "radius": int(_ienv("WAVE_ICON_RADIUS", "4") or 4),
+    "radius": _ienv_int("WAVE_ICON_RADIUS", 4, 0, 8),
     "gradient": _ienv("WAVE_ICON_GRADIENT", "1") == "1",
     "sizes": [16, 32, 48],
 }
@@ -472,9 +479,11 @@ _CS = {
     "robots_allow_all": _cenv("WAVE_ROBOTS_ALLOW", "1") == "1",
     "robots_disallow_common": _cenv("WAVE_ROBOTS_DISALLOW", "1") == "1",
     "robots_named_bots": _cenv("WAVE_ROBOTS_BOTS", "0") == "1",
-    "changefreq": _cenv("WAVE_CHANGEFREQ", "weekly"),
-    "security_valid_days": int(_cenv("WAVE_SECURITY_DAYS", "365") or 365),
-    "well_known": True,
+    # changefreq lands raw in sitemap XML: only the sitemap vocabulary passes
+    "changefreq": _cenv("WAVE_CHANGEFREQ", "weekly") if _cenv("WAVE_CHANGEFREQ", "weekly")
+                  in ("daily", "weekly", "monthly") else "weekly",
+    "security_valid_days": _ienv_int("WAVE_SECURITY_DAYS", 365, 30, 3650),
+    "well_known": _cenv("WAVE_WELL_KNOWN", "1") == "1",
 }
 try:
     from wave import crawlshape as _crawl
@@ -503,7 +512,15 @@ if DOMAIN:
     # is the one thing a crawler checks about it
     _days = int(_CS.get("security_valid_days") or 365)
     _seen = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + _days * 86400))
-    write(".well-known/security.txt",
+    if not _CS.get("well_known", True):
+        # the identity drew no well-known set for this deploy; a stale
+        # security.txt from a previous draw must not stay published
+        try:
+            os.remove(os.path.join(OUT, ".well-known", "security.txt"))
+        except OSError:
+            pass
+    else:
+        write(".well-known/security.txt",
           f"Contact: mailto:security@{DOMAIN}\n"
           f"Expires: {_seen}\n"
           f"Preferred-Languages: en\n"
