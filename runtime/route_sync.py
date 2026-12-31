@@ -10,11 +10,37 @@ API = "http://127.0.0.1:8000"
 LOCKED_TAG = (os.environ.get("WAVE_TAG") or "").strip() or json.load(open(os.environ.get("RT", "/opt") + "/anchor.json"))["tag"]
 LOCKED_REMARK = "UnboundWavee"   # every config name: UnboundWavee 1, UnboundWavee 2, ...
 OLD_REMARKS = tuple(r for r in ("Wave", "WAVE", "Unbound Wave") if r != LOCKED_REMARK)   # older names -> renamed automatically
-DOMAIN = (os.environ.get("PANEL_DOMAIN") or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")).strip()
+DOMAIN = (os.environ.get("PANEL_DOMAIN") or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")).strip().lower()
 def _list(name, default=""):
     return [x.strip() for x in os.environ.get(name, default).replace(" ", ",").split(",") if x.strip()]
 
-RELAY_IPS = list(dict.fromkeys(_list("WAVE_RELAY_IP")))   # optional relay server(s), duplicates dropped (identical configs)
+import re as _re_host
+_HOST_RE = _re_host.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
+def _valid_host(v):
+    return bool(v) and len(v) <= 253 and _HOST_RE.fullmatch(v) is not None
+def _valid_address(v):
+    # a relay address may be an IP or a host name; anything else (a URL, a
+    # host:port, junk) makes the panel reject the WHOLE host write, so one
+    # bad entry would freeze every route, not just the relay ones
+    import ipaddress
+    try:
+        ipaddress.ip_address(v)
+        return True
+    except ValueError:
+        # a dotted quad that is not a valid IPv4 is a typo'd IP, not a host name
+        if _re_host.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", v):
+            return False
+        return _valid_host(v.lower())
+
+if DOMAIN and not _valid_host(DOMAIN):
+    print(f"[guard] WARNING: domain {DOMAIN!r} is not a host name -> TLS routes wait for a valid domain", flush=True)
+    DOMAIN = ""
+RELAY_IPS = []
+for _ip in dict.fromkeys(_list("WAVE_RELAY_IP")):   # optional relay server(s), duplicates dropped (identical configs)
+    if _valid_address(_ip):
+        RELAY_IPS.append(_ip)
+    else:
+        print(f"[guard] WARNING: WAVE_RELAY_IP entry {_ip!r} is not an IP/host name -> skipped", flush=True)
 try:
     RELAY_PORT = int(os.environ.get("WAVE_RELAY_PORT", "443") or 443)
     assert 1 <= RELAY_PORT <= 65535
@@ -116,8 +142,8 @@ OLD_NAMES = {"🚀 Rocket", "👻 Ghost Anti-Filter", "💫 Hyper Drive", "🌪 
 # 🌐 mirrors: more Railway domains for the same service (Settings > Domains). If an operator or a city ever blocks
 #    one domain name, the same server is still reachable through the others -> nothing goes down.
 _RW = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
-MIRRORS = [d for d in dict.fromkeys(_list("WAVE_EXTRA_DOMAINS") + ([_RW] if _RW and DOMAIN and _RW != DOMAIN else []))
-           if d and d != DOMAIN and "." in d]
+MIRRORS = [d.lower() for d in dict.fromkeys(_list("WAVE_EXTRA_DOMAINS") + ([_RW] if _RW and DOMAIN and _RW != DOMAIN else []))
+           if d and d.lower() != DOMAIN and "." in d and _valid_host(d.lower())]
 HAS_RAILWAY_DOMAIN = bool(DOMAIN)
 
 _NOS = {}
