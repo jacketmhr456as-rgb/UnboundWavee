@@ -61,6 +61,7 @@ services:
       - WAVE_API_LATENCY_MS
       - WAVE_API_JITTER_MS
       - WAVE_API_SIGMA
+      - WAVE_API_BURST_EVERY
     ports:
       # WAVE_BIND narrows the host side (e.g. 127.0.0.1 behind a host proxy);
       # an IPv6 bind address must be bracketed: WAVE_BIND=[::1]. install.sh
