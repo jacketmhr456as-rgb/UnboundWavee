@@ -168,7 +168,7 @@ jobs:
             echo "$tok" | grep -q access_token && break
             sleep 3
           done
-          echo "$tok" | grep -q access_token || { echo "admin login through gate failed: $tok"; docker compose -f docker-compose.yml --project-directory . logs --tail 40; exit 1; }
+          echo "$tok" | grep -q access_token || { echo "admin login through gate failed: $tok"; docker compose -f docker-compose.yml --project-directory . logs --tail 200; curl -s -w "\nhealthz %{http_code}\n" http://127.0.0.1:18081/healthz; docker compose -f docker-compose.yml --project-directory . exec -T unboundwave sh -c "ps aux; ss -tlnp || netstat -tlnp" || true; exit 1; }
           echo "compose: read-only rootfs boots, serves, is healthy, admin login works"
           # restart with the same volume: identity (panel path, gate key) must survive
           before="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave sha256sum /var/lib/marzban/wave_identity.json | cut -d' ' -f1)"
