@@ -121,6 +121,10 @@ def timing(seed=None, edge=None):
         q = edge.get("quiet")
         if isinstance(q, (list, tuple)) and len(q) == 2:
             try:
+                # bool is not a quiet bound: float(True) == 1.0 slipped
+                # through the range check below as a plausible window
+                if isinstance(q[0], bool) or isinstance(q[1], bool):
+                    raise ValueError("bool quiet bound")
                 qlo, qhi = float(q[0]), float(q[1])
             except (TypeError, ValueError):
                 qlo = qhi = 0.0
