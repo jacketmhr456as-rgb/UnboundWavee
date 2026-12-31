@@ -36,6 +36,7 @@ from wave import tlsfp as _tlsfp  # noqa: E402
 from wave import beacon as _beacon  # noqa: E402
 from wave import uashape as _uashape  # noqa: E402
 from wave import h2shape as _h2shape  # noqa: E402
+from wave import lifecycle as _lifecycle  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -124,6 +125,8 @@ def fresh():
         # per-deploy web-edge fingerprint: the security header set (HSTS max-age,
         # CSP directives, Permissions-Policy features, X-Frame-Options) and the
         # VPS TLS policy. Same shape every restart, new for every deploy.
+        # connection lifecycle: slow-client deadlines, upstream idle, TCP probe
+        "lifecycle": _lifecycle.fresh(edge=_ep),
         # the HTTP/2 and connection shape (wave/h2shape.py)
         "h2shape": _h2shape.fresh(edge=_ep),
         # the answer shape by client class (wave/uashape.py): desktop, phone,
@@ -228,6 +231,10 @@ def _valid_edge(c):
                 and 0.5 <= e["quiet"][0] <= e["quiet"][1] <= 40
                 and _int_in(e.get("burst_every"), 3, 12)
                 and _int_in(e.get("latency_ms"), 20, 150))
+
+
+def _valid_lifecycle(c):
+    return _lifecycle.valid(c.get("lifecycle"))
 
 
 def _valid_h2shape(c):
@@ -412,6 +419,9 @@ if not _valid_edge(cfg):
 # the subscription and the x/s endpoints are ^~ prefix locations, so a beacon
 # path equal to one of those coexists with it (exact match wins for the
 # beacon URI, the prefix still serves everything under it)
+if not _valid_lifecycle(cfg):
+    cfg["lifecycle"] = _lifecycle.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
+    changed = True
 if not _valid_h2shape(cfg):
     cfg["h2shape"] = _h2shape.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
     changed = True
@@ -684,6 +694,14 @@ env = {
     "WAVE_TLS_OCSP": "1" if (cfg.get("tlsfp") or {}).get("ocsp_staple", True) else "0",
     "WAVE_TLS_TAG": (cfg.get("tlsfp") or {}).get("tag", ""),
     "WAVE_BEACON_PATH": (cfg.get("beacon") or {}).get("path", "/api/v1/events"),
+    "WAVE_CLIENT_BODY_TIMEOUT": str((cfg.get("lifecycle") or {}).get("client_body_timeout", 60)),
+    "WAVE_CLIENT_HEADER_TIMEOUT": str((cfg.get("lifecycle") or {}).get("client_header_timeout", 30)),
+    "WAVE_SEND_TIMEOUT": str((cfg.get("lifecycle") or {}).get("send_timeout", 60)),
+    "WAVE_RESET_TIMEDOUT": "on" if (cfg.get("lifecycle") or {}).get("reset_timedout", True) else "off",
+    "WAVE_UPSTREAM_IDLE": str((cfg.get("lifecycle") or {}).get("upstream_idle", 600)),
+    "WAVE_PROXY_READ_TIMEOUT": str((cfg.get("lifecycle") or {}).get("proxy_read_timeout", 7200)),
+    "WAVE_TCPKA_IDLE": str((cfg.get("lifecycle") or {}).get("tcp_keepalive_idle", 45)),
+    "WAVE_TCPKA_INTERVAL": str((cfg.get("lifecycle") or {}).get("tcp_keepalive_interval", 20)),
     "WAVE_H2_STREAMS": str((cfg.get("h2shape") or {}).get("h2_streams", 128)),
     "WAVE_H2_WINDOW": str((cfg.get("h2shape") or {}).get("h2_initial_window", 65535)),
     "WAVE_H2_FRAME": str((cfg.get("h2shape") or {}).get("h2_frame", 16384)),

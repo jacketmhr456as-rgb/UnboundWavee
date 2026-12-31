@@ -91,8 +91,8 @@ include /etc/nginx/runtime.d/client-ip.inc;
 # relay: optional ceiling on simultaneous forwarded streams (idea from avaco-railway MAX_INFLIGHT); zone always declared
 limit_conn_zone $server_name zone=wave_relay_conn:1m;
 # ⚡ encrypted realtime transport: keep warm connections to the core instead of opening a new one each request
-upstream realtime_v { server 127.0.0.1:2008 max_fails=0; keepalive __UP_KEEPALIVE__; keepalive_requests 200000; keepalive_timeout 600s; }
-upstream realtime_v_su { server 127.0.0.1:2009 max_fails=0; keepalive __UP_KEEPALIVE_HALF__; keepalive_requests 200000; keepalive_timeout 600s; }
+upstream realtime_v { server 127.0.0.1:2008 max_fails=0; keepalive __UP_KEEPALIVE__; keepalive_requests 200000; keepalive_timeout __UPSTREAM_IDLE__s; }
+upstream realtime_v_su { server 127.0.0.1:2009 max_fails=0; keepalive __UP_KEEPALIVE_HALF__; keepalive_requests 200000; keepalive_timeout __UPSTREAM_IDLE__s; }
 server {
   # plain HTTP/1.1 + h2c: no backlog, no reuseport (both break accept inside container
   # network namespaces / nginx 1.22). http2 stays: XHTTP inbound needs it, WebSocket does not.
@@ -134,10 +134,10 @@ server {
   # are replaced by the general connection/large-header equivalents.
   http2_max_concurrent_streams __H2_STREAMS__;
   large_client_header_buffers __HEADER_BUFFERS__;
-  client_body_timeout        60s;
-  client_header_timeout      30s;
-  send_timeout               60s;
-  reset_timedout_connection  on;
+  client_body_timeout        __CBT__s;
+  client_header_timeout      __CHT__s;
+  send_timeout               __ST__s;
+  reset_timedout_connection  __RESET__;
   # MIME table identical to a stock web server (a missing type is a fingerprint)
   include /etc/nginx/mime.types;
   default_type application/octet-stream;
@@ -274,8 +274,8 @@ server {
     proxy_request_buffering off;
     proxy_socket_keepalive on;
     proxy_connect_timeout 5s;
-    proxy_read_timeout 1d;
-    proxy_send_timeout 1d;
+    proxy_read_timeout __PROXY_READ__s;
+    proxy_send_timeout __PROXY_READ__s;
     proxy_hide_header Server;
     proxy_hide_header Via;
     proxy_hide_header X-Powered-By;
@@ -312,8 +312,8 @@ server {
     proxy_request_buffering off;
     proxy_socket_keepalive on;
     proxy_connect_timeout 5s;
-    proxy_read_timeout 1d;
-    proxy_send_timeout 1d;
+    proxy_read_timeout __PROXY_READ__s;
+    proxy_send_timeout __PROXY_READ__s;
     proxy_hide_header Server;
     proxy_hide_header Via;
     proxy_hide_header X-Powered-By;

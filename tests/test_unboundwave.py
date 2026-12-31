@@ -289,6 +289,67 @@ class TestH2Shape(unittest.TestCase):
             self.assertEqual(exports["WAVE_HEADER_BUFFERS"], cfg["h2shape"]["header_buffers"])
 
 
+class TestLifecycle(unittest.TestCase):
+    """How long a connection lives, and how it ends."""
+
+    def test_shape_is_complete_and_valid(self):
+        from wave import lifecycle
+        sh = lifecycle.shape("s1")
+        self.assertTrue(lifecycle.valid(sh))
+        self.assertIn(sh["reset_timedout"], (True, False))
+        self.assertGreater(sh["tcp_keepalive_idle"], sh["tcp_keepalive_interval"])
+
+    def test_family_band_keeps_it_a_real_origin(self):
+        """A chat product must not get the most generous deadline, a CDN not the tightest."""
+        from wave import lifecycle
+        light = lifecycle.shape("s1", {"family": "light"})
+        bulk = lifecycle.shape("s1", {"family": "bulk"})
+        self.assertLessEqual(light["client_body_timeout"], bulk["client_body_timeout"])
+        self.assertLessEqual(light["tcp_keepalive_idle"], bulk["tcp_keepalive_idle"])
+        self.assertLessEqual(light["upstream_idle"], bulk["upstream_idle"])
+
+    def test_varies_and_is_stable(self):
+        from wave import lifecycle
+        self.assertEqual(lifecycle.shape("s1"), lifecycle.shape("s1"))
+        self.assertGreater(len({json.dumps(lifecycle.shape(), sort_keys=True) for _ in range(30)}), 10)
+
+    def test_out_of_range_is_rejected(self):
+        from wave import lifecycle
+        bad = lifecycle.shape("s")
+        bad["client_body_timeout"] = 99999
+        self.assertFalse(lifecycle.valid(bad))
+
+    def test_template_renders_the_deadlines(self):
+        import render_nginx
+        conf = render_nginx.render(cbt="90", cht="45", st="75", reset="off",
+                                   upstream_idle="1200", proxy_read="14400")
+        self.assertIn("client_body_timeout        90s;", conf)
+        self.assertIn("client_header_timeout      45s;", conf)
+        self.assertIn("send_timeout               75s;", conf)
+        self.assertIn("reset_timedout_connection  off;", conf)
+        self.assertIn("keepalive_timeout 1200s;", conf)
+        self.assertIn("proxy_read_timeout 14400s;", conf)
+        for ph in ("__CBT__", "__CHT__", "__ST__", "__RESET__", "__UPSTREAM_IDLE__", "__PROXY_READ__"):
+            self.assertNotIn(ph, conf)
+
+    def test_identity_stores_and_exports_the_shape(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("lifecycle", cfg)
+            self.assertEqual(exports["WAVE_CLIENT_BODY_TIMEOUT"], str(cfg["lifecycle"]["client_body_timeout"]))
+            self.assertEqual(exports["WAVE_UPSTREAM_IDLE"], str(cfg["lifecycle"]["upstream_idle"]))
+
+
 class TestIdentityStability(unittest.TestCase):
     """A restart must never rewrite the identity: every path, cookie and shape
     a user was handed depends on it staying byte-identical."""
