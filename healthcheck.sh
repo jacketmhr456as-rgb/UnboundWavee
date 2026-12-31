@@ -6,7 +6,7 @@
 # user, so the probe asks the account service for its own health, then the public
 # listener.
 #
-# Every call carries a hard deadline, and the three together must fit inside the
+# Every call carries a hard deadline, and both together must fit inside the
 # docker HEALTHCHECK timeout (12s today): the old sequence could wait 5+8+8 = 21s,
 # so a container that was merely slow was reported dead and restarted.
 set -e
@@ -16,7 +16,7 @@ set -e
 # with plain HTTP in VPS mode and reported a healthy stack dead.
 PUB="${WAVE_HEALTH_PORT:-8080}"
 ACC="${WAVE_ACCOUNT_PORT:-8090}"
-T1=3; T2=3; T3=3
+T1=3; T2=3
 
 fail() { echo "unhealthy: $1"; exit 1; }
 
@@ -26,10 +26,11 @@ fail() { echo "unhealthy: $1"; exit 1; }
 curl -fsS --max-time "$T1" "http://127.0.0.1:${ACC}/wave-api/healthz" >/dev/null 2>&1 \
   || fail "panel/account service"
 
-# 2) the public listener really serves the site's own 404 page (nginx -> volume ->
-#    static files, the chain that matters for a visitor)
-curl -fsS --max-time "$T2" -o /dev/null "http://127.0.0.1:${PUB}/__wave_404.html" 2>/dev/null \
-  || curl -fsS --max-time "$T3" -o /dev/null "http://127.0.0.1:${PUB}/" \
+# 2) the public listener answers the health line through nginx (200 only
+#    when the panel answers). The old /__wave_404.html probe was an internal
+#    location: it 404'd with a matching Host and 301'd (curl -f success!)
+#    with a wrong one, proving nothing either way.
+curl -fsS --max-time "$T2" -o /dev/null "http://127.0.0.1:${PUB}/healthz" 2>/dev/null \
   || fail "website"
 
 echo "healthy"
