@@ -303,6 +303,8 @@ location / {
   # the mirrored upstream, which is somebody else's server
   proxy_set_header Cookie "";
   proxy_set_header Authorization "";
+  proxy_set_header X-Wave-Key "";
+  proxy_set_header X-Real-IP "";
   proxy_redirect https://${UP}/ /;
   proxy_cookie_domain ${UP_HOST} \$host;
   proxy_hide_header Strict-Transport-Security;
@@ -355,16 +357,25 @@ location / {
     root /opt/unboundwave/site;
     add_header Cache-Control "public, max-age=2592000, immutable" always;
     add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header Strict-Transport-Security "${_HSTS}" always;
+    add_header X-Frame-Options ${_XFO} always;
     add_header Accept-Ranges bytes always;
     add_header Vary "Accept-Encoding" always;
     add_header X-Request-Id $request_id always;
     gzip on;
     gzip_types text/css application/javascript image/svg+xml;
   }
-  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; add_header Cache-Control "public, max-age=86400" always; add_header X-Request-Id $request_id always; }
+  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; add_header Cache-Control "public, max-age=86400" always; add_header X-Content-Type-Options nosniff always; add_header Referrer-Policy strict-origin-when-cross-origin always; add_header Strict-Transport-Security "${_HSTS}" always; add_header X-Request-Id $request_id always; }
   location ~* \.(html?)$ {                                       # pages revalidate, like a CMS
     root /opt/unboundwave/site;
     add_header Cache-Control "public, max-age=0, must-revalidate" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header Strict-Transport-Security "${_HSTS}" always;
+    add_header X-Frame-Options ${_XFO} always;
+    add_header Permissions-Policy "${_PERMS}" always;
+    add_header Content-Security-Policy "${_CSP}" always;
     add_header X-Request-Id $request_id always;
   }
 }
@@ -603,6 +614,8 @@ ${RELAY_LIMIT}  proxy_pass \$wave_relay;
   proxy_set_header Via "";
   proxy_set_header X-Relay-Key "";
   proxy_set_header Cookie "";
+  proxy_set_header Authorization "";
+  proxy_set_header X-Wave-Key "";
   proxy_ssl_server_name on;
   proxy_ssl_name ${RH};
   proxy_buffering off;
@@ -610,6 +623,9 @@ ${RELAY_LIMIT}  proxy_pass \$wave_relay;
   proxy_socket_keepalive on;
   proxy_hide_header Server;
   proxy_hide_header Via;
+  proxy_hide_header X-Powered-By;
+  proxy_hide_header X-Backend-Server;
+  proxy_hide_header X-Runtime;
   client_max_body_size 0;
   proxy_connect_timeout 10s;
   proxy_read_timeout 1d;
@@ -650,7 +666,7 @@ server {
   location = /__wave_50x.html { internal; root /opt/unboundwave/site; }
   error_page 429 /__wave_429.html;
   location = /__wave_429.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-store" always; }
-  location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-For \$wave_client_ip; proxy_set_header X-Real-IP ""; proxy_hide_header Server; proxy_intercept_errors on; add_header Cache-Control "no-store" always; add_header Referrer-Policy same-origin always;  }
+  location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-For \$wave_client_ip; proxy_set_header X-Real-IP ""; proxy_hide_header Server; proxy_hide_header Via; proxy_hide_header X-Powered-By; proxy_hide_header X-Backend-Server; proxy_hide_header X-Runtime; proxy_intercept_errors on; add_header Cache-Control "no-store" always; add_header Referrer-Policy same-origin always;  }
   location = /assets/ping { access_log off; limit_req zone=wave_helper burst=20 nodelay; proxy_pass http://127.0.0.1:8090/wave-api/health; }
   location = /assets/qr   { access_log off; limit_req zone=wave_helper burst=12 nodelay; proxy_pass http://127.0.0.1:8090/wave-api/qr\$is_args\$args; }
   location ^~ /assets/fonts/ { alias /opt/unboundwave/fonts/; }
@@ -917,6 +933,10 @@ server {
   server_tokens off;
   absolute_redirect off;
   client_max_body_size 50m;
+  proxy_hide_header X-Powered-By;
+  proxy_hide_header X-Backend-Server;
+  proxy_hide_header X-Runtime;
+  proxy_hide_header Via;
   error_page 404 /__wave_404.html;
   location = /__wave_404.html { internal; root /opt/unboundwave/site; }
   error_page 429 /__wave_429.html;
@@ -930,6 +950,7 @@ server {
   # unconditionally. A broken config that still says healthy is worse than a probe
   # that fails, because the platform then keeps a dead stack alive forever.
   location = /healthz { access_log off; default_type text/plain; proxy_pass http://127.0.0.1:8090/wave-api/healthz; proxy_connect_timeout 2s; proxy_read_timeout 5s; }
+  location = ${WAVE_PANEL} { return 302 ${WAVE_PANEL}/; }
   location ^~ ${WAVE_PANEL}/ { add_header Set-Cookie "${WAVE_COOKIE_NAME:-wave_k}=${WAVE_KEY}; Path=/; Max-Age=${WAVE_COOKIE_MAX_AGE:-43200}; HttpOnly; Secure; SameSite=${WAVE_COOKIE_SAME_SITE:-Strict}" always; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For \$wave_client_ip; proxy_set_header X-Real-IP ""; }
   location ^~ /statics/ { if (\$wave_auth = 0) { return 404; } proxy_pass http://127.0.0.1:8000; proxy_set_header X-Forwarded-For \$wave_client_ip; proxy_set_header X-Real-IP ""; }
   # 🔒 the emergency config must not be a way around the gate. /api/ goes through the
