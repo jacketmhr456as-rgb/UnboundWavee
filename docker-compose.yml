@@ -53,6 +53,10 @@ services:
       - BUNDLE_KEY
       - BUNDLE_ALLOW_LEGACY
     ports:
+      # WAVE_BIND narrows the host side (e.g. 127.0.0.1 behind a host proxy);
+      # an IPv6 bind address must be bracketed: WAVE_BIND=[::1]. install.sh
+      # persists WAVE_BIND (and BUNDLE_KEY) into .env so a later restart
+      # without the install-time shell environment keeps them.
       # vps: the public port maps to itself; edge: the public port maps to nginx's 8080.
       # The inner port defaults to the public port so both documented one-liners work
       # without extra variables; override with WAVE_INNER_PORT when they differ.
