@@ -48,7 +48,7 @@ RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *mult
       && sed -i 's/^\(.*\)keepalive_timeout .*;/\1keepalive_timeout 65s;/' /etc/nginx/nginx.conf \
       && (grep -Eq '^[[:space:]]*multi_accept on;' /etc/nginx/nginx.conf || sed -i 's/^events {/events {\n\tmulti_accept on;/' /etc/nginx/nginx.conf) \
       && (grep -Eq '^[[:space:]]*server_tokens off;' /etc/nginx/nginx.conf || sed -i 's/^http {/http {\n\tserver_tokens off;/' /etc/nginx/nginx.conf) \
-      && grep -q 'keepalive_timeout 65s;' /etc/nginx/nginx.conf )
+      && (grep -q 'keepalive_timeout 65s;' /etc/nginx/nginx.conf || sed -i 's/^http {/http {\n\tkeepalive_timeout 65s;/' /etc/nginx/nginx.conf) )
 # gzip like a real website (HTML/CSS/JS/JSON/SVG) — makes response sizes look like an ordinary web app
 RUN ( grep -Eq '^[[:space:]]*gzip on;' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf ) \
  && grep -Eq '^[[:space:]]*gzip on;' /etc/nginx/nginx.conf
