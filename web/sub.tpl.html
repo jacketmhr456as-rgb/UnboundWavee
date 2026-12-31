@@ -569,7 +569,7 @@ function WaveCfgList(m, op) {
          (i === pick ? '<span class="pick">' + E(o.c && top >= 0 ? (m.fa ? "⭐ اول این رو بزن" : "⭐ Try first") : (m.fa ? "⭐ پیشنهاد UnboundWavee" : "⭐ WAVE pick")) + '</span>' :
           fit ? '<span class="fitb">' + E(m.fa ? "مناسب " + o.fa : "Good on " + o.en) + '</span>' : '') + '</small></span><span class="acts">' +
          '<button type="button" class="b ic" data-a="qr-cfg" data-i="' + i + '" aria-label="QR">' + I("qr") + '</button>' +
-         '<button type="button" class="b ic pri" data-a="copy-cfg" data-i="' + i + '" data-n="' + (n + 1) + '" aria-label="' + E(T.copy) + '">' + I("copy") + '</button></span></div>';
+         '<button type="button" class="b ic pri" data-a="copy-cfg" data-i="' + i + '" aria-label="' + E(T.copy) + '">' + I("copy") + '</button></span></div>';
   });
   return h;
 }
@@ -1096,7 +1096,7 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
     var a = b.getAttribute("data-a"), i = parseInt(b.getAttribute("data-i"), 10);
     switch (a) {
       case "copy-sub": e.preventDefault(); copy(M.sub, b, tr("لینک اشتراک کپی شد", "Subscription link copied")); break;
-      case "copy-cfg": e.preventDefault(); if (M.links[i] != null) copy(M.links[i], b, tr("کانفیگ " + (parseInt(b.getAttribute("data-n"), 10) || i + 1) + " کپی شد", "Config " + (parseInt(b.getAttribute("data-n"), 10) || i + 1) + " copied")); break;
+      case "copy-cfg": e.preventDefault(); if (M.links[i] != null) copy(M.links[i], b, tr("کانفیگ " + M.remarks[i] + " کپی شد", "Config " + M.remarks[i] + " copied")); break;
       case "copy-test": e.preventDefault(); copy("http://connectivitycheck.gstatic.com/generate_204", b, tr("آدرس تست کپی شد", "Test address copied")); break;
       case "copy-all": e.preventDefault(); copy(M.links.join("\n"), b, tr(M.links.length + " کانفیگ کپی شد", M.links.length + " configs copied")); break;
       case "qr-sub": e.preventDefault(); qr(tr("لینک اشتراک", "Subscription link"), M.sub); break;
