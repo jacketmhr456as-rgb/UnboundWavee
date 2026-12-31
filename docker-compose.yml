@@ -52,6 +52,15 @@ services:
       - WAVE_REALITY_SNI
       - BUNDLE_KEY
       - BUNDLE_ALLOW_LEGACY
+      # documented in the README configuration table, so a shell one-liner
+      # setting them must reach the container too (they used to be dropped
+      # silently; only a .env entry worked, through env_file above)
+      - WAVE_QUIET
+      - WAVE_SITE_SOURCE
+      - WAVE_PERSONA
+      - WAVE_API_LATENCY_MS
+      - WAVE_API_JITTER_MS
+      - WAVE_API_SIGMA
     ports:
       # WAVE_BIND narrows the host side (e.g. 127.0.0.1 behind a host proxy);
       # an IPv6 bind address must be bracketed: WAVE_BIND=[::1]. install.sh
