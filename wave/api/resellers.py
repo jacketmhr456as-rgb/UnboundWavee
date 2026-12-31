@@ -110,7 +110,10 @@ def rs_meta(d, name):
             "quota": num("quota"), "expire": num("expire"),
             "enabled": enabled, "note": str(m.get("note") or "")[:200],
             "burned": num("burned"), "created": num("created"),
-            "killed": bool(m.get("killed")), "domain": str(m.get("domain") or "")[:253]}
+            # only a literal True counts: a corrupt "false" string used to read
+            # as killed, so the watcher disabled the users but never killed
+            # the sessions of a disabled/expired reseller
+            "killed": m.get("killed") is True, "domain": str(m.get("domain") or "")[:253]}
 
 
 def rs_state(m, now=None):
@@ -947,7 +950,7 @@ def _sensitive_read(path):
                for p in _SENSITIVE_PREFIXES)
 
 
-def gate_check(method, path, auth, body, want_ws=False):
+def gate_check(method, path, auth, body, want_ws=False, content_type=None):
     """None = allowed; otherwise (status, detail) shown by the panel as its normal error toast
 
     want_ws: the caller asked for a websocket upgrade. Only a GET may be an
@@ -996,6 +999,14 @@ def gate_check(method, path, auth, body, want_ws=False):
             return 403, MSG[rs_state(r[1])]
         return None
     if path == "/api/admin/token" and method == "POST":
+        # The panel's OAuth2 form also accepts multipart/form-data, which
+        # parse_qs below cannot read: a disabled/expired reseller could log
+        # in with a multipart body, mint a token the watcher will not kill
+        # (killed is already set), and keep reading its panel. The dashboard
+        # always sends urlencoded, so anything else is refused outright.
+        if content_type is not None and \
+                str(content_type).split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+            return 400, MSG["gated"]
         try:
             _names = urllib.parse.parse_qs(body.decode("utf-8", "ignore")).get("username", [""])
             if len(_names) > 1:
@@ -1045,7 +1056,10 @@ def gate_check(method, path, auth, body, want_ws=False):
     # routes above) is judged by the same limits instead of slipping through.
     if method == "DELETE" and path in ("/api/users/expired", "/api/users"):
         return 403, MSG["bulk"]
-    if method in ("POST", "PUT") and re.match(r"^/api/(user|users)(/|$)", path):
+    if method in ("POST", "PUT") and re.match(r"^/api/(user|users)(/|$)", path) and not \
+            re.match(r"^/api/user/[^/]+/(reset|revoke_sub|active-next)$", path):
+        # verb routes take no body model: a next_plan field there is ignored
+        # by the panel, so judging it only refused resets/revokes outright
         try:
             data = json.loads(body.decode("utf-8") or "{}")
         except Exception:
@@ -1077,18 +1091,30 @@ def gate_check(method, path, auth, body, want_ws=False):
     if not (path == "/api/user" and method == "POST") and not is_active_next and not is_reset and not (
             re.match(r"^/api/user/[^/]+$", path) and method in ("PUT", "DELETE")):
         return None
+    is_create_edit = (path == "/api/user" and method == "POST") or \
+        bool(re.match(r"^/api/user/[^/]+$", path)) and method == "PUT"
     try:
         data = json.loads(body.decode("utf-8") or "{}")
     except Exception:
-        return None                                   # let the panel answer with its own validation error
+        if is_create_edit and body.strip():
+            # a form-encoded create/edit is not JSON this gate can judge, and
+            # the panel's form parser might read fields the gate never saw
+            return 400, MSG["gated"]
+        # reset/active-next take no body model and the panel ignores the
+        # body: an unparseable body must not skip the quota/expiry checks
+        # below (it used to return "allowed" here, unchecked)
+        data = {}
     if not isinstance(data, dict):
-        return None
+        if is_create_edit:
+            return 400, MSG["gated"]
+        data = {}
     # a "next plan" would give a fresh data limit later without passing this gate
-    deny = _next_plan_deny(data, m)
+    deny = _next_plan_deny(data, m) if is_create_edit else None
     if deny:
         return deny
     # a recurring data-limit reset is the same uncharged fresh allowance
-    if m["quota"] and str(data.get("data_limit_reset_strategy") or "no_reset") != "no_reset":
+    # (only create/edit can set it; on reset/active-next the field is ignored)
+    if is_create_edit and m["quota"] and str(data.get("data_limit_reset_strategy") or "no_reset") != "no_reset":
         return 403, MSG["reset_strategy"]
     # A reseller is a tenant of THIS install with its own expiry: it may not hand
     # out an account that outlives its own panel, and it may not flip a user back
