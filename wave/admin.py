@@ -22,7 +22,15 @@ ENV_P = os.environ.get("WAVE_ADMIN_PASS") or ""
 # password is never used silently — it is replaced by a random one and reported,
 # because a short password on a public console is exactly the "default login" that
 # must not exist.
-_PW_OK = bool(ENV_P) and not (len(ENV_P) < 8 or len(ENV_P.encode("utf-8")) > 72 or ENV_P.strip() != ENV_P)
+try:
+    _pw_bytes = len(ENV_P.encode("utf-8"))
+except UnicodeEncodeError:
+    _pw_bytes = 73      # lone surrogates (non-UTF-8 env bytes): reject, don't crash the boot
+# CR/LF are rejected too: the login is recorded in wave_admin.txt as
+# "password: <pw>" on one line, so a newline in it corrupts that record
+# (and cannot be typed into the panel's single-line password field anyway)
+_PW_OK = bool(ENV_P) and not (len(ENV_P) < 8 or _pw_bytes > 72 or ENV_P.strip() != ENV_P
+                              or "\n" in ENV_P or "\r" in ENV_P)
 if ENV_P and not _PW_OK:
     print("[admin] WARNING: the configured admin password does not meet the policy "
           "(8-72 characters, no leading/trailing spaces) -> a random one is used instead", flush=True)
@@ -113,7 +121,11 @@ with GetDB() as db:
                           key=lambda a: (getattr(a, "id", 0) or 0, a.username or ""))
     owners = [a for a in panel_admins if a.username not in RESELLERS]      # reseller panels are never promoted
     sudo = [a for a in owners if a.is_sudo]
-    if STORE_BROKEN:
+    if STORE_BROKEN and panel_admins:
+        # roles are left alone because an owner cannot be told from a
+        # reseller — but with NO panel admin at all there is nobody to
+        # mis-promote, and blocking first-install creation there locked
+        # the operator out entirely (only the hidden bot account existed)
         msg = "[admin] WARNING: reseller data unreadable -> admin roles left exactly as they are this start"
     elif not owners:
         if db.query(Admin).filter(Admin.username == ADMIN).first() is None:
