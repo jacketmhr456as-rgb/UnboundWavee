@@ -480,11 +480,21 @@
       set: function (g, unit) {                                   // show a GB amount in the most readable unit
         g = Number(g) || 0;
         var u = unit || (g > 0 && g < 1 ? "MB" : g >= 1024 && Math.abs(g / 1024 - Math.round(g / 1024 * 100) / 100) < 1e-9 ? "TB" : "GB");
-        sel.value = u; inp.value = g ? String(round(g / fac())) : (g === 0 && inp.value !== "" ? "0" : inp.value);
+        sel.value = u; prevFac = fac(); inp.value = g ? String(round(g / fac())) : (g === 0 && inp.value !== "" ? "0" : inp.value);
       }
     };
-    sel.onchange = function () { inp.dispatchEvent(new Event("input", { bubbles: true })); };
+    var prevFac;
+    sel.addEventListener("focus", function () { prevFac = fac(); });
+    sel.onchange = function () {
+      // convert the number, do not rescale the quota: 100 GB switched to MB
+      // must read 102400, not stay 100 (=100 MB on save)
+      var old = prevFac != null ? prevFac : fac(), v = Number(String(inp.value || "").trim());
+      if (inp.value !== "" && isFinite(v)) inp.value = String(round(v * old / fac()));
+      prevFac = fac();
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    };
     if (gbVal != null) api.set(gbVal); else sel.value = "GB";
+    prevFac = fac();
     inp.step = "any"; inp.inputMode = "decimal";
     fld.aizUnit = api; return api;
   }
@@ -1319,7 +1329,7 @@
   Lock.show = function (seconds, max) {
     seconds = Math.max(1, Math.min(3600, Math.round(Number(seconds) || 0)));
     Lock.until = Date.now() + seconds * 1000; Lock.max = Number(max) || 10;
-    Lock.total = Math.max(300, seconds);
+    Lock.total = seconds;   /* ring fraction is remaining/total: a 60s lock must not start at 20% */
     try { localStorage.setItem(LOCK_KEY, String(Lock.until)); localStorage.setItem(LOCK_KEY + "-total", String(Lock.total)); } catch (e) {}
     Lock.render();
   };
@@ -1400,12 +1410,14 @@
   var SUB_KEY = "wave-subdom", USERS_RE = /\/api\/users?(\/|\?|$)/;
   function jwtUser() { try { var p = token().split(".")[1]; return p ? JSON.parse(atob(p.replace(/-/g, "+").replace(/_/g, "/"))).sub || "" : ""; } catch (e) { return ""; } }
   function subDomSave(m) { try { if (m && m.reseller && m.domain) localStorage.setItem(SUB_KEY, JSON.stringify({ u: m.username, d: m.domain })); else localStorage.removeItem(SUB_KEY); } catch (e) {} }
-  function subDom() { try { var o = JSON.parse(localStorage.getItem(SUB_KEY) || "null"); return o && o.d && o.u && o.u === jwtUser() ? o.d : ""; } catch (e) { return ""; } }
+  function subDom() { try { var o = JSON.parse(localStorage.getItem(SUB_KEY) || "null"); var d = o && o.d ? cleanDom(o.d) : ""; return d && domOk(d) && o.u && o.u === jwtUser() ? d : ""; } catch (e) { return ""; } }   /* stored value is re-validated: it is spliced into JSON text below */
   function subRewrite(r, dom) {
     try { if (!r || !r.ok || !/json/i.test(r.headers.get("content-type") || "")) return r; } catch (e) { return r; }
     return r.clone().text().then(function (t) {
       var t2 = t.replace(/("subscription_url"\s*:\s*")(?:https?:\/\/[^\/"]+)?(\/)/g, "$1https://" + dom + "$2");
-      return t2 === t ? r : new Response(t2, { status: r.status, statusText: r.statusText, headers: r.headers });
+      if (t2 === t) return r;
+      var hd = new Headers(r.headers); hd.delete("content-length"); hd.delete("content-encoding");   /* body changed length and is already decoded */
+      return new Response(t2, { status: r.status, statusText: r.statusText, headers: hd });
     }).catch(function () { return r; });
   }
   var nativeFetch = window.__waveFetch || window.fetch;
@@ -1480,7 +1492,7 @@
   function fixDonate() { var as = document.querySelectorAll('a[href*="#donation"]'); for (var i = 0; i < as.length; i++) if (DON_RE.test(as[i].getAttribute("href") || "")) { as[i].setAttribute("href", location.origin + AZP + "donate/"); as[i].removeAttribute("target"); } }
 
   // 🔗 GitHub link of the panel -> WAVE GitHub (backup for nginx)
-  var GH = (typeof window.WAVE_REPO === "string" && /^https:\/\/github\.com\//.test(window.WAVE_REPO)) ? window.WAVE_REPO : "https://github.com/jacketmhr456as-rgb/wave-panel", GH_OLD = /^https?:\/\/(www\.)?github\.com\/gozargah(\/marzban)?\/?$/i;
+  var GH = (typeof window.WAVE_REPO === "string" && /^https:\/\/github\.com\//.test(window.WAVE_REPO)) ? window.WAVE_REPO : "https://github.com/jacketmhr456as-rgb/UnboundWavee", GH_OLD = /^https?:\/\/(www\.)?github\.com\/gozargah(\/marzban)?\/?$/i;
   var ghShadowDone = false, ghLastScan = 0;
   function fixLinks() {
     var as = document.querySelectorAll('a[href*="github.com"]');
@@ -1625,6 +1637,7 @@
    It sits above the page but under every panel menu and dialog, and it is hidden on the login page. */
 (function () {
   if (window.__waveDonFix) return; window.__waveDonFix = true;
+  var AZP = (typeof window.WAVE_PANEL === "string" && /^\/[A-Za-z0-9\/_-]+\/$/.test(window.WAVE_PANEL)) ? window.WAVE_PANEL : "/";
   function lng() { try { return (localStorage.getItem("i18nextLng") || "fa").slice(0, 2); } catch (e) { return "fa"; } }
   function label() { var l = lng(); return l === "fa" ? "حمایت مالی" : l === "ru" ? "Поддержать" : l === "zh" ? "赞助" : "Donate"; }
   var st = document.createElement("style"); st.id = "wave-donfix-css";
