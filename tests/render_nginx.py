@@ -37,18 +37,20 @@ def render(tpl_path=None, **over):
                '  if ($host != "ci.example.com") { set $wave_bad_host 1; }\n'
                '  if ($host = "") { set $wave_bad_host 0; }\n'
                '  set $wave_keep 0;\n'
-               '  if ($uri ~* "^(/($|\\?)|(/healthz|/assets/|/link/e2338768e3c5/))") { set $wave_keep 1; }\n'
+               '  if ($uri ~* "^(/($|\\?)|(/healthz|/assets/|/' + re.escape(over.get("sub", "link/e2338768e3c5")) + '/))") { set $wave_keep 1; }\n'
                '  if ($wave_keep = 1) { set $wave_bad_host 0; }\n'
                '  if ($wave_bad_host = 1) {\n'
                '    return 301 https://ci.example.com$request_uri;\n'
                '  }')}
     for k, p in zip(("CORE", "V", "M", "T", "U", "X", "S"), PATHS):
         rep[f"__P_{k}__"] = p
-    # single pass: a value containing another placeholder name must not re-expand
-    t = re.sub(r"__[A-Z0-9_]+__", lambda m: rep.get(m.group(0), m.group(0)), t)
-    left = [x for x in re.findall(r"__[A-Za-z0-9_]+__", t) if x not in rep]
+    # unknown placeholders are judged on the template itself, before values
+    # are spliced in: a value that merely looks like __FOO__ is data, not a
+    # placeholder (and a value naming a real placeholder must not re-expand)
+    left = [x for x in re.findall(r"__[A-Z0-9_]+__", t) if x not in rep]
     if left:
         raise AssertionError(f"nginx template has unknown placeholders: {left}")
+    t = re.sub(r"__[A-Z0-9_]+__", lambda m: rep.get(m.group(0), m.group(0)), t)
     return t
 
 
