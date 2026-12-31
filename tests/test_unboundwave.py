@@ -66,6 +66,44 @@ class TestPersonas(unittest.TestCase):
         self.assertIn("interval", t["tcp_keepalive"])
 
 
+class TestAdminPathShape(unittest.TestCase):
+    """The console address must read like the rest of the install."""
+
+    def test_panel_path_uses_the_wider_prefix_pool(self):
+        src = open(os.path.join(ROOT, "wave", "identity.py"), encoding="utf-8").read()
+        self.assertIn("PANEL_PREFIXES = list(_adminshape.CONSOLE_PREFIXES)", src)
+
+    def test_panel_path_can_be_one_or_two_segments(self):
+        import tempfile
+        import re
+        seen = set()
+        for _ in range(12):
+            with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+                env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+                p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+                cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+                self.assertTrue(re.fullmatch(r"/[A-Za-z0-9/_-]{12,120}", cfg["panel"]), cfg["panel"])
+                seen.add(len(cfg["panel"].strip("/").split("/")))
+        self.assertTrue(seen & {1, 2})
+
+    def test_two_segment_middle_word_comes_from_the_product_vocabulary(self):
+        from wave import adminshape
+        self.assertGreaterEqual(len(adminshape.SEGMENT_WORDS), 8)
+        for w in adminshape.SEGMENT_WORDS:
+            self.assertRegex(w, r"^[a-z0-9]{2,12}$")
+
+    def test_collision_helper_catches_prefix_overlaps(self):
+        from wave.identity import _panel_collides
+        eps = ["/api/v2/x/stream/abc", "/live/v1/socket/def"]
+        self.assertTrue(_panel_collides({"panel": "/api/v2/x/stream/abc"}, eps, "/d/sub"))
+        # the panel swallowing an endpoint (^~ beats an exact location)
+        self.assertTrue(_panel_collides({"panel": "/api/v2/x"}, eps, "/d/sub"))
+        # an endpoint hiding the console
+        self.assertTrue(_panel_collides({"panel": "/api/v2/x/stream/abc/deep"}, eps, "/d/sub"))
+        self.assertTrue(_panel_collides({"panel": "/d/sub"}, eps, "/d/sub"))
+        self.assertFalse(_panel_collides({"panel": "/office/abc123"}, eps, "/d/sub"))
+
+
 class TestIdentityStability(unittest.TestCase):
     """A restart must never rewrite the identity: every path, cookie and shape
     a user was handed depends on it staying byte-identical."""
