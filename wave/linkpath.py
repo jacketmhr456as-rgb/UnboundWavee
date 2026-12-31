@@ -178,7 +178,7 @@ def build(seed=None, keys=("core", "v", "m", "t", "u", "x", "s")):
     format chosen, and a `fingerprint` string identifying this shape.
     """
     keys = tuple(keys)
-    if len(set(keys)) != len(keys) or any(k not in LEAVES for k in keys):
+    if not keys or len(set(keys)) != len(keys) or any(k not in LEAVES for k in keys):
         # duplicate keys silently collapsed to one path, unknown keys raised a
         # bare KeyError from deep inside the leaf pick
         raise ValueError(f"keys must be unique members of {sorted(LEAVES)}, got {keys!r}")
