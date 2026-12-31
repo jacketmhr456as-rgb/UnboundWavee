@@ -10,7 +10,7 @@ if [ "${WAVE_QUIET:-1}" != "0" ] && mkdir -p /var/lib/marzban/logs 2>/dev/null &
   exec >>"$LOGF" 2>&1
   pub() { echo "$(date -u '+%Y-%m-%d %H:%M:%S') [web] $*" >&3; }
   # keep the private log small (10 MB max, last 2 MB kept)
-  ( set +e; while sleep 300; do [ "$(stat -c %s "$LOGF" 2>/dev/null || echo 0)" -gt 10485760 ] && { tail -c 2097152 "$LOGF" > "$LOGF.1"; : > "$LOGF"; }; done ) &
+  ( set +e; umask 077; while sleep 300; do [ "$(stat -c %s "$LOGF" 2>/dev/null || echo 0)" -gt 10485760 ] && { tail -c 2097152 "$LOGF" > "$LOGF.1"; chmod 600 "$LOGF.1" 2>/dev/null; : > "$LOGF"; }; done ) &
 else
   pub() { echo "[web] $*"; }
 fi
@@ -25,6 +25,12 @@ ulimit -n 65535 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
 # On a read-only rootfs /usr/local/bin cannot be written, so the copy is made into
 # /run (tmpfs) instead, and if even that fails the real binary is used: exporting a
 # path that does not exist stops Xray from ever starting.
+# a stale platform variable pointing at a binary that is not there must not
+# stop Xray from ever starting either: only an executable path is honoured
+if [ -n "${XRAY_EXECUTABLE_PATH:-}" ] && [ ! -x "$XRAY_EXECUTABLE_PATH" ]; then
+  echo "[start] WARNING: XRAY_EXECUTABLE_PATH='$XRAY_EXECUTABLE_PATH' is not executable -> using the bundled core"
+  XRAY_EXECUTABLE_PATH=""
+fi
 if [ -z "${XRAY_EXECUTABLE_PATH:-}" ]; then
   for _dst in /run/xray/telemetry-worker /run/telemetry-worker; do
     mkdir -p "$(dirname "$_dst")" 2>/dev/null || true
@@ -48,7 +54,7 @@ export SQLALCHEMY_DATABASE_URL=sqlite:////var/lib/marzban/db.sqlite3
 # silently corrupt it, so the image says so out loud instead of failing later:
 # scale this service to exactly one instance.
 _REPLICAS="$(printf '%s' "${RAILWAY_REPLICA_COUNT:-}" | tr -cd '0-9')"
-if [ -n "$_REPLICAS" ] && [ "$_REPLICAS" -gt 1 ]; then
+if [ -n "$_REPLICAS" ] && { [ "${#_REPLICAS}" -gt 6 ] || [ "$_REPLICAS" -gt 1 ]; }; then
   echo "[start] FATAL: ${RAILWAY_REPLICA_COUNT} replicas share one SQLite volume; run a single replica"
   exit 1
 fi
@@ -60,6 +66,8 @@ fi
 # for a working session and cheap to replace. Override only if you really need more.
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES="${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}"
 case "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" in ''|*[!0-9]*) JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440;; esac
+JWT_ACCESS_TOKEN_EXPIRE_MINUTES="$(printf '%s' "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" | sed 's/^0*//')"
+[ -n "$JWT_ACCESS_TOKEN_EXPIRE_MINUTES" ] || JWT_ACCESS_TOKEN_EXPIRE_MINUTES=0
 # a token in localStorage is a stolen session waiting to happen: cap the
 # lifetime at one day even when the environment asks for more (revocation on
 # password change/rename already happens via password_reset_at)
@@ -72,7 +80,12 @@ export CUSTOM_TEMPLATES_DIRECTORY=/opt/unboundwave/templates/
 export SUBSCRIPTION_PAGE_TEMPLATE=subscription/index.html
 export WAVE_REPO="${WAVE_REPO:-https://github.com/jacketmhr456as-rgb/UnboundWavee}"
 export SUB_SUPPORT_URL="${WAVE_SUPPORT_URL:-${WAVE_CHANNEL:-}}"
-export SUB_UPDATE_INTERVAL="${SUB_UPDATE_INTERVAL:-6}"
+SUB_UPDATE_INTERVAL="${SUB_UPDATE_INTERVAL:-6}"
+case "$SUB_UPDATE_INTERVAL" in ''|*[!0-9]*) SUB_UPDATE_INTERVAL=6;; esac
+SUB_UPDATE_INTERVAL="$(printf '%s' "$SUB_UPDATE_INTERVAL" | sed 's/^0*//')"
+# 0 / absurd values make apps hammer the subscription endpoint or never refresh
+if [ -z "$SUB_UPDATE_INTERVAL" ] || [ "${#SUB_UPDATE_INTERVAL}" -gt 3 ] || [ "$SUB_UPDATE_INTERVAL" -gt 168 ]; then SUB_UPDATE_INTERVAL=6; fi
+export SUB_UPDATE_INTERVAL
 
 # every app gets plain share links: the app builds its own config, so no panel JSON template can break a connection
 export USE_CUSTOM_JSON_FOR_V2RAYNG="${USE_CUSTOM_JSON_FOR_V2RAYNG:-False}"
@@ -93,7 +106,10 @@ chmod 700 /run/wave 2>/dev/null || true
 # 🔐 per-install identity: config paths, secret panel path + cookie key, subscription path, persona
 _IDENT_OUT="$(python /opt/wave/identity.py)" || { echo "[wave] FATAL: could not create the install identity"; exit 1; }
 eval "$_IDENT_OUT" || { echo "[wave] FATAL: install identity exports are invalid"; exit 1; }
-[ -n "${WAVE_PANEL:-}" ] && [ -n "${WAVE_KEY:-}" ] || { echo "[wave] FATAL: install identity is incomplete"; exit 1; }
+[ -n "${WAVE_PANEL:-}" ] && [ -n "${WAVE_KEY:-}" ] && [ -n "${WAVE_SUB:-}" ] \
+  && [ -n "${WAVE_P_CORE:-}" ] && [ -n "${WAVE_P_V:-}" ] && [ -n "${WAVE_P_M:-}" ] \
+  && [ -n "${WAVE_P_T:-}" ] && [ -n "${WAVE_P_U:-}" ] && [ -n "${WAVE_P_X:-}" ] \
+  && [ -n "${WAVE_P_S:-}" ] || { echo "[wave] FATAL: install identity is incomplete"; exit 1; }
 export DASHBOARD_PATH="${WAVE_PANEL}/"
 export XRAY_SUBSCRIPTION_PATH="$WAVE_SUB"
 export WAVE_WS_BASE="$WAVE_P_CORE"          # kept for older helper code
@@ -112,7 +128,8 @@ export WAVE_BRAND_FA
 # the container's clock and locale come from the environment; a value that is not a
 # known zone would make every timestamp nonsense, so only a sane pattern is passed on
 case "${TZ:-}" in
-  ''|*[!A-Za-z0-9/_+-]*) : ;;
+  '') ;;
+  *[!A-Za-z0-9/_+-]*|/*|*//*|*/) unset TZ ;;
   *) export TZ ;;
 esac
 # what apps see when they fetch the subscription: title, support link, auto-update every 6h
@@ -122,19 +139,37 @@ export SUB_PROFILE_TITLE="$WAVE_BRAND"
 #   edge (default): a platform gives HTTPS in front of port 8080 (Railway and similar HTTPS edges)
 #   vps           : a bare server with ONE open port. This container does everything on that port itself:
 #                   TLS (real certificate when the port is 443, else self-signed), Reality, configs and the panel.
-export WAVE_MODE="${WAVE_MODE:-edge}"
+WAVE_MODE="$(printf '%s' "${WAVE_MODE:-edge}" | tr 'A-Z' 'a-z' | tr -d ' \t')"
+case "$WAVE_MODE" in edge|vps) ;; *) echo "[start] WARNING: WAVE_MODE '$WAVE_MODE' is not edge/vps -> edge"; WAVE_MODE=edge;; esac
+export WAVE_MODE
+[ "$WAVE_MODE" = "edge" ] && export WAVE_TLS_SELF=0
 if [ "$WAVE_MODE" = "vps" ]; then
   PUB_PORT="${WAVE_PUBLIC_PORT:-443}"
   case "$PUB_PORT" in ''|*[!0-9]*) PUB_PORT=443;; esac
+  PUB_PORT="$(printf '%s' "$PUB_PORT" | sed 's/^0*//')"; [ -n "$PUB_PORT" ] || PUB_PORT=0
   if [ "${#PUB_PORT}" -gt 5 ] || [ "$PUB_PORT" -lt 1 ] || [ "$PUB_PORT" -gt 65535 ]; then
     echo "[vps] WARNING: WAVE_PUBLIC_PORT '$PUB_PORT' is out of range -> 443"; PUB_PORT=443
   fi
   case "$PUB_PORT" in 8000|8080|8081|8088|8090|7443|200[0-9]|2010)
     echo "[vps] FATAL: port $PUB_PORT is used inside the container, pick another (443 is best)"; exit 1;; esac
   export WAVE_PUBLIC_PORT="$PUB_PORT"
+  _valid_ipv4() {
+    case "$1" in *[!0-9.]*|.*|*.|*..*) return 1;; *.*.*.*.*) return 1;; *.*.*.*) ;; *) return 1;; esac
+    _o1="${1%%.*}"; _rest="${1#*.}"; _o2="${_rest%%.*}"; _rest="${_rest#*.}"
+    _o3="${_rest%%.*}"; _o4="${_rest#*.}"
+    case "$_o4" in *.*) return 1;; esac
+    for _o in "$_o1" "$_o2" "$_o3" "$_o4"; do
+      [ -n "$_o" ] && [ "${#_o}" -le 3 ] && [ "$_o" -le 255 ] 2>/dev/null || return 1
+    done
+  }
+  if [ -n "${WAVE_PUBLIC_IP:-}" ] && ! _valid_ipv4 "$WAVE_PUBLIC_IP"; then
+    echo "[vps] WARNING: WAVE_PUBLIC_IP '$WAVE_PUBLIC_IP' is not an IPv4 address -> ignored"
+    WAVE_PUBLIC_IP=""
+  fi
   if [ -z "${WAVE_PUBLIC_IP:-}" ]; then
     for u in https://api.ipify.org https://ipv4.icanhazip.com https://ifconfig.me/ip https://checkip.amazonaws.com; do
-      WAVE_PUBLIC_IP="$(curl -4 -fsS --max-time 6 "$u" 2>/dev/null | tr -cd '0-9.')" && [ -n "$WAVE_PUBLIC_IP" ] && break
+      WAVE_PUBLIC_IP="$(curl -4 -fsS --max-time 6 "$u" 2>/dev/null | tr -cd '0-9.')" && _valid_ipv4 "$WAVE_PUBLIC_IP" && break
+      WAVE_PUBLIC_IP=""
     done
   fi
   export WAVE_PUBLIC_IP
@@ -159,14 +194,14 @@ WAVE_REALITY_SNI="$(printf '%s' "${WAVE_REALITY_SNI:-www.speedtest.net}" | tr 'A
 case "$WAVE_REALITY_SNI" in ''|.*|*.|*..*|*[!a-z0-9.-]*) WAVE_REALITY_SNI="www.speedtest.net";; esac
 printf '%s' "$WAVE_REALITY_SNI" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' || WAVE_REALITY_SNI="www.speedtest.net"
 export WAVE_REALITY_SNI
-if ! python $RT/runtime_build.py; then
+if ! python "$RT/runtime_build.py"; then
   # safety net: never a dead deploy because of the config builder -> last good config, else the plain repo config
   echo "[lock] WARNING: config builder failed -> using the last good config"
   if [ ! -s /var/lib/marzban/runtime.json ]; then
     # plain repo copy has default paths and no locked inbound: nginx would
     # proxy the identity's secret paths to inbounds that reject them.
     # Patch paths/tag from the identity and prepend the anchor inbound.
-    RT="$RT" python3 - <<'PYF' || cp $RT/runtime.json /var/lib/marzban/runtime.json
+    RT="$RT" python3 - <<'PYF' || cp "$RT/runtime.json" /var/lib/marzban/runtime.json
 import json, os
 rt = os.environ["RT"]
 cfg = json.load(open(rt + "/runtime.json"))
@@ -192,7 +227,7 @@ fi
 # runtime.json carries the Reality private key: owner-only, whichever path wrote it
 chmod 600 /var/lib/marzban/runtime.json 2>/dev/null || true
 
-_clean_dom() { printf '%s' "$1" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##; s#:[0-9]+$##' | tr 'A-Z' 'a-z'; }
+_clean_dom() { printf '%s' "$1" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##; s#:[0-9]+$##; s#\.$##' | tr 'A-Z' 'a-z'; }
 PUBLIC_DOMAIN="$(_clean_dom "${PANEL_DOMAIN:-}")"
 [ -n "$PUBLIC_DOMAIN" ] || PUBLIC_DOMAIN="$(_clean_dom "${RAILWAY_PUBLIC_DOMAIN:-}")"
 # A host name is nearly always typed by a person (or copied from a platform panel),
@@ -210,6 +245,20 @@ case "$PUBLIC_DOMAIN" in
     fi ;;
 esac
 export PANEL_DOMAIN="$PUBLIC_DOMAIN"
+if [ "$WAVE_MODE" = "vps" ] && [ "$WAVE_TLS_SELF" != "1" ]; then
+  case "$PUBLIC_DOMAIN" in
+    ''|*[!a-z0-9.-]*)
+      export WAVE_TLS_SELF=1
+      echo "[vps] no public domain -> self-signed certificate (set PANEL_DOMAIN for a real one)" ;;
+    *.*)
+      case "$PUBLIC_DOMAIN" in *[!0-9.]*) ;; *)
+        export WAVE_TLS_SELF=1
+        echo "[vps] PANEL_DOMAIN is an IP address -> self-signed certificate (set a domain for a real one)" ;; esac ;;
+    *)
+      export WAVE_TLS_SELF=1
+      echo "[vps] PANEL_DOMAIN '$PUBLIC_DOMAIN' is not a public name -> self-signed certificate" ;;
+  esac
+fi
 PUBLIC_ORIGIN="https://$PUBLIC_DOMAIN"
 [ "$WAVE_MODE" = "vps" ] && [ "$WAVE_PUBLIC_PORT" != "443" ] && PUBLIC_ORIGIN="https://$PUBLIC_DOMAIN:$WAVE_PUBLIC_PORT"
 SUB_ORIGIN="$PUBLIC_ORIGIN"
@@ -235,7 +284,9 @@ chmod -R a+rX /opt/unboundwave/site
 SITE_SRC="${WAVE_SITE_SOURCE:-${WAVE_SITE_MIRROR:-}}"
 if [ -n "$SITE_SRC" ]; then
   UP="$(printf '%s' "$SITE_SRC" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##' | tr 'A-Z' 'a-z')"
-  if ! printf '%s' "$UP" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?$'; then
+  _UP_PORT="${UP##*:}"; [ "$_UP_PORT" = "$UP" ] && _UP_PORT=443
+  if ! printf '%s' "$UP" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?$' \
+     || [ "$_UP_PORT" -lt 1 ] 2>/dev/null || [ "$_UP_PORT" -gt 65535 ] 2>/dev/null; then
     echo "[site] WARNING: WAVE_SITE_SOURCE host '$UP' is not valid -> static site kept"
     UP=""
   fi
@@ -302,7 +353,6 @@ location / {
   # conditional revalidation) — checked by any crawler or monitoring tool
   location ~* \.(css|js|svg|ico|webmanifest|woff2)$ {
     root /opt/unboundwave/site;
-    expires 30d;
     add_header Cache-Control "public, max-age=2592000, immutable" always;
     add_header X-Content-Type-Options nosniff always;
     add_header Accept-Ranges bytes always;
@@ -311,7 +361,7 @@ location / {
     gzip on;
     gzip_types text/css application/javascript image/svg+xml;
   }
-  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; expires 1d; add_header Cache-Control "public, max-age=86400" always; add_header X-Request-Id $request_id always; }
+  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; add_header Cache-Control "public, max-age=86400" always; add_header X-Request-Id $request_id always; }
   location ~* \.(html?)$ {                                       # pages revalidate, like a CMS
     root /opt/unboundwave/site;
     add_header Cache-Control "public, max-age=0, must-revalidate" always;
@@ -334,8 +384,9 @@ handle = (os.environ.get("WAVE_CHANNEL_HANDLE") or ("@" + ch.rstrip("/").rsplit(
 rep = {"__WAVE_BRAND__": js(os.environ.get("WAVE_BRAND", "WAVE")), "__WAVE_BRAND_FA__": js(os.environ.get("WAVE_BRAND_FA", "")),
        "__WAVE_CHANNEL__": js(ch), "__WAVE_CHANNEL_HANDLE__": js(handle)}
 src = open("/opt/unboundwave/sub.tpl.html", encoding="utf-8").read()
-for k, v in rep.items():
-    src = src.replace(k, v.replace("<", "\\u003c"))
+import re as _re
+src = _re.sub("|".join(_re.escape(k) for k in rep),
+              lambda m: rep[m.group(0)].replace("<", "\\u003c"), src)
 for dst in ("/opt/unboundwave/templates/subscription/index.html", "/opt/unboundwave/sub.golden.html"):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     tmp = dst + ".tmp"; open(tmp, "w", encoding="utf-8").write(src); os.replace(tmp, dst)
@@ -387,7 +438,7 @@ rep["__LGRATE__"] = str(_num("WAVE_LOGIN_RATE", None, 12, 4, 60))
 # brotli only when the module is really loaded (Debian package), gzip stays otherwise
 import glob
 _brotli = ""
-if glob.glob("/etc/nginx/modules/*brotli*.so") or glob.glob("/usr/lib/nginx/modules/*brotli*.so"):
+if glob.glob("/etc/nginx/modules/*brotli_filter*.so") or glob.glob("/usr/lib/nginx/modules/*brotli_filter*.so"):
     _brotli = ("brotli on;\n  brotli_comp_level 5;\n"
                "  brotli_types text/css application/javascript application/json image/svg+xml text/plain application/xml;")
 rep["__BROTLI__"] = _brotli
@@ -447,9 +498,11 @@ if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[
         "  }")
 else:
     rep["__HOST_REDIRECT__"] = ""
-for k, v in rep.items():
-    t = t.replace(k, v)
-left = re.findall(r"__[A-Z_]+__", t)
+# single pass: a substituted value that itself contains a placeholder name
+# (brand "__KEY__", a panel path with "__P_V__" in it) must stay literal,
+# not be expanded by a later replace() into the gate key / a config path
+t = re.sub("|".join(re.escape(k) for k in rep), lambda m: rep[m.group(0)], t)
+left = [x for x in re.findall(r"__[A-Z0-9_]+__", t) if x not in rep]
 if left:
     raise SystemExit(f"[start] nginx template has unknown placeholders: {left}")
 # the realtime header contract (wave/httpnorm.py): every XHTTP route must answer
@@ -499,17 +552,35 @@ if [ -n "${WAVE_RELAY_TARGET:-}" ]; then
   RU="${WAVE_RELAY_UPSTREAM_PATH:-$RP}"; RU="/${RU#/}"; RU="${RU%/}"
   RH="$(printf '%s' "$RELAY_T" | sed -E 's#^https?://##; s#[:/].*$##')"
   RK="${WAVE_RELAY_KEY:-}"
-  if ! printf '%s' "$RELAY_T" | grep -Eq '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$'; then
+  _RT_PORT="${RELAY_T##*:}"; case "$_RT_PORT" in *[!0-9]*|'') _RT_PORT=443;; esac
+  # a relay path that overlaps the panel / API / subscription / a config path
+  # would shadow it (location ^~ wins) or duplicate it (nginx refuses to start)
+  _RELAY_BAD=""
+  for _r in "$WAVE_PANEL" "/$WAVE_SUB" "$WAVE_P_CORE" "$WAVE_P_V" "$WAVE_P_M" "$WAVE_P_T" \
+            "$WAVE_P_U" "$WAVE_P_X" "$WAVE_P_S" /api /wave-api /statics /assets /healthz; do
+    case "$RP" in "$_r"|"$_r"/*) _RELAY_BAD=1;; esac
+    case "$_r" in "$RP"/*) _RELAY_BAD=1;; esac
+  done
+  case "$RP" in *//*|*/./*|*/../*|*/.|*/..) _RELAY_BAD=1;; esac
+  case "$RU" in *//*|*/./*|*/../*|*/.|*/..) _RELAY_BAD=1;; esac
+  if ! printf '%s' "$RELAY_T" | grep -Eq '^https?://[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(:[0-9]{1,5})?$' \
+     || [ "$_RT_PORT" -lt 1 ] 2>/dev/null || [ "$_RT_PORT" -gt 65535 ] 2>/dev/null; then
     echo "[relay] WARNING: WAVE_RELAY_TARGET must look like https://host or https://host:port -> relay off"
   elif ! printf '%s' "$RP" | grep -Eq '^/[A-Za-z0-9/_.-]{3,120}$' || ! printf '%s' "$RU" | grep -Eq '^/[A-Za-z0-9/_.-]{1,120}$'; then
     echo "[relay] WARNING: WAVE_RELAY_PATH / WAVE_RELAY_UPSTREAM_PATH must be like /some/path (letters, digits, / _ - .) -> relay off"
+  elif [ -n "$_RELAY_BAD" ]; then
+    echo "[relay] WARNING: WAVE_RELAY_PATH overlaps the panel/API/subscription/config paths (or has dot segments) -> relay off"
   elif [ -n "$RK" ] && ! printf '%s' "$RK" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'; then
     echo "[relay] WARNING: WAVE_RELAY_KEY must be 16-128 letters/digits/_/- -> relay off"
   else
     RES="$(awk '/^nameserver/ { print $2; exit }' /etc/resolv.conf 2>/dev/null)"
-    case "$RES" in *:*) RES="[$RES]";; esac
+    case "$RES" in *[!0-9a-fA-F.:]*) RES="";; *:*) RES="[$RES]";; esac
     RELAY_LIMIT=""
-    case "${WAVE_RELAY_MAX_CONN:-}" in ''|*[!0-9]*) ;; *) [ "${WAVE_RELAY_MAX_CONN}" -ge 1 ] 2>/dev/null && RELAY_LIMIT="  limit_conn wave_relay_conn ${WAVE_RELAY_MAX_CONN}; limit_conn_status 503;
+    _RMC="$(printf '%s' "${WAVE_RELAY_MAX_CONN:-}" | sed 's/^0*//')"
+    case "$_RMC" in ''|*[!0-9]*) ;; *)
+      [ "${#_RMC}" -gt 6 ] && _RMC=100000
+      [ "$_RMC" -gt 100000 ] && _RMC=100000
+      RELAY_LIMIT="  limit_conn wave_relay_conn ${_RMC}; limit_conn_status 503;
 ";; esac
     {
       # the backend name is looked up while running (a backend that is down at boot never breaks this website)
@@ -551,12 +622,18 @@ NGX
     echo "[relay] ${RP}/ -> ${RH}${RU}/ (XHTTP packet-up)"
   fi
 fi
-case "${PORT:-}" in 8000|8080|8081|8088|8090|7443|200[0-9]|2010) echo "[start] WARNING: PORT=$PORT is used inside the container -> extra listen skipped"; PORT="";; esac
-if [ -n "$PORT" ] && [ "$PORT" != "8080" ] && [ "$PORT" -ge 1 ] 2>/dev/null && [ "$PORT" -le 65535 ] 2>/dev/null; then
+case "${PORT:-}" in ''|*[!0-9]*) [ -n "${PORT:-}" ] && echo "[start] WARNING: PORT='$PORT' is not a number -> extra listen skipped"; PORT="";; esac
+PORT="$(printf '%s' "$PORT" | sed 's/^0*//')"
+case "$PORT" in 8000|8081|8088|8090|7443|200[0-9]|2010) echo "[start] WARNING: PORT=$PORT is used inside the container -> extra listen skipped"; PORT="";; esac
+if [ "$WAVE_MODE" = "vps" ] && [ -n "$PORT" ] && [ "$PORT" = "$WAVE_PUBLIC_PORT" ]; then
+  echo "[start] WARNING: PORT=$PORT is the public VPS port -> extra listen skipped"; PORT=""
+fi
+if [ -n "$PORT" ] && [ "$PORT" != "8080" ] && [ "${#PORT}" -le 5 ] && [ "$PORT" -ge 1 ] 2>/dev/null && [ "$PORT" -le 65535 ] 2>/dev/null; then
   echo "listen ${PORT};" > /etc/nginx/conf.d/listen-extra.inc
   echo "[start] PORT=$PORT -> nginx listens on 8080 and $PORT"
 else
   : > /etc/nginx/conf.d/listen-extra.inc
+  [ "$PORT" = "8080" ] || PORT=""
 fi
 if [ "$WAVE_MODE" = "vps" ]; then
   # plain http on the public port (no TLS): ONLY the subscription, its page helpers and the website. Never the panel.
@@ -571,15 +648,18 @@ server {
   location = /__wave_404.html { internal; root /opt/unboundwave/site; }
   error_page 500 502 503 504 /__wave_50x.html;
   location = /__wave_50x.html { internal; root /opt/unboundwave/site; }
-  location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_hide_header Server; proxy_intercept_errors on; add_header Cache-Control "no-store" always; add_header Referrer-Policy same-origin always;  }
-  location = /assets/ping { proxy_pass http://127.0.0.1:8090/wave-api/health; }
-  location = /assets/qr   { proxy_pass http://127.0.0.1:8090/wave-api/qr\$is_args\$args; }
+  error_page 429 /__wave_429.html;
+  location = /__wave_429.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-store" always; }
+  location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-For \$wave_client_ip; proxy_set_header X-Real-IP ""; proxy_hide_header Server; proxy_intercept_errors on; add_header Cache-Control "no-store" always; add_header Referrer-Policy same-origin always;  }
+  location = /assets/ping { access_log off; limit_req zone=wave_helper burst=20 nodelay; proxy_pass http://127.0.0.1:8090/wave-api/health; }
+  location = /assets/qr   { access_log off; limit_req zone=wave_helper burst=12 nodelay; proxy_pass http://127.0.0.1:8090/wave-api/qr\$is_args\$args; }
   location ^~ /assets/fonts/ { alias /opt/unboundwave/fonts/; }
   location / { root /opt/unboundwave/site; try_files \$uri \$uri/index.html =404; }
 }
 NGX
   RSNI="$WAVE_REALITY_SNI"
-  RMAP=""; [ "${WAVE_REALITY:-1}" != "0" ] && RMAP="    \"~:${RSNI//./\\.}\$\" 127.0.0.1:2010;"
+  RMAP=""; [ "${WAVE_REALITY:-1}" != "0" ] && RMAP="    \"~*:${RSNI//./\\.}\$\" 127.0.0.1:2010;"
+  _LISTEN6=""; [ -e /proc/net/if_inet6 ] && _LISTEN6="    listen [::]:${WAVE_PUBLIC_PORT};"
   # one public port: TLS is NOT opened here, nginx only reads the name the client asks for (SNI) and passes the bytes on
   cat > /etc/nginx/runtime.d/edge-stream.conf <<NGX
 stream {
@@ -591,7 +671,7 @@ ${RMAP}
   }
   server {
     listen ${WAVE_PUBLIC_PORT};
-    listen [::]:${WAVE_PUBLIC_PORT};
+${_LISTEN6}
     ssl_preread on;
     proxy_pass \$wave_up;
     proxy_protocol on;          # the real client address reaches Caddy / Xray
@@ -611,25 +691,43 @@ NGX
   # differ, so the handshake a probe sees is not identical across deployments
   _TSELF="${_KEYTYPE}"
   if [ "${WAVE_TLS_MIN:-tls1.2}" = "tls1.3" ]; then _TMIN="tls1.3"; else _TMIN="tls1.2"; fi
-  _TMAX="${WAVE_TLS_MAX:-tls1.3}"; [ "$_TMAX" = "tls1.2" ] && [ "$_TMIN" = "tls1.3" ] && _TMIN="tls1.2"
+  _TMAX="${WAVE_TLS_MAX:-tls1.3}"
+  case "$_TMAX" in tls1.2|tls1.3) ;; *) _TMAX="tls1.3";; esac
+  [ "$_TMAX" = "tls1.2" ] && [ "$_TMIN" = "tls1.3" ] && _TMIN="tls1.2"
   # per-deploy handshake shape (wave/tlsfp.py): the cipher order, the curves and
   # the session-ticket setting differ between installs. wave/tlsfp.py already
   # emits Go's cipher names (the only ones Caddy accepts); a value that is not
   # exactly one of those names would make Caddy refuse the whole config, so a
   # malformed list is dropped and Caddy's own default stands.
-  _CTLS="${WAVE_TLS_CIPHERS:-}"
+  _CTLS="$(printf '%s' "${WAVE_TLS_CIPHERS:-}" | sed 's/CHACHA20_POLY1305\(:\|$\)/CHACHA20_POLY1305_SHA256\1/g')"
   case "$_CTLS" in
-    *[!A-Za-z0-9_:]*) _CTLS="" ;;                     # junk -> default
+    *[!A-Za-z0-9_:]*|:*|*:|*::*) _CTLS="" ;;          # junk -> Caddy default
     *) ;;
   esac
   if [ -n "$_CTLS" ]; then
-    case "$_CTLS" in
-      *TLS_ECDHE_*|TLS_RSA_*) ;;                      # a Go cipher name -> keep
-      *) _CTLS="" ;;                                  # OpenSSL-style -> default
-    esac
+    _CTLS_OK=1
+    _CTLS_REST="$_CTLS"
+    while [ -n "$_CTLS_REST" ]; do
+      _C1="${_CTLS_REST%%:*}"
+      case "$_CTLS_REST" in *:*) _CTLS_REST="${_CTLS_REST#*:}";; *) _CTLS_REST="";; esac
+      case "$_C1" in
+        TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256|TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256|\
+        TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384|TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384|\
+        TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256|TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256|\
+        TLS_RSA_WITH_AES_128_GCM_SHA256|TLS_RSA_WITH_AES_256_GCM_SHA384) ;;
+        *) _CTLS_OK="" ;;
+      esac
+    done
+    [ -n "$_CTLS_OK" ] || _CTLS=""
   fi
   _CURVES="${WAVE_TLS_CURVES:-X25519:P-256}"
-  case "$_CURVES" in *[!A-Za-z0-9:-]*) _CURVES="X25519:P-256:P-384";; esac
+  case "$_CURVES" in *[!A-Za-z0-9:-]*|:*|*:|*::*) _CURVES="X25519:P-256:P-384";; esac
+  _CURVES_REST="$_CURVES"
+  while [ -n "$_CURVES_REST" ]; do
+    _C1="${_CURVES_REST%%:*}"
+    case "$_CURVES_REST" in *:*) _CURVES_REST="${_CURVES_REST#*:}";; *) _CURVES_REST="";; esac
+    case "$_C1" in X25519|P-256|P-384|x25519|p256|p384) ;; *) _CURVES="X25519:P-256:P-384"; break;; esac
+  done
   # Go/Caddy spell the curves in lower case with underscores: X25519 -> x25519,
   # P-256 -> p256, P-384 -> p384
   _CURVES="$(printf '%s' "$_CURVES" | sed 's/X25519/x25519/g; s/P-256/p256/g; s/P-384/p384/g')"
@@ -659,10 +757,10 @@ NGX
   case "${WAVE_TLS_PROTOCOLS:-h1 h2}" in "h1 h2"|"h1 h2 h3"|"h2"|"h1") CADDY_PROTOCOLS="${WAVE_TLS_PROTOCOLS:-h1 h2}";; *) CADDY_PROTOCOLS="h1 h2";; esac
   CADDY_BIND="127.0.0.1"
   if [ "${WAVE_HTTP3:-0}" = "1" ]; then
-    CADDY_PROTOCOLS="${CADDY_PROTOCOLS} h3"
+    case " $CADDY_PROTOCOLS " in *" h3 "*) ;; *) CADDY_PROTOCOLS="${CADDY_PROTOCOLS} h3";; esac
     CADDY_BIND="0.0.0.0"
   fi
-  mkdir -p /var/lib/marzban/caddy
+  mkdir -p /var/lib/marzban/caddy; chmod 700 /var/lib/marzban/caddy 2>/dev/null || true
   # no domain and no public IP: an empty site address restart-loops Caddy;
   # serve on the bare port instead (self-signed/Reality still work)
   CAD_SITE="${PANEL_DOMAIN:-:7443}"
@@ -764,7 +862,17 @@ if ! nginx -t; then
   case "${WAVE_COOKIE_NAME:-}" in ''|*[!A-Za-z0-9_]*|[0-9]*) WAVE_COOKIE_NAME=wave_k;; esac
   [ "${#WAVE_COOKIE_NAME}" -gt 32 ] && WAVE_COOKIE_NAME=wave_k
   case "${WAVE_COOKIE_MAX_AGE:-}" in ''|*[!0-9]*) WAVE_COOKIE_MAX_AGE=43200;; esac
+  WAVE_COOKIE_MAX_AGE="$(printf '%s' "$WAVE_COOKIE_MAX_AGE" | sed 's/^0*//')"
+  # same clamp as the renderer: 0/short ages made the gate cookie expire on
+  # arrival, so the emergency panel could never open its own API
+  if [ -z "$WAVE_COOKIE_MAX_AGE" ] || [ "${#WAVE_COOKIE_MAX_AGE}" -gt 6 ]; then WAVE_COOKIE_MAX_AGE=43200
+  elif [ "$WAVE_COOKIE_MAX_AGE" -lt 3600 ]; then WAVE_COOKIE_MAX_AGE=3600
+  elif [ "$WAVE_COOKIE_MAX_AGE" -gt 604800 ]; then WAVE_COOKIE_MAX_AGE=604800; fi
   case "${WAVE_COOKIE_SAME_SITE:-}" in Strict|Lax|None) ;; *) WAVE_COOKIE_SAME_SITE=Strict;; esac
+  _LG_RATE="$(printf '%s' "${WAVE_LOGIN_RATE:-12}" | sed 's/^0*//')"
+  case "$_LG_RATE" in ''|*[!0-9]*) _LG_RATE=12;; esac
+  if [ "${#_LG_RATE}" -gt 2 ] || [ "$_LG_RATE" -gt 60 ]; then _LG_RATE=60; fi
+  [ "$_LG_RATE" -lt 4 ] && _LG_RATE=4
   cat > /etc/nginx/conf.d/marzban.conf <<NGX
 map_hash_bucket_size 128;
 map_hash_max_size 512;
@@ -772,28 +880,49 @@ map \$http_upgrade \$conn_up { default upgrade; '' close; }
 map "\$cookie_${WAVE_COOKIE_NAME:-wave_k}" \$wave_auth_c { default 0; "~^${WAVE_KEY}$" 1; }
 map \$http_x_wave_key \$wave_auth_h { default 0; "~^${WAVE_KEY}$" 1; }
 map "\$wave_auth_c\$wave_auth_h" \$wave_auth { default 0; "~1" 1; }
-map \$request_uri \$wave_log_path {
-    default                    \$request_uri;
+map \$uri \$wave_log_path {
+    default                    \$uri;
     "~^${WAVE_PANEL}"          "/[console]";
     "~^/${WAVE_SUB}/"          "/[subscription]";
+    "~^${WAVE_P_CORE}"         "/[realtime]";
+    "~^${WAVE_P_V}"            "/[realtime]";
+    "~^${WAVE_P_M}"            "/[realtime]";
+    "~^${WAVE_P_T}"            "/[realtime]";
+    "~^${WAVE_P_U}"            "/[realtime]";
+    "~^${WAVE_P_X}"            "/[realtime]";
+    "~^${WAVE_P_S}"            "/[realtime]";
     "~^/assets/qr"             "/[qr]";
 }
 map \$http_referer \$wave_log_referer {
     default                    \$http_referer;
     "~${WAVE_PANEL}"           "/[console]";
     "~/${WAVE_SUB}/"           "/[subscription]";
+    "~${WAVE_P_CORE}"          "/[realtime]";
+    "~${WAVE_P_V}"             "/[realtime]";
+    "~${WAVE_P_M}"             "/[realtime]";
+    "~${WAVE_P_T}"             "/[realtime]";
+    "~${WAVE_P_U}"             "/[realtime]";
+    "~${WAVE_P_X}"             "/[realtime]";
+    "~${WAVE_P_S}"             "/[realtime]";
     "~/assets/qr"              "/[qr]";
 }
 log_format wave_safe '\$remote_addr - \$remote_user [\$time_local] "\$request_method \$wave_log_path \$server_protocol" '
                      '\$status \$body_bytes_sent "\$wave_log_referer" "\$http_user_agent"';
 include /etc/nginx/runtime.d/client-ip.inc;
-limit_req_zone \$wave_client_ip zone=wave_login:10m rate=12r/m;
+limit_req_zone \$wave_client_ip zone=wave_login:10m rate=${_LG_RATE}r/m;
 limit_req_status 429;
 server {
   listen 8080 default_server;
   include /etc/nginx/conf.d/listen-extra.inc;
   server_tokens off;
   absolute_redirect off;
+  client_max_body_size 50m;
+  error_page 404 /__wave_404.html;
+  location = /__wave_404.html { internal; root /opt/unboundwave/site; }
+  error_page 429 /__wave_429.html;
+  location = /__wave_429.html { internal; root /opt/unboundwave/site; }
+  error_page 500 502 503 504 /__wave_50x.html;
+  location = /__wave_50x.html { internal; root /opt/unboundwave/site; }
   # the emergency log is redacted like the normal one: a config bug must not also
   # write the console and subscription paths into the access log
   access_log /var/log/nginx/access.log wave_safe;
@@ -801,8 +930,8 @@ server {
   # unconditionally. A broken config that still says healthy is worse than a probe
   # that fails, because the platform then keeps a dead stack alive forever.
   location = /healthz { access_log off; default_type text/plain; proxy_pass http://127.0.0.1:8090/wave-api/healthz; proxy_connect_timeout 2s; proxy_read_timeout 5s; }
-  location ^~ ${WAVE_PANEL}/ { add_header Set-Cookie "${WAVE_COOKIE_NAME:-wave_k}=${WAVE_KEY}; Path=/; Max-Age=${WAVE_COOKIE_MAX_AGE:-43200}; HttpOnly; Secure; SameSite=${WAVE_COOKIE_SAME_SITE:-Strict}" always; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; }
-  location ^~ /statics/ { if (\$wave_auth = 0) { return 404; } proxy_pass http://127.0.0.1:8000; }
+  location ^~ ${WAVE_PANEL}/ { add_header Set-Cookie "${WAVE_COOKIE_NAME:-wave_k}=${WAVE_KEY}; Path=/; Max-Age=${WAVE_COOKIE_MAX_AGE:-43200}; HttpOnly; Secure; SameSite=${WAVE_COOKIE_SAME_SITE:-Strict}" always; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For \$wave_client_ip; proxy_set_header X-Real-IP ""; }
+  location ^~ /statics/ { if (\$wave_auth = 0) { return 404; } proxy_pass http://127.0.0.1:8000; proxy_set_header X-Forwarded-For \$wave_client_ip; proxy_set_header X-Real-IP ""; }
   # 🔒 the emergency config must not be a way around the gate. /api/ goes through the
   # account service exactly as it does in the normal config: this config exists to
   # keep the console and the subscription reachable, not to hand out an ungated
@@ -817,6 +946,8 @@ server {
     proxy_set_header X-Wave-Remote \$wave_client_ip;   # real visitor, not the shared Caddy/edge peer
     proxy_set_header X-Wave-Real "";
     proxy_set_header X-Wave-XFF "";
+    proxy_set_header X-Forwarded-For \$wave_client_ip;
+    proxy_set_header X-Real-IP "";
     proxy_pass http://127.0.0.1:8090;
     proxy_http_version 1.1;
     proxy_set_header Upgrade \$http_upgrade;
@@ -824,10 +955,10 @@ server {
     proxy_set_header Host \$host;
     proxy_set_header X-Forwarded-Proto https;
     proxy_read_timeout 1h;
-    error_page 502 504 = @emergency_down;
+    error_page 502 504 = @emergency_down; error_page 429 /__wave_429.html;
   }
   location @emergency_down { default_type application/json; add_header Retry-After 3 always; return 503 '{"detail":"سرویس در حال راه‌اندازی دوباره است."}'; }
-  location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; }
+  location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-Proto https; proxy_set_header X-Forwarded-For \$wave_client_ip; proxy_set_header X-Real-IP ""; proxy_intercept_errors on; add_header Cache-Control "no-store" always; }
   location / { return 404; }
 }
 NGX
@@ -914,8 +1045,8 @@ trap 'kill -TERM $MAIN 2>/dev/null; wait $MAIN; exit 0' TERM INT
 
 # helpers restart themselves if they ever stop; the panel keeps running no matter what
 ( set +e; while true; do python /opt/wave/api/server.py; echo "[account] restarting in 2s"; sleep 2; done ) &
-( set +e; while true; do python $RT/route_sync.py; echo "[guard] restarting in 5s"; sleep 5; done ) &
-( set +e; while true; do python $RT/watchdog.py; echo "[doctor] restarting in 5s"; sleep 5; done ) &
+( set +e; while true; do python "$RT/route_sync.py"; echo "[guard] restarting in 5s"; sleep 5; done ) &
+( set +e; while true; do python "$RT/watchdog.py"; echo "[doctor] restarting in 5s"; sleep 5; done ) &
 
 # the console address is kept in a private file (install.sh info reads it); it is never printed to the platform log
 ( umask 077; echo "${PUBLIC_ORIGIN}${WAVE_PANEL}/" > /var/lib/marzban/wave_panel.txt ) 2>/dev/null || true
