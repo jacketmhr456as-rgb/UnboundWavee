@@ -73,7 +73,8 @@ class H(BaseHTTPRequestHandler):
         b = None
         for f in files:
             try:
-                d = open(f, "rb").read()
+                with open(f, "rb") as fh:
+                    d = fh.read()
                 if d and (not ctype.startswith("text/html") or b"</html>" in d):
                     b = d
                     break
@@ -171,6 +172,8 @@ class H(BaseHTTPRequestHandler):
             raise ValueError("too_big")
         raw = self.rfile.read(n) if n else b""
         self._body_read = len(raw) == n
+        if len(raw) != n:
+            raise ValueError("truncated")   # never judge/forward half a request
         return raw
 
     # ---------- transparent gate in front of a few panel API calls ----------
@@ -186,7 +189,7 @@ class H(BaseHTTPRequestHandler):
         except ValueError as e:
             if str(e) == "chunked":
                 return self.send(411, {"detail": "content-length required"})
-            if str(e) == "bad_length":
+            if str(e) in ("bad_length", "truncated"):
                 return self.send(400, {"detail": "bad request"})
             return self.send(413, {"detail": "request too large"})
         auth = self.headers.get("Authorization") or ""
@@ -249,10 +252,11 @@ class H(BaseHTTPRequestHandler):
             hdr[k] = v
         req = urllib.request.Request(PANEL + self.path, data=raw if raw else None, headers=hdr, method=method)
         try:
-            r = urllib.request.urlopen(req, timeout=60)
-            code, rh, rb = r.status, r.headers, r.read(33_554_433)
+            with urllib.request.urlopen(req, timeout=60) as r:
+                code, rh, rb = r.status, r.headers, r.read(33_554_433)
         except urllib.error.HTTPError as he:
             code, rh, rb = he.code, he.headers, he.read(33_554_433)
+            he.close()
         except Exception as e:
             print(f"[gate] panel unreachable: {e}", flush=True)
             return self.send(502, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
@@ -325,7 +329,11 @@ class H(BaseHTTPRequestHandler):
         gate looked down and nginx served its fallback page. The relay runs
         in its own capped thread; the pool worker is released at once. The
         panel still authenticates the socket itself (token in the query)."""
-        if raw or any(c in self.path for c in " \t\r\n"):
+        if raw or any(c in self.path for c in " \t\r\n") or any(
+                "\r" in k or "\n" in k or "\r" in v or "\n" in v
+                for k, v in self.headers.items()):
+            # headers are re-serialised raw below: a folded value carrying
+            # CRLF must not smuggle extra header lines to the panel
             return self.send(400, {"detail": "bad request"})
         if not self._ws_sem.acquire(blocking=False):
             return self.send(503, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
@@ -444,7 +452,8 @@ class H(BaseHTTPRequestHandler):
                 # shows what the panel is). No artificial delay here: the probe has
                 # a hard deadline and a slow health line reads as a dead container.
                 try:
-                    ok = urllib.request.urlopen(PANEL + DASH, timeout=2).status == 200
+                    with urllib.request.urlopen(PANEL + DASH, timeout=2) as r:
+                        ok = r.status == 200
                 except Exception:
                     ok = False
                 self.close_connection = True
@@ -452,7 +461,7 @@ class H(BaseHTTPRequestHandler):
                 return
             if method in ("GET", "HEAD") and p.endswith("/health"):
                 self.close_connection = True
-                return self.send(200, {"ok": True})
+                return self._send_now(200, {"ok": True})   # health line: no jitter, like healthz
             if method == "GET" and p.endswith("/qr"):
                 # A QR is drawn for exactly the string it is asked for; it reveals
                 # nothing the caller did not already have (the subscription link it
@@ -483,7 +492,8 @@ class H(BaseHTTPRequestHandler):
                     return
                 f = "/run/wave/status.json" if p.endswith("/operator-status") else "/run/wave/metrics.json"
                 try:
-                    data = json.load(open(f))
+                    with open(f) as fh:
+                        data = json.load(fh)
                 except Exception:
                     return self.send(503, {"detail": "status unavailable"})
                 return self.send(200, data)
@@ -562,6 +572,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, "bad_request")
         raw = self.rfile.read(n)
         self._body_read = len(raw) == n
+        if len(raw) != n:
+            return self.send(400, "bad_request")   # never act on half a request
         try:
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -606,7 +618,10 @@ def _relay_ws(client, upstream, sem):
 def _is_health(request):
     """peek (without consuming) whether this connection is the health line"""
     try:
-        if not select.select([request], [], [], 0)[0]:
+        # brief wait for the request line: accept() returns as soon as the
+        # connection lands, often before the probe's GET does, and a zero
+        # timeout then queued the health line behind the saturated pool
+        if not select.select([request], [], [], 0.1)[0]:
             return False
         data = request.recv(1024, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0))
     except Exception:
