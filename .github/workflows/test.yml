@@ -186,7 +186,7 @@ jobs:
           # a blank console is exactly this path failing
           curl -s -c /tmp/cj.txt -H 'Host: ci.example.com' http://127.0.0.1:18081/ -o /dev/null
           panel="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave cat /var/lib/marzban/wave_panel.txt | sed 's|https\?://[^/]*||')"
-          ck="$(curl -s -D - -H 'Host: ci.example.com' "http://127.0.0.1:18081$panel" -o /dev/null | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | tail -1 | tr -d '\r')"
+          ck="$(curl -s -D - -H 'Host: ci.example.com' "http://127.0.0.1:18081$panel" -o /dev/null | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | tr -d '\r' | paste -sd';' -)"
           code="$(curl -s -H "Cookie: $ck" -H 'Host: ci.example.com' -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/wave.js)"
           [ "$code" = "200" ] || { echo "panel asset with gate cookie returned $code"; exit 1; }
           echo "compose: panel assets load with gate cookie"
