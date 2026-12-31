@@ -11,8 +11,11 @@ COPY wave/ /src/wave/
 COPY tools/bundle.py /src/tools/bundle.py
 # strip CRLF before bundling: a Windows checkout would otherwise ship a
 # boot.sh with \r line endings inside the bundle, and bash would fail on it
-# at container start (the final stage only fixes the files it copies loose)
-RUN sed -i 's/\r$//' /src/runtime/* /src/wave/*.py /src/wave/api/*.py \
+# at container start (the final stage only fixes the files it copies loose).
+# Regular files only: a runtime/__pycache__ directory from a local test run
+# is not excluded by the root-level __pycache__/ dockerignore pattern, and
+# `sed -i` on a directory fails the whole build.
+RUN find /src/runtime /src/wave -type f \( -name '*.py' -o -name '*.sh' -o -name '*.json' -o -name '*.tpl' \) -exec sed -i 's/\r$//' {} + \
  && python3 /src/tools/bundle.py /src/runtime /src/out
 
 # ---- final stage ----
@@ -41,6 +44,8 @@ RUN ( apt-get update \
 # The greps are anchored to the uncommented, exact values: the old unanchored
 # grep also matched the commented defaults, so a base-image format change
 # would have silently shipped untuned nginx while the build stayed green.
+# worker_connections/worker_processes are verified the same way at the end:
+# their seds succeed even when they only rewrote a commented-out default.
 RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *multi_accept on;/multi_accept on;/; s/# *server_tokens off;/server_tokens off;/' /etc/nginx/nginx.conf \
       && sed -i '/^worker_processes/d' /etc/nginx/nginx.conf \
       && sed -i '1i worker_rlimit_nofile 65535;\nworker_processes 2;' /etc/nginx/nginx.conf \
@@ -48,7 +53,9 @@ RUN ( sed -i 's/worker_connections [0-9]*;/worker_connections 16384;/; s/# *mult
       && sed -i 's/^\(.*\)keepalive_timeout .*;/\1keepalive_timeout 65s;/' /etc/nginx/nginx.conf \
       && (grep -Eq '^[[:space:]]*multi_accept on;' /etc/nginx/nginx.conf || sed -i 's/^events {/events {\n\tmulti_accept on;/' /etc/nginx/nginx.conf) \
       && (grep -Eq '^[[:space:]]*server_tokens off;' /etc/nginx/nginx.conf || sed -i 's/^http {/http {\n\tserver_tokens off;/' /etc/nginx/nginx.conf) \
-      && (grep -q 'keepalive_timeout 65s;' /etc/nginx/nginx.conf || sed -i 's/^http {/http {\n\tkeepalive_timeout 65s;/' /etc/nginx/nginx.conf) )
+      && (grep -q 'keepalive_timeout 65s;' /etc/nginx/nginx.conf || sed -i 's/^http {/http {\n\tkeepalive_timeout 65s;/' /etc/nginx/nginx.conf) \
+      && grep -Eq '^[[:space:]]*worker_connections 16384;' /etc/nginx/nginx.conf \
+      && grep -Eq '^worker_processes 2;' /etc/nginx/nginx.conf )
 # gzip like a real website (HTML/CSS/JS/JSON/SVG) — makes response sizes look like an ordinary web app
 RUN ( grep -Eq '^[[:space:]]*gzip on;' /etc/nginx/nginx.conf || sed -i '/http {/a \    gzip on;\n    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n    gzip_min_length 256;\n    gzip_vary on;' /etc/nginx/nginx.conf ) \
  && grep -Eq '^[[:space:]]*gzip on;' /etc/nginx/nginx.conf
@@ -89,6 +96,8 @@ RUN ( CADDY_VERSION="2.11.9"; ARCH="$(dpkg --print-architecture)"; \
         *) CARCH=""; WANT="";; \
       esac; \
       URL="https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${CARCH}.tar.gz"; \
+      case "${WAVE_VPS_CADDY:-1}" in 0|1) ;; *) echo "WAVE_VPS_CADDY must be 0 or 1, got '${WAVE_VPS_CADDY}'"; exit 1;; esac; \
+      case "${WAVE_CADDY_UNVERIFIED:-0}" in 0|1) ;; *) echo "WAVE_CADDY_UNVERIFIED must be 0 or 1, got '${WAVE_CADDY_UNVERIFIED}'"; exit 1;; esac; \
       if [ "${WAVE_VPS_CADDY:-1}" = "0" ]; then \
         echo "caddy skipped on purpose (WAVE_VPS_CADDY=0, edge mode only)"; exit 0; \
       fi; \
@@ -129,8 +138,10 @@ RUN pip install --no-cache-dir segno==1.6.6 || echo "segno install skipped, QR b
 
 # Persian font bundled inside the image (works even when Google Fonts is blocked).
 # Pinned release with a pinned SHA-256; a mismatch leaves the system font in place.
-RUN mkdir -p /opt/unboundwave/fonts /opt/unboundwave/site \
- && ( curl -fsSL -o /tmp/vz.zip https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip \
+# The mkdir is NOT part of the optional piece: its failure used to be reported
+# as "font download skipped" and the build shipped without the directories.
+RUN mkdir -p /opt/unboundwave/fonts /opt/unboundwave/site || exit 1; \
+    ( curl -fsSL -o /tmp/vz.zip https://github.com/rastikerdar/vazirmatn/releases/download/v33.003/vazirmatn-v33.003.zip \
       && echo "0a9afd41967e6f57096a56a181a23f81a2b999b62f1f2a4e4b26736580854fdb  /tmp/vz.zip" | sha256sum -c - \
       && mkdir -p /tmp/vz && cd /tmp/vz && python3 -c "import zipfile; zipfile.ZipFile('/tmp/vz.zip').extractall('.')" \
       && for w in Regular Medium Bold; do f=$(find /tmp/vz -name "Vazirmatn-$w.woff2" | head -1); [ -n "$f" ] && cp "$f" /opt/unboundwave/fonts/ || exit 1; done ); \
