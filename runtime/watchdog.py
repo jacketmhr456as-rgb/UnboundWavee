@@ -9,37 +9,52 @@
 #   Xray restart refused by the panel API -> the stuck xray process is stopped, the panel starts a fresh core by itself
 #   /wave-status          -> live status of every part (nginx, panel, each config, RAM, last fix), no secrets in it
 # Optional Telegram alerts: set DOCTOR_TG_TOKEN + DOCTOR_TG_CHAT
-import os, signal, socket, subprocess, sys, time, json, urllib.request, urllib.parse
+import os, re, signal, socket, subprocess, sys, time, json, urllib.request, urllib.parse
 
 API = "http://127.0.0.1:8000"
 DASH = (os.environ.get("DASHBOARD_PATH") or "/dashboard/").rstrip("/") + "/"
 TG_TOKEN, TG_CHAT = os.environ.get("DOCTOR_TG_TOKEN"), os.environ.get("DOCTOR_TG_CHAT")
 PORTS = {"nginx": 8080, "panel": 8000}
+# inbound ports live in their own map: an inbound tag that happens to be
+# "nginx"/"panel" must not overwrite the service ports the loop checks
+IN_PORTS = {}
 WS_PATHS, HTTP_ONLY = {}, set()
-# watch exactly the inbounds that runtime_build.py wrote (WS / HTTPUpgrade get a real handshake test, XHTTP a port test)
+# watch exactly the inbounds that runtime_build.py wrote (WS handshake test for WS, port test for the rest)
 try:
     for ib in json.load(open("/var/lib/marzban/runtime.json"))["inbounds"]:
-        ss = ib.get("streamSettings") or {}; net = ss.get("network")
-        path = (ss.get("wsSettings") or ss.get("httpupgradeSettings") or ss.get("xhttpSettings") or ss.get("splithttpSettings") or {}).get("path")
-        if ib.get("port") and path:
-            PORTS[ib["tag"]] = ib["port"]; WS_PATHS[ib["tag"]] = path
-            if net in ("xhttp", "splithttp", "httpupgrade"):
-                # HTTPUpgrade/XHTTP are not WebSocket: a WS handshake probe can
-                # fail on a healthy inbound and restart the core in a loop.
-                # Port test only. (This used to sit in the pathless branch
-                # below, where it could never fire: these inbounds have paths,
-                # so they were WS-probed every deep cycle.)
-                HTTP_ONLY.add(ib["tag"])
-        elif ib.get("port"):
-            # pathless inbound (Reality): port-only watch, else a dead
-            # Reality port is invisible and never repaired
-            PORTS[ib["tag"]] = ib["port"]; WS_PATHS[ib["tag"]] = ""
-            HTTP_ONLY.add(ib["tag"])
+        if not isinstance(ib, dict):
+            continue
+        tag, port = ib.get("tag"), ib.get("port")
+        if not isinstance(tag, str) or not tag or tag in IN_PORTS:
+            continue
+        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+            continue
+        ss = ib.get("streamSettings") if isinstance(ib.get("streamSettings"), dict) else {}
+        net = ss.get("network")
+        _set = ss.get("wsSettings") or ss.get("httpupgradeSettings") or ss.get("xhttpSettings") or ss.get("splithttpSettings") or {}
+        path = _set.get("path") if isinstance(_set, dict) else None
+        # only a clean path may go into the handshake request line; anything
+        # else (spaces/CRLF from a malformed config) degrades to a port test
+        if not isinstance(path, str) or not re.fullmatch(r"/[A-Za-z0-9/_-]{1,200}", path):
+            path = ""
+        IN_PORTS[tag] = port; WS_PATHS[tag] = path
+        if net in ("xhttp", "splithttp", "httpupgrade") or not path:
+            # HTTPUpgrade/XHTTP are not WebSocket: a WS handshake probe can
+            # fail on a healthy inbound and restart the core in a loop.
+            # Port test only. (This used to sit in the pathless branch
+            # below, where it could never fire: these inbounds have paths,
+            # so they were WS-probed every deep cycle.) Pathless inbounds
+            # (Reality) are port-only too, else a dead Reality port is
+            # invisible and never repaired.
+            HTTP_ONLY.add(tag)
 except Exception as e:
     print(f"[doctor] could not read xray config: {e}", flush=True)
-    PORTS.update({"wave-inbound": 2004, "vless": 2001, "vmess": 2002, "trojan": 2003})
+    IN_PORTS.update({"wave-inbound": 2004, "vless": 2001, "vmess": 2002, "trojan": 2003})
     _bp = "/var/lib/marzban/wave_path" if os.path.exists("/var/lib/marzban/wave_path") else None
-    _b = "/cdn/" + (open(_bp).read().strip() if _bp else "wave")
+    _seg = open(_bp).read().strip() if _bp else "wave"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", _seg):
+        _seg = "wave"
+    _b = "/cdn/" + _seg
     WS_PATHS.update({"wave-inbound": _b, "vless": _b + "/v", "vmess": _b + "/m", "trojan": _b + "/t"})
 
 _tg_sent = {}          # message -> last sent time (dedupe)
@@ -108,6 +123,23 @@ def ws_ok(path):
         return False
 
 
+def _replace_file(dst, data, mode=0o644):
+    """atomic replace that never writes through a pre-planted .tmp symlink"""
+    tmp = dst + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data if isinstance(data, bytes) else data.encode())
+        os.replace(tmp, dst)
+    except BaseException:
+        try: os.remove(tmp)
+        except OSError: pass
+        raise
+
 SUB_T, SUB_G = "/opt/unboundwave/templates/subscription/index.html", "/opt/unboundwave/sub.golden.html"
 
 def sub_ok():
@@ -128,9 +160,7 @@ def sub_heal():
     try:
         g = open(SUB_G, encoding="utf-8").read()
         os.makedirs(os.path.dirname(SUB_T), exist_ok=True)
-        tmp = SUB_T + ".tmp"
-        open(tmp, "w", encoding="utf-8").write(g)
-        os.replace(tmp, SUB_T)
+        _replace_file(SUB_T, g)
         log("subscription page was broken -> restored")
     except Exception as e:
         log(f"subscription page restore failed: {e}")
@@ -146,8 +176,8 @@ def don_heal():
     except Exception:
         pass
     try:
-        g = open(DON_G, "rb").read(); tmp = DON_T + ".tmp"
-        open(tmp, "wb").write(g); os.chmod(tmp, 0o644); os.replace(tmp, DON_T)
+        g = open(DON_G, "rb").read()
+        _replace_file(DON_T, g)
         log("donation page was broken -> restored")
     except Exception as e:
         log(f"donation page restore failed: {e}")
@@ -203,80 +233,102 @@ def daily_backup():
     while os.path.lexists(setdir):   # same-second run: never merge into/overwrite a set
         _n += 1
         setdir = os.path.join(BK_DIR, f"set-{stamp}-{_n}")
-    os.makedirs(setdir, mode=0o700)
-    manifest = {"created": stamp, "files": {}}
-    tmp = os.path.join(setdir, "db.sqlite3.tmp")
-    src = sqlite3.connect(db, timeout=30)
-    dst = sqlite3.connect(tmp)
-    ok = False
     try:
-        src.backup(dst)
-        row = dst.execute("PRAGMA integrity_check").fetchone()
-        ok = bool(row) and str(row[0]).lower() == "ok"
-    finally:
-        dst.close()
-        src.close()
-    if not ok:
-        # a set with a broken database must never take the place of a healthy one
-        import shutil as _sh
-        _sh.rmtree(setdir, ignore_errors=True)
-        raise RuntimeError("sqlite integrity_check did not return ok -> no set written")
-    os.replace(tmp, os.path.join(setdir, "db.sqlite3"))
-    for f in BK_FILES:
-        p = os.path.join("/var/lib/marzban", f)
-        if os.path.islink(p):
-            print(f"[doctor] backup: {f} is a symlink -> skipped (never copy through a link)", flush=True)
-            continue
-        if os.path.exists(p):
-            shutil.copy2(p, os.path.join(setdir, f))
-    for name in sorted(os.listdir(setdir)):
-        fp = os.path.join(setdir, name)
-        if os.path.isfile(fp) and name != "manifest.json":
-            manifest["files"][name] = _sha(fp)
-    os.chmod(os.path.join(setdir, "db.sqlite3"), 0o600) if os.path.exists(os.path.join(setdir, "db.sqlite3")) else None
-    for f in manifest["files"]:
+        os.makedirs(setdir, mode=0o700)
+        manifest = {"created": stamp, "files": {}}
+        tmp = os.path.join(setdir, "db.sqlite3.tmp")
+        src = sqlite3.connect(db, timeout=30)
         try:
-            os.chmod(os.path.join(setdir, f), 0o600)
-        except Exception:
-            pass
-    mf = os.path.join(setdir, "manifest.json")
-    fd = os.open(mf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        _json.dump(manifest, fh, indent=1)
-    # Keep the newest BK_KEEP VERIFIED sets. A set that is still being written, or
-    # one whose manifest is missing, is not counted as a good one; only complete
-    # sets (db + manifest) are rotated, oldest first, so a broken run can never
-    # push a healthy set out of the window.
-    complete = []
-    for n in sorted(os.listdir(BK_DIR)):
-        if not n.startswith("set-"):
-            continue
-        d = os.path.join(BK_DIR, n)
-        if os.path.isfile(os.path.join(d, "manifest.json")) and os.path.isfile(os.path.join(d, "db.sqlite3")):
-            complete.append(n)
-    for n in complete[:-BK_KEEP]:
-        shutil.rmtree(os.path.join(BK_DIR, n), ignore_errors=True)
-    # incomplete sets (no manifest/db) older than a day are debris, not backups
-    for n in sorted(os.listdir(BK_DIR)):
-        d = os.path.join(BK_DIR, n)
-        if n.startswith("set-") and n not in complete:
+            dst = sqlite3.connect(tmp)
+        except BaseException:
+            src.close()
+            raise
+        ok = False
+        try:
+            src.backup(dst)
+            row = dst.execute("PRAGMA integrity_check").fetchone()
+            ok = bool(row) and str(row[0]).lower() == "ok"
+        finally:
+            dst.close()
+            src.close()
+        if not ok:
+            # a set with a broken database must never take the place of a healthy one
+            import shutil as _sh
+            _sh.rmtree(setdir, ignore_errors=True)
+            raise RuntimeError("sqlite integrity_check did not return ok -> no set written")
+        os.replace(tmp, os.path.join(setdir, "db.sqlite3"))
+        for f in BK_FILES:
+            p = os.path.join("/var/lib/marzban", f)
+            if os.path.islink(p):
+                print(f"[doctor] backup: {f} is a symlink -> skipped (never copy through a link)", flush=True)
+                continue
+            if os.path.exists(p):
+                shutil.copy2(p, os.path.join(setdir, f))
+        for name in sorted(os.listdir(setdir)):
+            fp = os.path.join(setdir, name)
+            if os.path.isfile(fp) and name != "manifest.json":
+                manifest["files"][name] = _sha(fp)
+        os.chmod(os.path.join(setdir, "db.sqlite3"), 0o600) if os.path.exists(os.path.join(setdir, "db.sqlite3")) else None
+        for f in manifest["files"]:
             try:
-                if time.time() - os.path.getmtime(d) > 86400:
-                    shutil.rmtree(d, ignore_errors=True)
+                os.chmod(os.path.join(setdir, f), 0o600)
             except Exception:
                 pass
+        mf = os.path.join(setdir, "manifest.json")
+        fd = os.open(mf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            _json.dump(manifest, fh, indent=1)
+        # Keep the newest BK_KEEP VERIFIED sets. A set that is still being written, or
+        # one whose manifest is missing, is not counted as a good one; only complete
+        # sets (db + manifest) are rotated, oldest first, so a broken run can never
+        # push a healthy set out of the window.
+        complete = []
+        for n in sorted(os.listdir(BK_DIR)):
+            if not n.startswith("set-"):
+                continue
+            d = os.path.join(BK_DIR, n)
+            # verified means the manifest parses and every file it lists is
+            # really there: a set with a corrupt manifest must not count as
+            # good and push a healthy set out of the rotation window
+            try:
+                with open(os.path.join(d, "manifest.json"), encoding="utf-8") as fh:
+                    _mf = _json.load(fh)
+                _files = _mf.get("files") if isinstance(_mf, dict) else None
+                if isinstance(_files, dict) and "db.sqlite3" in _files and all(
+                        isinstance(k, str) and "/" not in k and os.path.isfile(os.path.join(d, k))
+                        and not os.path.islink(os.path.join(d, k)) for k in _files):
+                    complete.append(n)
+            except Exception:
+                pass
+        for n in complete[:-BK_KEEP]:
+            shutil.rmtree(os.path.join(BK_DIR, n), ignore_errors=True)
+        # incomplete sets (no manifest/db) older than a day are debris, not backups
+        for n in sorted(os.listdir(BK_DIR)):
+            d = os.path.join(BK_DIR, n)
+            if n.startswith("set-") and n not in complete:
+                try:
+                    if time.time() - os.path.getmtime(d) > 86400:
+                        shutil.rmtree(d, ignore_errors=True)
+                except Exception:
+                    pass
+    except BaseException:
+        # a failed run (disk full, copy error, ...) must not leave a partial
+        # set behind: retries would pile debris onto the same full volume
+        shutil.rmtree(setdir, ignore_errors=True)
+        raise
     print(f"[doctor] backup set {stamp}: {len(manifest['files'])} files, verified", flush=True)
 
 
 def token():
     data = urllib.parse.urlencode(json.load(open("/run/wave/system.json"))).encode()
-    r = urllib.request.urlopen(urllib.request.Request(API + "/api/admin/token", data=data), timeout=8)
-    return json.loads(r.read())["access_token"]
+    with urllib.request.urlopen(urllib.request.Request(API + "/api/admin/token", data=data), timeout=8) as r:
+        return json.loads(r.read())["access_token"]
 
 def restart_xray():
     req = urllib.request.Request(API + "/api/core/restart", method="POST",
                                  headers={"Authorization": "Bearer " + token()})
-    urllib.request.urlopen(req, timeout=20)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        r.read()
 
 def memory():
     """(used, limit) bytes of this container: real app memory (anon), not the file cache that is freed by itself"""
@@ -304,8 +356,12 @@ def memory():
 def xray_pids():
     """the core runs with a neutral process name (boot.sh copies it to
     telemetry-worker), so match every name the binary can carry"""
-    names = {"xray", "telemetry-worker", os.path.basename(os.environ.get("XRAY_EXECUTABLE_PATH") or "")}
-    names.discard("")
+    names = {"xray", "telemetry-worker"}
+    _exe = os.path.basename(os.environ.get("XRAY_EXECUTABLE_PATH") or "")
+    # only an xray-like name may join the kill list: a mis-set path ending in
+    # e.g. "python3"/"nginx" would SIGKILL the panel/watchdog/nginx instead
+    if "xray" in _exe.lower() or _exe == "telemetry-worker":
+        names.add(_exe)
     out = []
     for d in os.listdir("/proc"):
         if d.isdigit():
@@ -319,16 +375,19 @@ def xray_pids():
 
 last_xray_fix = 0.0
 def fix_xray(why):
-    """restart Xray through the panel; if the panel refuses, stop the stuck process (the panel restarts the core itself)"""
+    """restart Xray through the panel; if the panel refuses, stop the stuck process (the panel restarts the core itself).
+    Returns True only when a restart was actually attempted: callers must not
+    stamp their own rate-limit / reset their failure counters for a fix the
+    cooldown suppressed, or the retry is delayed by a whole extra cycle."""
     global last_xray_fix
     now = time.time()
     if now - last_xray_fix < XRAY_FIX_COOLDOWN:
-        return                       # recently restarted: give it time, do not storm
+        return False                 # recently restarted: give it time, do not storm
     last_xray_fix = now
     log(f"{why} -> restarting xray core")
     STATUS["fixes"] += 1; STATUS["last_fix"] = f"{time.strftime('%H:%M:%S')} {why}"
     try:
-        restart_xray(); return
+        restart_xray(); return True
     except Exception as e:
         log(f"xray restart through the panel failed ({e}) -> stopping the stuck xray process")
     for p in xray_pids():
@@ -336,6 +395,7 @@ def fix_xray(why):
             os.kill(p, signal.SIGKILL)
         except Exception:
             pass
+    return True
 
 STATUS = {"fixes": 0, "last_fix": "", "parts": {}}
 BOOTED = time.time()      # process start, used for the uptime counter in metrics.json
@@ -346,8 +406,11 @@ def write_status(parts):
           "ram": {"used_mb": used // 2**20, "limit_mb": limit // 2**20, "percent": round(used * 100 / limit, 1) if limit else 0},
           "auto_fixes": STATUS["fixes"], "last_fix": STATUS["last_fix"]}
     try:
+        os.makedirs("/run/wave", exist_ok=True)
         tmp = "/run/wave/status.json.tmp"
-        json.dump(st, open(tmp, "w"), ensure_ascii=False, indent=1); os.chmod(tmp, 0o644)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(st, fh, ensure_ascii=False, indent=1)
+        os.chmod(tmp, 0o644)
         os.replace(tmp, "/run/wave/status.json")
     except Exception:
         pass
@@ -428,13 +491,15 @@ def watch():
             panel_fail = 0
         else:
             panel_fail += 1
-            log(f"panel not responding ({panel_fail}/3)")
+            log(f"panel not responding ({panel_fail}/{PANEL_FAIL_LIMIT})")
             if panel_fail >= PANEL_FAIL_LIMIT:
                 log("panel frozen -> restarting container")
                 try:
                     _pid = int(open("/run/wave/marzban.pid").read().strip())
                     _cmd = open(f"/proc/{_pid}/cmdline", "rb").read().split(b"\0")
-                    if b"main.py" not in _cmd and not any(b"marzban" in c for c in _cmd):
+                    # exact argv element only: a stale pid pointing at e.g.
+                    # `tail -f marzban.log` must not be killed as "the panel"
+                    if not any(c == b"main.py" or c.endswith(b"/main.py") for c in _cmd):
                         raise RuntimeError(f"pid {_pid} is not the panel (stale pid file) -> not killing it")
                     os.kill(_pid, signal.SIGKILL)
                 except Exception as e:
@@ -443,7 +508,7 @@ def watch():
         # xray inbounds: port check every 15s, real WebSocket handshake every 60s (keeps Xray logs clean)
         loop += 1
         deep = loop % DEEP_EVERY == 1
-        port_down = [n for n in WS_PATHS if not up(PORTS[n])]
+        port_down = [n for n in WS_PATHS if not up(IN_PORTS[n])]
         hs_down = [n for n in WS_PATHS if n not in HTTP_ONLY and WS_PATHS[n] and not ws_ok(WS_PATHS[n])] if deep else []
         down = sorted(set(port_down) | set(hs_down))
         # separate counters: port checks run every loop, handshakes every
@@ -454,20 +519,22 @@ def watch():
             deep_fail = deep_fail + 1 if hs_down else 0
         xray_fail = xray_fail + 1 if port_down else 0
         if panel_fail == 0 and (xray_fail >= 2 or deep_fail >= 2):
-            fix_xray(f"xray inbounds down {down}")
-            xray_fail = deep_fail = 0
+            if fix_xray(f"xray inbounds down {down}"):
+                xray_fail = deep_fail = 0
         # RAM: restart Xray gently before memory runs out (at most once every 15 min)
         try:
             used, limit = memory()
             if limit and used * 100 / limit >= RAM_LIMIT and time.time() - last_ram_fix > RAM_FIX_MIN_GAP:
-                last_ram_fix = time.time()
-                fix_xray(f"memory {round(used * 100 / limit)}% full")
+                if fix_xray(f"memory {round(used * 100 / limit)}% full"):
+                    last_ram_fix = time.time()
         except Exception as e:
             log(f"ram check failed: {e}")
         # live status for /wave-status
         parts = {"nginx": up(PORTS["nginx"]), "panel": panel_fail == 0, "subscription page": sub_ok() if os.path.exists(SUB_G) else True}
         for n in WS_PATHS:
-            parts[n] = n not in down
+            # an inbound tag colliding with a service name gets its own key,
+            # it must not overwrite the nginx/panel status above
+            parts[n if n not in parts else f"inbound {n}"] = n not in down
         write_status(parts)
         time.sleep(15)
 
