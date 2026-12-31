@@ -23,8 +23,8 @@ import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
-for _p in (_ROOT, "/opt"):          # /opt in the container (wave package lives there)
-    if _p not in sys.path:
+for _p in ("/opt", _ROOT):          # _ROOT first when run from the repo; in the
+    if _p not in sys.path:          # container _ROOT is / and /opt/wave is found
         sys.path.insert(0, _p)
 
 from wave.crypto import decrypt, DEFAULT_KEY  # noqa: E402
@@ -57,7 +57,10 @@ def candidates():
     if v:
         out.append((v, True))
     for p in ("/opt/bundle.key", os.path.join(_HERE, "bundle.key"), os.path.join(_ROOT, "bundle.key")):
-        if p and os.path.exists(p):
+        # lexists, not exists: a dangling symlink is a configured key that
+        # lost its target, and silently falling through to the public
+        # default would hide exactly that
+        if p and os.path.lexists(p):
             try:
                 with open(p, encoding="utf-8") as fh:
                     v = fh.read().strip()
@@ -124,14 +127,19 @@ def write_private(path, text):
 
 
 def main():
+    if os.path.isfile(OUT):
+        raise SystemExit(f"[core] bundle output is a file, not a directory: {OUT}")
+    # read at most MAX_BUNDLE+1 bytes: getsize-then-read-all trusted the
+    # size a moment ago and loaded an unbounded file into memory first
     try:
-        size = os.path.getsize(SRC)
+        with open(SRC, "rb") as fh:
+            blob = fh.read(MAX_BUNDLE + 1)
     except OSError as e:
         raise SystemExit(f"[core] bundle not readable at {SRC}: {e}")
-    if size > MAX_BUNDLE:
-        raise SystemExit(f"[core] bundle is {size} bytes (limit {MAX_BUNDLE}) — refusing to load it")
+    if len(blob) > MAX_BUNDLE:
+        raise SystemExit(f"[core] bundle is over {MAX_BUNDLE} bytes (limit {MAX_BUNDLE}) — refusing to load it")
 
-    data = b"".join(open(SRC, "rb").read().split()).decode("ascii", "ignore")
+    data = b"".join(blob.split()).decode("ascii", "ignore")
     if len(data) > MAX_BUNDLE:
         raise SystemExit("[core] bundle body is larger than the limit after base64 — refusing")
     data += "=" * (-len(data) % 4)
