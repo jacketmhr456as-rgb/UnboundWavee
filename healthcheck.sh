@@ -22,6 +22,13 @@ fail() { echo "unhealthy: $1"; exit 1; }
 
 case "$PUB" in ''|*[!0-9]*) fail "WAVE_HEALTH_PORT is not a port: $PUB";; esac
 case "$ACC" in ''|*[!0-9]*) fail "WAVE_ACCOUNT_PORT is not a port: $ACC";; esac
+# range too, length first so the arithmetic never sees a wrapping integer:
+# 99999 used to reach curl and fail as a generic probe error, which reads
+# like a dead panel instead of a misconfigured probe
+[ "${#PUB}" -le 5 ] && [ "$PUB" -ge 1 ] && [ "$PUB" -le 65535 ] \
+  || fail "WAVE_HEALTH_PORT is out of range: $PUB"
+[ "${#ACC}" -le 5 ] && [ "$ACC" -ge 1 ] && [ "$ACC" -le 65535 ] \
+  || fail "WAVE_ACCOUNT_PORT is out of range: $ACC"
 
 # exactly 200, nothing else: `curl -f` also succeeds on a 301, so a listener
 # that redirects the health line (wrong vhost, http->https) used to pass.
