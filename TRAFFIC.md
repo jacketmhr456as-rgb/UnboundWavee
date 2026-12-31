@@ -44,6 +44,21 @@ restart, and is exported as `WAVE_EDGE_*` for the runtime helpers.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
+## Fingerprint and fragment variety (per deploy)
+
+`wave/txshape.py` decides the two fields of a share link that can safely differ
+between installs: the **TLS fingerprint spelling** a config advertises
+(chrome / firefox / safari / ios / android / edge / random; the XHTTP configs stay
+on the modern four, because that is what an HTTP/2-capable client looks like) and
+the **client-side fragment profile** (none / light / strong). The locked inbound
+— the one config every user is handed — keeps a fixed spelling, so an upgraded
+install never changes what its users already have.
+
+**The ALPN window is deliberately NOT varied.** Every transport this image builds
+goes through an HTTP/1.1 edge hop, so a config that claimed `h2` would make an
+"auto" client pick stream-up and then never connect. The single value is recorded
+here, with the reason, so it is not "improved" again later.
+
 ## The connection lifecycle (per deploy)
 
 `wave/lifecycle.py` draws the other half of the session: the slow-client

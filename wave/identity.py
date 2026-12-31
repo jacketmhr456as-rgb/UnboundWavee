@@ -37,6 +37,7 @@ from wave import beacon as _beacon  # noqa: E402
 from wave import uashape as _uashape  # noqa: E402
 from wave import h2shape as _h2shape  # noqa: E402
 from wave import lifecycle as _lifecycle  # noqa: E402
+from wave import txshape as _txshape  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -125,6 +126,8 @@ def fresh():
         # per-deploy web-edge fingerprint: the security header set (HSTS max-age,
         # CSP directives, Permissions-Policy features, X-Frame-Options) and the
         # VPS TLS policy. Same shape every restart, new for every deploy.
+        # transport / ALPN variety the share-link builder may use
+        "txshape": _txshape.fresh(seed=secrets.token_hex(8)),
         # connection lifecycle: slow-client deadlines, upstream idle, TCP probe
         "lifecycle": _lifecycle.fresh(edge=_ep),
         # the HTTP/2 and connection shape (wave/h2shape.py)
@@ -231,6 +234,10 @@ def _valid_edge(c):
                 and 0.5 <= e["quiet"][0] <= e["quiet"][1] <= 40
                 and _int_in(e.get("burst_every"), 3, 12)
                 and _int_in(e.get("latency_ms"), 20, 150))
+
+
+def _valid_txshape(c):
+    return _txshape.valid(c.get("txshape"))
 
 
 def _valid_lifecycle(c):
@@ -419,6 +426,9 @@ if not _valid_edge(cfg):
 # the subscription and the x/s endpoints are ^~ prefix locations, so a beacon
 # path equal to one of those coexists with it (exact match wins for the
 # beacon URI, the prefix still serves everything under it)
+if not _valid_txshape(cfg):
+    cfg["txshape"] = _txshape.fresh()
+    changed = True
 if not _valid_lifecycle(cfg):
     cfg["lifecycle"] = _lifecycle.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
     changed = True
@@ -694,6 +704,7 @@ env = {
     "WAVE_TLS_OCSP": "1" if (cfg.get("tlsfp") or {}).get("ocsp_staple", True) else "0",
     "WAVE_TLS_TAG": (cfg.get("tlsfp") or {}).get("tag", ""),
     "WAVE_BEACON_PATH": (cfg.get("beacon") or {}).get("path", "/api/v1/events"),
+    "WAVE_ALPN_SEED": (cfg.get("txshape") or {}).get("seed_hint", ""),
     "WAVE_CLIENT_BODY_TIMEOUT": str((cfg.get("lifecycle") or {}).get("client_body_timeout", 60)),
     "WAVE_CLIENT_HEADER_TIMEOUT": str((cfg.get("lifecycle") or {}).get("client_header_timeout", 30)),
     "WAVE_SEND_TIMEOUT": str((cfg.get("lifecycle") or {}).get("send_timeout", 60)),
