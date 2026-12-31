@@ -49,10 +49,14 @@ try:
 except Exception:
     pass
 _TT = (_T.get("transport") if isinstance(_T, dict) else None) or (_T if isinstance(_T, dict) else {})
+if not isinstance(_TT, dict):
+    _TT = {}
 
 
 def inbound(tag, port, net, settings):
     ka = _TT.get("ws_keepalive") or {}
+    if not isinstance(ka, dict):
+        ka = {}
     return {"tag": tag, "listen": "127.0.0.1", "port": port, "protocol": "vless",
             "settings": {"clients": [], "decryption": "none"},
             "streamSettings": dict({"network": net, "security": "none",
@@ -277,7 +281,7 @@ def reality_keys():
             k = json.load(open(kf))
         except Exception:
             continue
-        if k.get("private") and k.get("sid") and re.fullmatch(r"[A-Za-z0-9_-]{40,50}", str(k["private"])) \
+        if isinstance(k, dict) and k.get("private") and k.get("sid") and re.fullmatch(r"[A-Za-z0-9_-]{40,50}", str(k["private"])) \
                 and re.fullmatch(r"([0-9a-fA-F]{2}){1,8}", str(k["sid"])):
             return k
     exe = os.environ.get("XRAY_EXECUTABLE_PATH") or shutil.which("xray") or "/usr/local/bin/xray"
@@ -341,7 +345,7 @@ print(f"[lock] BBR {'on' if BBR else 'not allowed by this server, normal TCP'}",
 # 🧩 WS / HTTPUpgrade body padding: the per-deploy window (xPaddingBytes on WS in
 #    newer Xray; ignored by older cores, which simply keep their fixed framing) so
 #    frame sizes vary per request instead of being a fixed chunk a histogram shows.
-_ws_pad = (_TT.get("ws_padding") or "").strip()
+_ws_pad = str(_TT.get("ws_padding") or "").strip()
 if _ws_pad and re.fullmatch(r"\d{1,5}-\d{1,5}", _ws_pad):
     for _i in [locked] + base.get("inbounds", []) + extra:
         _ss = _i.get("streamSettings") or {}
@@ -493,6 +497,10 @@ def drop_heartbeat(cfg):
     for i in cfg.get("inbounds") or []:
         ws = (i.get("streamSettings") or {}).get("wsSettings")
         if isinstance(ws, dict): ws.pop("heartbeatPeriod", None)
+def drop_ws_padding(cfg):
+    for i in cfg.get("inbounds") or []:
+        ws = (i.get("streamSettings") or {}).get("wsSettings")
+        if isinstance(ws, dict): ws.pop("xPaddingBytes", None)
 
 ok, why = xray_test(base)
 if ok:
@@ -504,7 +512,8 @@ else:
               ("VMess XHTTP", lambda c: (drop_inbound("VMESS XHTTP")(c), drop_inbound("VMESS XHTTP SU")(c))),
               ("HTTPUpgrade", drop_inbound("VLESS HTTPUPGRADE")), ("ad blocker", drop_adblock), ("Iran block", drop_ir),
               ("BBR", drop_sockopt("tcpcongestion")), ("TCP Fast Open", drop_sockopt("tcpFastOpen")),
-              ("WS heartbeat", drop_heartbeat)]
+              ("WS heartbeat", drop_heartbeat), ("WS padding", drop_ws_padding),
+              ("TCP keepalive", drop_sockopt("tcpKeepAliveInterval")), ("TCP keepalive idle", drop_sockopt("tcpKeepAliveIdle"))]
     def without(labels):
         c = copy.deepcopy(base)
         for label, fn in EXTRAS:
