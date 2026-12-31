@@ -1390,6 +1390,7 @@ class TestSiteRealism(unittest.TestCase):
         import tempfile
         from wave.personas import PERSONAS
         d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
         r = run([PY, os.path.join("wave", "site.py"), d, "0", "example.com"], cwd=ROOT)
         self.assertEqual(r.returncode, 0, r.stderr)
         return d
@@ -1627,6 +1628,9 @@ class TestRestoreSafety(unittest.TestCase):
             listing = subprocess.run(["tar", "-tvzf", t_good], capture_output=True, text=True).stdout
             bad = [ln for ln in listing.splitlines() if ln[:1] in ("l", "h", "b", "c", "p", "s")]
             self.assertEqual(bad, [], "a plain set has no link members")
+        inst = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        self.assertIn("archive contains links or device files", inst)
+        self.assertIn('t == "l" || t == "h" || t == "b" || t == "c" || t == "p" || t == "s"', inst)
 
     def test_absolute_and_parent_paths_are_refused(self):
         import re
@@ -1637,6 +1641,9 @@ class TestRestoreSafety(unittest.TestCase):
             self.assertTrue(rx.search(p), p)
         for p in good_paths:
             self.assertFalse(rx.search(p), p)
+        inst = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
+        self.assertIn("grep -Eq '(^/|(^|/)\\.\\.(/|$))'", inst)
+        self.assertIn("archive contains an absolute path or '..' — refusing", inst)
 
     def test_install_sh_checks_the_archive_before_extracting(self):
         src = open(os.path.join(ROOT, "install.sh"), encoding="utf-8").read()
@@ -2107,7 +2114,7 @@ real_ip_header X-Forwarded-For;
 real_ip_recursive on;
 map $wave_realip $wave_client_ip {
   default $remote_addr;
-  1      $realip_remote_addr;
+  1      $remote_addr;
 }
 """,
         "no-trust": "geo $wave_realip {\n  default 0;\n}\nmap $wave_realip $wave_client_ip {\n  default $remote_addr;\n}\n",
@@ -2119,7 +2126,7 @@ geo $wave_realip {
 }
 map $wave_realip $wave_client_ip {
   default $remote_addr;
-  1      $realip_remote_addr;
+  1      $remote_addr;
 }
 """,
     }
@@ -2129,6 +2136,7 @@ map $wave_realip $wave_client_ip {
             with self.subTest(mode=name):
                 self.assertIn("map $wave_realip $wave_client_ip", body)
                 self.assertIn("$remote_addr", body)
+                self.assertNotIn("realip_remote_addr", body)
 
     def test_boot_script_writes_those_shapes(self):
         src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
@@ -2139,6 +2147,10 @@ map $wave_realip $wave_client_ip {
         self.assertIn("default $remote_addr", src)
         # an empty include would break nginx -t, so the file is never truncated
         self.assertNotIn(": > /etc/nginx/runtime.d/client-ip.inc", src)
+        # the CI mirror of this include must not drift back to the raw peer
+        wf = open(os.path.join(ROOT, ".github", "workflows", "test.yml"), encoding="utf-8").read()
+        self.assertNotIn("1      $realip_remote_addr;", wf)
+        self.assertIn("1      $remote_addr;", wf)
 
 
 class TestPasswordPolicy(unittest.TestCase):
@@ -2566,6 +2578,8 @@ class TestVersionIsInstallable(unittest.TestCase):
         m = __import__("re").search(r'BRANCH="\$\{WAVE_BRANCH:-([^}]+)\}', inst)
         self.assertIsNotNone(m)
         tag = m.group(1)
+        if not os.path.exists(os.path.join(ROOT, ".git")):
+            self.skipTest("not a git checkout: no tags to check the pin against")
         # the tag must be reachable in this checkout, or a fresh install clones nothing
         tags = subprocess.run(["git", "tag"], cwd=ROOT, capture_output=True, text=True).stdout.split()
         self.assertIn(tag, tags, f"install.sh pins {tag} but no such tag exists: {tags}")
@@ -3475,6 +3489,71 @@ class TestPass3Dec31(unittest.TestCase):
     def test_domain_strategy_resolves_before_private_block(self):
         cfg = json.load(open(os.path.join(ROOT, "runtime", "runtime.json"), encoding="utf-8"))
         self.assertEqual(cfg["routing"]["domainStrategy"], "IPIfNonMatch")
+
+
+
+class TestPass4Jan1(unittest.TestCase):
+    """Fourth file-by-file pass (web/, tests/, workflows): the English donate
+    back link, bot copy buttons in multi-coin answers, reseller view races,
+    stored theme classes, and the CI client-ip mirror."""
+
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_donate_english_back_link_stays_relative(self):
+        # the panel lives under a secret path; /dashboard/ is not a route
+        don = self.read("web", "donate.html")
+        self.assertNotIn("/dashboard/", don)
+        self.assertIn('href=\\"../\\" aria-label=\\"Back to panel\\"', don)
+
+    def test_donate_bot_buttons_act_on_the_coin_in_the_answer(self):
+        don = self.read("web", "donate.html")
+        self.assertIn('a[0] + ":" + cc.id', don)          # per-coin button ids
+        self.assertIn("J.copyNet = function (c)", don)    # network copy takes the coin
+        self.assertIn("J.copyNet(c)", don)
+        self.assertIn("if (c !== S.cur) J.select(c", don)  # QR switches to that coin
+
+    def test_donate_copy_event_needs_the_whole_selection_inside(self):
+        don = self.read("web", "donate.html")
+        self.assertIn("s.focusNode", don)
+
+    def test_wave_theme_classes_are_plain_tokens(self):
+        # cap values come from localStorage and are spliced into class=""
+        wv = self.read("web", "wave.js")
+        self.assertIn("/^[A-Za-z0-9 _-]+$/.test(v)", wv)
+        self.assertIn('hd.parentNode.querySelector(".chakra-stack")', wv)
+
+    def test_wave_reseller_load_does_not_wipe_the_current_view(self):
+        wv = self.read("web", "wave.js")
+        self.assertIn("function load(done, force)", wv)
+        self.assertIn('f.__view === "table"', wv)
+        self.assertIn('if (f.__view !== "hist") return;', wv)
+        # mutations still land back on the table from their form views
+        self.assertEqual(wv.count("load(function () { f.msg"), 4)  # incl. toggle refresh
+        self.assertIn("load(null, true)", wv)
+
+    def test_wave_dialogs_trap_tab(self):
+        wv = self.read("web", "wave.js")
+        self.assertIn("function trapTab(e, rootEl)", wv)
+        self.assertEqual(wv.count("trapTab(e, w)"), 2)
+
+    def test_sub_copy_toast_names_the_numbered_config(self):
+        # remarks are UnboundWavee 1..N; the toast must name that config,
+        # not its position in a possibly reordered list
+        sub = self.read("web", "sub.tpl.html")
+        self.assertIn('"Config " + M.remarks[i] + " copied"', sub)
+        self.assertNotIn("data-n", sub)
+
+    def test_render_nginx_rejects_unknown_overrides(self):
+        import render_nginx
+        with self.assertRaises(TypeError):
+            render_nginx.render(panle="/portal/x")  # typo must not render the default
+
+    def test_workflow_checks_javascript_syntax(self):
+        wf = self.read(".github", "workflows", "test.yml")
+        self.assertIn("node --check web/wave.js", wf)
+        self.assertIn("node --check web/donate-config.js", wf)
 
 
 if __name__ == "__main__":
