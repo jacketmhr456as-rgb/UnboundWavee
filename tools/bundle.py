@@ -27,16 +27,21 @@ FILES = ["runtime.json", "anchor.json", "runtime_build.py", "route_sync.py", "wa
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BUNDLE_SRC", os.path.join(_ROOT, "runtime"))
 OUT = sys.argv[2] if len(sys.argv) > 2 else _ROOT
 
+if not os.path.isdir(SRC):
+    raise SystemExit(f"bundle source directory not found: {SRC}")
 # drift guard: a new runtime file that is not listed would silently not ship
 _extra = sorted(f for f in os.listdir(SRC)
                 if f not in FILES and not f.startswith(("_", "."))
-                and os.path.isfile(os.path.join(SRC, f)))
+                and (os.path.isfile(os.path.join(SRC, f)) or os.path.isdir(os.path.join(SRC, f))))
 if _extra:
     raise SystemExit(f"runtime files not in bundle FILES (add them or rename with _ prefix): {_extra}")
 _missing = [f for f in FILES if not os.path.isfile(os.path.join(SRC, f))]
 if _missing:
     raise SystemExit(f"bundle source files missing in {SRC}: {_missing}")
-blob = {f: open(os.path.join(SRC, f), encoding="utf-8").read() for f in FILES}
+blob = {}
+for _f in FILES:
+    with open(os.path.join(SRC, _f), encoding="utf-8") as _fh:
+        blob[_f] = _fh.read()
 raw = gzip.compress(json.dumps(blob, ensure_ascii=False).encode("utf-8"), 9, mtime=0)
 body = encrypt(raw, key_from())
 enc = base64.b64encode(body).decode("ascii")
