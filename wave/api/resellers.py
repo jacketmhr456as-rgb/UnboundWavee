@@ -138,6 +138,7 @@ def now_naive():
 
 
 _who_cache = {}
+_who_gen = [0]
 
 
 class Unknown(Exception):
@@ -149,6 +150,7 @@ class Unknown(Exception):
 
 
 def who_cache_clear():
+    _who_gen[0] += 1   # in-flight lookups from before the clear must not repopulate
     _who_cache.clear()
 
 
@@ -159,6 +161,7 @@ def who(auth):
     and raises Unknown when the answer cannot be obtained at all."""
     if not auth or not auth.lower().startswith("bearer "):
         return None
+    gen = _who_gen[0]
     hit = _who_cache.get(auth)
     if hit and time.time() - hit[0] < 20:
         if hit[1] is None and hit[2]:      # cached "unknown" answer
@@ -178,7 +181,10 @@ def who(auth):
         res, unknown = None, True               # timeout / connection refused / bad JSON
     if len(_who_cache) > 500:
         _who_cache.clear()
-    _who_cache[auth] = (time.time(), res, unknown)
+    # sudo positives are never cached: management routes trust this answer
+    # directly, so a demoted/revoked sudo token must die at once, not in 20s
+    if gen == _who_gen[0] and not (res and res.get("is_sudo")):
+        _who_cache[auth] = (time.time(), res, unknown)
     if unknown:
         raise Unknown("admin lookup unavailable")
     return res
@@ -295,7 +301,9 @@ def rs_clean(body, creating):
 def rs_log(d, name, actor, text):
     """per-agency activity history (newest 80 kept, shown in the panel)"""
     if name in d:
-        lg = d[name].setdefault("log", [])
+        lg = d[name].get("log")
+        if not isinstance(lg, list):      # a corrupt log field must not wedge every later save
+            lg = d[name]["log"] = []
         lg.append({"t": int(time.time()), "by": actor, "x": str(text)[:160]})
         del lg[:-80]
 
@@ -412,7 +420,7 @@ def rs_update(caller, name, body):
             db.rollback()
             rs_save(before)
             raise
-    _who_cache.clear()
+    who_cache_clear()   # generation bump: an in-flight lookup must not repopulate a revoked token
     print(f"[reseller] '{caller['username']}' updated reseller '{name}'" + (f" -> '{nn}'" if nn != name else ""), flush=True)
     return 200, {"ok": True, "username": nn}
 
@@ -490,7 +498,7 @@ def rs_charge(caller, name, body):
             db.rollback()
             rs_save(before)
             raise
-    _who_cache.clear()
+    who_cache_clear()   # generation bump: an in-flight lookup must not repopulate a revoked token
     print(f"[reseller] '{caller['username']}' charged '{name}': {' '.join(notes)}", flush=True)
     return 200, {"ok": True}
 
@@ -499,7 +507,8 @@ def rs_history(name):
     d = rs_load()
     if name not in d:
         return 404, "not_found"
-    return 200, {"ok": True, "log": list(reversed((d[name].get("log") or [])[-80:]))}
+    lg = d[name].get("log")
+    return 200, {"ok": True, "log": list(reversed(lg[-80:])) if isinstance(lg, list) else []}
 
 
 def rs_delete(caller, name):
@@ -526,7 +535,7 @@ def rs_delete(caller, name):
                 d[name] = saved
                 rs_save(d)
             raise
-    _who_cache.clear()
+    who_cache_clear()   # generation bump: an in-flight lookup must not repopulate a revoked token
     print(f"[reseller] '{caller['username']}' deleted reseller '{name}', {moved} users moved", flush=True)
     return 200, {"ok": True, "moved": moved}
 
@@ -582,6 +591,7 @@ def rs_alerts():
         d = rs_load()
         dirty = False
         for name in list(d):
+          try:
             a = db.query(Admin).filter(Admin.username == name).first()
             if a is None or a.is_sudo:
                 continue
@@ -611,6 +621,8 @@ def rs_alerts():
                 elif not on and sent.get(k):
                     sent.pop(k, None)
                     dirty = True
+          except Exception as e:  # one corrupt record must not stop alerts for all
+            print(f"[reseller] alert record '{name}' skipped: {e}", flush=True)
         if dirty:
             rs_save(d)
 
@@ -629,6 +641,16 @@ def rs_watch():
                 d = rs_load()
                 dirty = False
                 for name in list(d):
+                  try:
+                    # orphan record for a now-sudo admin blocks that sudo's
+                    # login forever with no API cleanup: prune it
+                    GetDB, Admin, User = _db()
+                    with GetDB() as db:
+                        _a = db.query(Admin).filter(Admin.username == name).first()
+                    if _a is not None and _a.is_sudo:
+                        d.pop(name, None); dirty = True
+                        print(f"[reseller] pruned orphan register record for sudo '{name}'", flush=True)
+                        continue
                     m = rs_meta(d, name)
                     if rs_state(m) != "active":
                         # check the users even when killed is already set: an
@@ -648,11 +670,14 @@ def rs_watch():
                             d[name]["killed"] = True
                             dirty = True
                             print(f"[reseller] '{name}' is {rs_state(m)} -> logged out, {stopped} users stopped", flush=True)
+                  except Exception as e:  # one corrupt record must not stop enforcement for all
+                    print(f"[reseller] watch record '{name}' skipped: {e}", flush=True)
                 if dirty:
                     rs_save(d)
-            _who_cache.clear()
         except Exception as e:
             print(f"[reseller] watch error: {e}", flush=True)
+        finally:
+            who_cache_clear()
 
 
 # ---------- gate: the few panel API calls that need the reseller limits ----------
@@ -773,6 +798,7 @@ def login_keys(body, ip):
     # from anywhere with ten bad passwords. Now an attacker only locks their own
     # address out of that account; the per-IP key still stops a spray from one
     # address, and the service-wide ceiling stops a distributed one.
+    name = "".join(c for c in name[:64] if c.isprintable())
     return ["ip:" + (ip or "?"), "u:" + name + "@" + (ip or "?")]
 
 
@@ -821,10 +847,6 @@ def login_ok(keys):
 
 def login_failed(keys, ip=None):
     global _gfail
-    if len(_lf_alerted) > 5000:            # alert bookkeeping must not grow without limit
-        cutoff = time.time() - 1800
-        for k in [k for k, v in _lf_alerted.items() if v < cutoff]:
-            _lf_alerted.pop(k, None)
     with _gfl:
         now = time.time()
         # keyed by address: repeated attempts from one place count once, so a
@@ -834,6 +856,10 @@ def login_failed(keys, ip=None):
             cutoff = now - GLOBAL_LOGIN_WINDOW
             _gfail = {k: v for k, v in _gfail.items() if v > cutoff}
     with _lfl:
+        if len(_lf_alerted) > 5000:        # alert bookkeeping must not grow without limit
+            cutoff = time.time() - 1800    # (inside the lock: concurrent failures raced the prune)
+            for k in [k for k, v in _lf_alerted.items() if v < cutoff]:
+                _lf_alerted.pop(k, None)
         for k in keys:
             _lf.setdefault(k, []).append(time.time())
             if len(_lf[k]) >= 10 and time.time() - _lf_alerted.get(k, 0) > 1800:
@@ -1089,8 +1115,11 @@ def gate_check(method, path, auth, body, want_ws=False):
 
     if path == "/api/user" and method == "POST" and m["max_users"] and u["users"] >= m["max_users"]:
         return 403, MSG["max_users"].format(n=m["max_users"])
-    status_flip = str(data.get("status") or "") in ("active",) and cur is not None and \
-        str(getattr(cur, "status", "") or "") != "active"
+    status_flip = str(data.get("status") or "") in ("active", "on_hold") and cur is not None and \
+        str(getattr(cur, "status", "") or "") != str(data.get("status") or "")
+    # moving a held row's timeout also moves its reactivation: charge it too
+    if cur is not None and str(getattr(cur, "status", "") or "") == "on_hold" and "on_hold_timeout" in data:
+        status_flip = True
     # "on hold for N days" also hands out a fresh allowance later, so it is charged
     on_hold_set = bool(data.get("on_hold_expire_duration"))
     if m["quota"] and cur is not None and (is_reset or status_flip) \
@@ -1213,6 +1242,11 @@ def _expiry_of(data, current=None, cap=None):
         secs = int(float(data.get("on_hold_expire_duration") or 0))
     except (TypeError, ValueError, OverflowError):
         secs = 0
+    if not secs and "on_hold_expire_duration" not in data and current is not None:
+        try:
+            secs = int(float(getattr(current, "on_hold_expire_duration", 0) or 0))
+        except (TypeError, ValueError, OverflowError):
+            secs = 0
     raw_to = data.get("on_hold_timeout")
     # a null timeout in an ordinary edit is not a hold; it only matters when a
     # duration is being set, a real timeout is being moved, or the row is /
