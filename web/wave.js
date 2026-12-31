@@ -122,7 +122,7 @@
           if (kids[k].querySelector("svg") && parseFloat(getComputedStyle(kids[k]).borderRadius) > 8) { ic = kids[k]; break; }
         }
         put("icon", emo(ic));
-        if (hd.parentNode && hd.parentNode.querySelector(".chakra-stack")) put("hstack", emo(hd.querySelector(".chakra-stack")));
+        if (hd.parentNode && hd.parentNode.querySelector(".chakra-stack")) put("hstack", emo(hd.parentNode.querySelector(".chakra-stack")));
       }
       put("close", emo(content.querySelector(".chakra-modal__close-btn")));
       put("body", emo(content.querySelector(".chakra-modal__body")));
@@ -162,7 +162,17 @@
   // class for part k: panel's own class if its CSS is loaded, otherwise our hand-tuned twin ("jp-own")
   function K(k, alt) {
     var c = capLoad(), v = c[k] || (alt && c[alt]) || "";
-    return hasRule(v) ? v : "jp-own";
+    return /^[A-Za-z0-9 _-]+$/.test(v) && hasRule(v) ? v : "jp-own";
+  }
+  // aria-modal dialogs keep Tab inside themselves
+  function trapTab(e, rootEl) {
+    if (e.key !== "Tab") return;
+    var els = Array.prototype.filter.call(rootEl.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),a[href]'),
+      function (x) { return x.offsetParent !== null || x === document.activeElement; });
+    if (!els.length) return;
+    var i = els.indexOf(document.activeElement);
+    if (e.shiftKey && i <= 0) { e.preventDefault(); els[els.length - 1].focus(); }
+    else if (!e.shiftKey && i === els.length - 1) { e.preventDefault(); els[0].focus(); }
   }
 
   function css() {
@@ -295,7 +305,7 @@
     var save = q(".jp-save"), cancel = q(".jp-cancel"), msg = q(".jp-m");
     var cu = q("#jcu"), cp = q("#jcp"), nu = q("#jnu"), p1 = q("#jp1"), p2 = q("#jp2");
     var busy = false;
-    var onKey = function (e) { if (e.key === "Escape") close(); };
+    var onKey = function (e) { if (e.key === "Escape") close(); else trapTab(e, w); };
     var close = function () { if (busy) return; w.__dispose(); };
     w.__dispose = function () { w.remove(); document.removeEventListener("keydown", onKey); document.body.style.overflow = bodyOverflow; };
     var bodyOverflow = document.body.style.overflow; document.body.style.overflow = "hidden";
@@ -323,12 +333,12 @@
         (window.crypto || window.msCrypto).getRandomValues(r); out = "";
         for (var i = 0; i < 14; i++) out += a[r[i] % a.length]; out = out.slice(0, 5) + sy[r[14] % sy.length] + out.slice(5) + sy[r[15] % sy.length];
       } while (!(/[A-Z]/.test(out) && /[a-z]/.test(out) && /[0-9]/.test(out)));
-      p1.value = p2.value = out; [p1, p2].forEach(function (x) { x.type = "text"; }); Array.prototype.forEach.call(w.querySelectorAll('.jp-eye[data-for="jp1"],.jp-eye[data-for="jp2"]'), function (b) { b.innerHTML = svg(EYE_OFF_PATH, 18); b.classList.add("on"); });
+      p1.value = p2.value = out; [p1, p2].forEach(function (x) { x.type = "text"; }); Array.prototype.forEach.call(w.querySelectorAll('.jp-eye[data-for="jp1"],.jp-eye[data-for="jp2"]'), function (b) { b.innerHTML = svg(EYE_OFF_PATH, 18); b.classList.add("on"); b.setAttribute("aria-label", t("hide")); b.title = t("hide"); });
       meter(); say(t("genOk"), true); p1.focus(); p1.select();
     };
     var capsEl = q(".jp-caps"), caps = function (e) { try { capsEl.hidden = !(e.getModifierState && e.getModifierState("CapsLock")); } catch (x) {} };
     [cp, p1, p2].forEach(function (el) { el.addEventListener("keydown", caps); el.addEventListener("keyup", caps); el.addEventListener("blur", function () { capsEl.hidden = true; }); });
-    api("GET", "/api/admin").then(function (a) { if (a && a.username) { cu.value = a.username; nu.value = a.username; cp.focus(); } })
+    api("GET", "/api/admin").then(function (a) { if (a && a.username) { if (!cu.value) cu.value = a.username; if (!nu.value) nu.value = a.username; if (document.activeElement === cu || !cp.value) cp.focus(); } })
       .catch(function () {});
     setTimeout(function () { (cu.value ? cp : cu).focus(); }, 80);
     var err = function (code) { var E = t("e"); return E[code] || E.other; };
@@ -682,7 +692,7 @@
     q(".jp-title").textContent = title;
     var bo = document.body.style.overflow; document.body.style.overflow = "hidden";
     var f = { w: w, q: q, body: q(".chakra-modal__body"), foot: q(".chakra-modal__footer"), busy: false };
-    var onKey = function (e) { if (e.key === "Escape") f.close(); };
+    var onKey = function (e) { if (e.key === "Escape") f.close(); else trapTab(e, w); };
     f.close = function () { if (f.busy) return; w.__dispose(); };
     w.__dispose = function () { w.remove(); document.removeEventListener("keydown", onKey); document.body.style.overflow = bo; };
     document.addEventListener("keydown", onKey);
@@ -762,7 +772,7 @@
       bar.lastChild.appendChild(rf); bar.lastChild.appendChild(add);
       return bar;
     }
-    function table() {
+    function table() { f.__view = "table";
       f.foot.classList.remove("jc-foot"); f.body.innerHTML = ""; f.foot.innerHTML = ""; f.body.appendChild(toolbar());
       var close = f.btn(rt("close"), "secondary"); close.onclick = f.close; f.foot.appendChild(close);
       if (!list.length) { var e = document.createElement("div"); e.className = "jr-empty"; e.textContent = rt("empty"); f.body.appendChild(e); return; }
@@ -819,12 +829,14 @@
       var url = agentUrl(dom);
       return L4("پنل نمایندگی WAVE\n", "WAVE reseller panel\n", "Панель реселлера WAVE\n", "WAVE 代理面板\n") + rt("panelUrl") + ": " + url + "\n" + rt("name") + ": " + u + (p ? "\n" + rt("pass") + ": " + p : "");
     }
-    function load(done) {
+    function load(done, force) {
+      var at = f.__view;
       if (!list.length) { f.body.innerHTML = '<div class="jr-empty"><span class="jr-sp"></span> ' + H(rt("loading")) + '</div>'; }
-      aizReq("GET", "/wave-api/resellers").then(function (r) { list = r.resellers || []; DOMS = r.domains || []; table(); if (done) done(); },
-        function (e) { table(); f.msg(rerr(e)); if (done) done(); });
+      var show = function () { return force || f.__view === at || f.__view === "table"; };
+      aizReq("GET", "/wave-api/resellers").then(function (r) { list = r.resellers || []; DOMS = r.domains || []; if (show()) table(); if (done) done(); },
+        function (e) { if (show()) { table(); f.msg(rerr(e)); } if (done) done(); });
     }
-    function form(r) {
+    function form(r) { f.__view = "form";
       var edit = !!r; f.foot.classList.remove("jc-foot"); f.body.innerHTML = ""; f.foot.innerHTML = "";
       f.q(".jp-title").textContent = edit ? rt("edit") + " · " + r.username : rt("add");
       var g = document.createElement("div"); g.className = "jr-grid";
@@ -884,7 +896,7 @@
         aizReq(edit ? "PUT" : "POST", "/wave-api/resellers" + (edit ? "/" + encodeURIComponent(r.username) : ""), body).then(function () {
           f.busy = false;
           if (edit && (PW || U !== r.username || dom !== (r.domain || ""))) done(U, PW || null, true, null, dom);       // new login info / address -> show it to copy
-          else if (edit) { f.q(".jp-title").textContent = rt("title"); load(function () { f.msg(rt("saved"), true); }); }
+          else if (edit) { f.q(".jp-title").textContent = rt("title"); load(function () { f.msg(rt("saved"), true); }, true); }
           else done(U, PW);
         }, function (e) { f.busy = false; f.load(save, false); cancel.disabled = false; f.msg(rerr(e)); });
       };
@@ -893,7 +905,7 @@
       g.addEventListener("keydown", function (e) { if (e.key === "Enter" && e.target.tagName === "INPUT") save.click(); });
     }
     // ✨ new reseller panel: ready-made packages, live checks and a live preview of what the reseller gets
-    function create() {
+    function create() { f.__view = "create";
       var C = rt("cr"); f.body.innerHTML = ""; f.foot.innerHTML = ""; f.q(".jp-title").textContent = rt("add");
       var st = { u: 50, g: 500, d: 30, pk: "silver" };
       var PK = [["bronze", 10, 100, 30], ["silver", 50, 500, 30], ["gold", 100, 1024, 30], ["diamond", 500, 5120, 90], ["custom"]];
@@ -967,7 +979,7 @@
       wrap.addEventListener("keydown", function (e) { if (e.key === "Enter" && e.target.tagName === "INPUT" && !save.disabled) save.click(); });
       paint(); setTimeout(function () { U.focus(); }, 60);
     }
-    function done(U, PW, upd, info, dom) {
+    function done(U, PW, upd, info, dom) { f.__view = "done";
       f.foot.classList.remove("jc-foot"); var C = rt("cr"); f.body.innerHTML = ""; f.foot.innerHTML = ""; f.q(".jp-title").textContent = rt("title");
       var url = agentUrl(dom);
       var hd = document.createElement("div"); hd.className = "jc-ok-h";
@@ -985,11 +997,11 @@
       f.body.appendChild(c);
       var all = f.btn(C.copyAll, "secondary", COPY_PATH), back = f.btn(rt("back"), "primary");
       all.onclick = function () { copyText(credText(U, PW, dom)).then(function () { f.msg(rt("copied"), true); }, function () {}); };
-      back.onclick = function () { f.q(".jp-title").textContent = rt("title"); load(); };
+      back.onclick = function () { f.q(".jp-title").textContent = rt("title"); load(null, true); };
       if (navigator.share) { var sh = f.btn(C.share, "secondary", SHARE_PATH); sh.onclick = function () { navigator.share({ text: credText(U, PW, dom) }).catch(function () {}); }; f.foot.appendChild(sh); }
       f.foot.appendChild(all); f.foot.appendChild(back);
     }
-    function charge(r) {
+    function charge(r) { f.__view = "charge";
       f.body.innerHTML = ""; f.foot.innerHTML = ""; f.q(".jp-title").textContent = rt("charge") + " · " + (r.title || r.username);
       var d = document.createElement("p"); d.className = "jr-intro"; d.style.marginBottom = "1rem"; d.textContent = rt("chargeD"); f.body.appendChild(d);
       var st = document.createElement("div"); st.className = "jr-stat";
@@ -1018,7 +1030,7 @@
         if (au && r.max_users + au < 10) { f.msg(rerr({ code: "min_capacity" })); return; }
         f.busy = true; f.load(go, true); back.disabled = true; f.msg("");
         aizReq("POST", "/wave-api/resellers/" + encodeURIComponent(r.username) + "/charge", { add_gb: ag, add_days: ad, add_users: au }).then(function () {
-          f.busy = false; f.q(".jp-title").textContent = rt("title"); load(function () { f.msg(rt("charged"), true); });
+          f.busy = false; f.q(".jp-title").textContent = rt("title"); load(function () { f.msg(rt("charged"), true); }, true);
         }, function (e) { f.busy = false; f.load(go, false); back.disabled = false; f.msg(rerr(e)); });
       };
       f.foot.appendChild(back); f.foot.appendChild(go);
@@ -1032,10 +1044,10 @@
       if (k === "update" && rest) return { a: HX.update, d: rest.split(",").map(function (p) { if (/^rename:/.test(p)) return HX.rename + " " + p.slice(7).replace(">", " → "); return HX[p] || p; }).join(L4("، ", ", ", ", ", "，")) };
       return { a: HX[k] || k, d: rest };
     }
-    function history(r) {
+    function history(r) { f.__view = "hist";
       f.body.innerHTML = '<div class="jr-empty"><span class="jr-sp"></span> ' + H(rt("loading")) + '</div>'; f.foot.innerHTML = ""; f.q(".jp-title").textContent = rt("hist") + " · " + (r.title || r.username);
       var back = f.btn(rt("back"), "primary"); back.onclick = function () { f.q(".jp-title").textContent = rt("title"); table(); }; f.foot.appendChild(back);
-      aizReq("GET", "/wave-api/resellers/" + encodeURIComponent(r.username) + "/history").then(function (j) {
+      aizReq("GET", "/wave-api/resellers/" + encodeURIComponent(r.username) + "/history").then(function (j) { if (f.__view !== "hist") return;
         var lg = (j && j.log) || []; f.body.innerHTML = "";
         if (!lg.length) { var e = document.createElement("div"); e.className = "jr-empty"; e.textContent = rt("histEmpty"); f.body.appendChild(e); return; }
         var box = document.createElement("div"); box.className = "jr-hist";
@@ -1043,9 +1055,9 @@
           row.innerHTML = "<span><b></b> <span class=\"jr-ltr\"></span></span><i></i>"; row.querySelector("b").textContent = t.a; row.querySelector(".jr-ltr").textContent = t.d || "";
           row.querySelector("i").textContent = dtTxt(x.t) + (x.by && x.by !== r.username ? " · " + x.by : ""); box.appendChild(row); });
         f.body.appendChild(box);
-      }, function (e) { f.body.innerHTML = ""; f.msg(rerr(e)); });
+      }, function (e) { if (f.__view !== "hist") return; f.body.innerHTML = ""; f.msg(rerr(e)); });
     }
-    function confirmDel(r) {
+    function confirmDel(r) { f.__view = "del";
       f.body.innerHTML = ""; f.foot.innerHTML = "";
       var a = document.createElement("p"); a.style.cssText = "font-weight:600;margin-bottom:.5rem"; a.textContent = rt("delQ").replace("{n}", r.username);
       var b = document.createElement("p"); b.className = "jr-intro"; b.textContent = rt("delD").replace("{u}", r.users);
@@ -1054,7 +1066,7 @@
       no.onclick = table;
       yes.onclick = function () {
         f.busy = true; f.load(yes, true); no.disabled = true;
-        aizReq("DELETE", "/wave-api/resellers/" + encodeURIComponent(r.username)).then(function () { f.busy = false; load(function () { f.msg(rt("deleted"), true); }); },
+        aizReq("DELETE", "/wave-api/resellers/" + encodeURIComponent(r.username)).then(function () { f.busy = false; load(function () { f.msg(rt("deleted"), true); }, true); },
           function (e) { f.busy = false; f.load(yes, false); no.disabled = false; f.msg(rerr(e)); });
       };
       f.foot.appendChild(no); f.foot.appendChild(yes);
