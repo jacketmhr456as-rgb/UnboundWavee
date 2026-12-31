@@ -15,6 +15,16 @@ PATHS = ("/api/v2/telemetry/stream/x", "/api/v2/telemetry/socket/x", "/api/v2/te
 
 
 def render(tpl_path=None, **over):
+    known = {"panel", "key", "sub", "brand", "beacon", "cbt", "cht", "st",
+             "reset", "upstream_idle", "proxy_read", "h2_streams",
+             "conn_requests", "header_buffers", "up_keepalive",
+             "up_keepalive_half", "ua_map", "ua_page_cache",
+             "ua_mobile_cache", "ua_crawler_cache", "cookie", "maxage",
+             "samesite", "loginrate", "repo", "maxconn", "keepalive",
+             "brotli", "host_redirect"}
+    unknown = sorted(set(over) - known)
+    if unknown:  # a typo'd override would silently render the default instead
+        raise TypeError("unknown render override(s): " + ", ".join(unknown))
     tpl_path = tpl_path or os.path.join(ROOT, "runtime", "nginx.tpl")
     with open(tpl_path, encoding="utf-8") as fh:
         t = fh.read()
