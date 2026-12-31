@@ -197,7 +197,10 @@ export WAVE_REALITY_SNI
 if ! python "$RT/runtime_build.py"; then
   # safety net: never a dead deploy because of the config builder -> last good config, else the plain repo config
   echo "[lock] WARNING: config builder failed -> using the last good config"
-  if [ ! -s /var/lib/marzban/runtime.json ]; then
+  # non-empty is not "good": the builder backs a corrupt config up but leaves
+  # the corrupt file in place until its final write, so a builder crash kept
+  # the corrupt file and Xray never started. Only a parseable config is kept.
+  if ! python3 -c 'import json; json.load(open("/var/lib/marzban/runtime.json"))' 2>/dev/null; then
     # plain repo copy has default paths and no locked inbound: nginx would
     # proxy the identity's secret paths to inbounds that reject them.
     # Patch paths/tag from the identity and prepend the anchor inbound.
@@ -305,6 +308,9 @@ location / {
   proxy_set_header Authorization "";
   proxy_set_header X-Wave-Key "";
   proxy_set_header X-Real-IP "";
+  # the Referer of a same-origin navigation from the subscription page is the
+  # subscription link itself (token included): never hand it to the mirror
+  proxy_set_header Referer "";
   proxy_redirect https://${UP}/ /;
   proxy_cookie_domain ${UP_HOST} \$host;
   proxy_hide_header Strict-Transport-Security;
@@ -389,11 +395,11 @@ location / {
     add_header X-Frame-Options ${_XFO} always;
     ${WAVE_RANGES_LINE}
     add_header Vary "Accept-Encoding" always;
-    add_header X-Request-Id $request_id always;
+    add_header X-Request-Id \$request_id always;
     gzip on;
     gzip_types text/css application/javascript image/svg+xml;
   }
-  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; add_header Cache-Control "public, max-age=${WAVE_FEED_TTL_VAL}" always; add_header X-Content-Type-Options nosniff always; add_header Referrer-Policy strict-origin-when-cross-origin always; add_header Strict-Transport-Security "${_HSTS}" always; add_header X-Request-Id $request_id always; }
+  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; add_header Cache-Control "public, max-age=${WAVE_FEED_TTL_VAL}" always; add_header X-Content-Type-Options nosniff always; add_header Referrer-Policy strict-origin-when-cross-origin always; add_header Strict-Transport-Security "${_HSTS}" always; add_header X-Request-Id \$request_id always; }
   location ~* \.(html?)$ {                                       # pages revalidate, like a CMS
     root /opt/unboundwave/site;
     add_header Cache-Control \$wave_page_cache always;
@@ -403,7 +409,7 @@ location / {
     add_header X-Frame-Options ${_XFO} always;
     add_header Permissions-Policy "${_PERMS}" always;
     add_header Content-Security-Policy "${_CSP}" always;
-    add_header X-Request-Id $request_id always;
+    add_header X-Request-Id \$request_id always;
   }
 }
 location = /index.html { return 301 /; }
@@ -487,7 +493,26 @@ _ck = os.environ.get("WAVE_COOKIE_NAME") or "wave_k"
 _bp = (os.environ.get("WAVE_BEACON_PATH") or "/api/v1/events").strip()
 rep["__CKNAME__"] = _ck if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", _ck) else "wave_k"
 rep["__COOKIE_MAP__"] = "cookie_" + rep["__CKNAME__"]
-rep["__BEACON__"] = _bp if re.fullmatch(r"/[A-Za-z0-9/_-]{3,120}", _bp) else "/api/v1/events"
+# a beacon path that collides with an existing exact location (or sits under
+# a ^~ prefix location) makes nginx refuse the whole config -> emergency
+# config, configs down. An operator-set WAVE_BEACON_PATH is only honoured
+# when it cannot collide; the fallbacks are checked the same way.
+_reserved = {"/healthz", "/api/v1/status", "/api/v1/version", "/wave.css", "/wave.js",
+             "/wave-status", "/wave-metrics", "/openapi.json", "/docs", "/redoc",
+             "/assets/ping", "/assets/qr", "/api/admin/token", "/api/user",
+             "/api/users/expired", "/api/core/config", "/wave-api/config.js",
+             os.environ.get("WAVE_PANEL", ""), os.environ.get("WAVE_PANEL", "") + "/agent/",
+             os.environ.get("WAVE_PANEL", "") + "/donate", os.environ.get("WAVE_PANEL", "") + "/donate/",
+             os.environ.get("WAVE_PANEL", "") + "/donate/config.js"}
+_reserved |= {os.environ.get("WAVE_P_" + k, "") for k in ("CORE", "V", "M", "T", "U", "X", "S")}
+_prefixes = tuple(x for x in (os.environ.get("WAVE_PANEL", "") + "/",
+                              "/" + (os.environ.get("WAVE_SUB") or "").strip("/") + "/",
+                              "/statics/", "/assets/fonts/", "/wave-api/",
+                              os.environ.get("WAVE_P_X", ""), os.environ.get("WAVE_P_S", "")) if len(x) > 1)
+def _beacon_ok(p):
+    return bool(re.fullmatch(r"/[A-Za-z0-9/_-]{3,120}", p)) and p not in _reserved \
+        and not p.startswith(_prefixes)
+rep["__BEACON__"] = next((p for p in (_bp, "/api/v1/events", "/api/v1/beacon") if _beacon_ok(p)), "/api/v1/events")
 # client-class shape (wave/uashape.py): the UA map body and the three cache hints
 try:
     from wave import uashape as _ua
@@ -569,13 +594,17 @@ if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[
         "  }")
 else:
     rep["__HOST_REDIRECT__"] = ""
+# unknown placeholders are judged on the template itself, BEFORE values are
+# spliced in: a value that merely looks like __FOO__ (a brand, a path segment)
+# is data, not a placeholder, and must not fail the render into the emergency
+# config (tests/render_nginx.py already judged it this way; boot did not)
+left = [x for x in re.findall(r"__[A-Z0-9_]+__", t) if x not in rep]
+if left:
+    raise SystemExit(f"[start] nginx template has unknown placeholders: {left}")
 # single pass: a substituted value that itself contains a placeholder name
 # (brand "__KEY__", a panel path with "__P_V__" in it) must stay literal,
 # not be expanded by a later replace() into the gate key / a config path
 t = re.sub("|".join(re.escape(k) for k in rep), lambda m: rep[m.group(0)], t)
-left = [x for x in re.findall(r"__[A-Z0-9_]+__", t) if x not in rep]
-if left:
-    raise SystemExit(f"[start] nginx template has unknown placeholders: {left}")
 # the realtime header contract (wave/httpnorm.py): every XHTTP route must answer
 # with the browser-fetch header set and must not let an upstream identity header
 # through. A route added later without those lines would otherwise ship silently.
@@ -643,9 +672,18 @@ if [ -n "${WAVE_RELAY_TARGET:-}" ]; then
     echo "[relay] WARNING: WAVE_RELAY_PATH overlaps the panel/API/subscription/config paths (or has dot segments) -> relay off"
   elif [ -n "$RK" ] && ! printf '%s' "$RK" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'; then
     echo "[relay] WARNING: WAVE_RELAY_KEY must be 16-128 letters/digits/_/- -> relay off"
+  elif ! awk '/^nameserver/ { print $2; exit }' /etc/resolv.conf 2>/dev/null | grep -Eq '^[0-9a-fA-F.:]+$' \
+       && ! printf '%s' "$RH" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+    # proxy_pass with a variable needs a resolver at request time: with no
+    # nameserver in resolv.conf every relayed request would 502
+    # ("no resolver defined") while boot reported the relay as on
+    echo "[relay] WARNING: no nameserver in /etc/resolv.conf to resolve $RH -> relay off"
   else
     RES="$(awk '/^nameserver/ { print $2; exit }' /etc/resolv.conf 2>/dev/null)"
     case "$RES" in *[!0-9a-fA-F.:]*) RES="";; *:*) RES="[$RES]";; esac
+    # Host carries the port when the target named one (name-based vhosts on a
+    # custom port route on it); the TLS SNI stays the bare host name
+    case "$RELAY_T" in *:[0-9]*) RH_HDR="${RH}:${_RT_PORT}";; *) RH_HDR="$RH";; esac
     RELAY_LIMIT=""
     _RMC="$(printf '%s' "${WAVE_RELAY_MAX_CONN:-}" | sed 's/^0*//')"
     case "$_RMC" in ''|*[!0-9]*) ;; *)
@@ -663,7 +701,7 @@ if [ -n "${WAVE_RELAY_TARGET:-}" ]; then
   rewrite ^${RP}/(.*)\$ ${RU}/\$1 break;
 ${RELAY_LIMIT}  proxy_pass \$wave_relay;
   proxy_http_version 1.1;
-  proxy_set_header Host ${RH};
+  proxy_set_header Host ${RH_HDR};
   proxy_set_header Connection "";
   proxy_set_header X-Forwarded-For "";
   proxy_set_header X-Forwarded-Host "";
