@@ -112,9 +112,10 @@ HAS_RAILWAY_DOMAIN = bool(DOMAIN)
 _NOS = {}
 def name(route, tag):
     # numbered names: UnboundWavee 1, UnboundWavee 2, ... one number per route (routes never repeat across inbounds)
-    if route not in _NOS:
-        _NOS[route] = len(_NOS) + 1
-    return f"{LOCKED_REMARK} {_NOS[route]}"
+    key = (route, tag)   # relay/mirror labels repeat across inbounds
+    if key not in _NOS:
+        _NOS[key] = len(_NOS) + 1
+    return f"{LOCKED_REMARK} {_NOS[key]}"
 
 # the per-deploy transport shape (wave/transport.py): WS heartbeat + body padding
 # that go into the share link, so the client config matches the server's rhythm
@@ -124,6 +125,8 @@ try:
 except Exception:
     pass
 _TT = (_T.get("transport") if isinstance(_T, dict) else None) or (_T if isinstance(_T, dict) else {})
+if not isinstance(_TT, dict):
+    _TT = {}
 
 
 def base(path, address=None, sni=None, port=443, frag="", alpn="http/1.1", remark=LOCKED_REMARK, fp="chrome", mux=False, tag=None):
@@ -295,7 +298,11 @@ def direct(tag, path):
 CORE = ("remark", "address", "port", "sni", "host", "path", "security", "alpn", "fingerprint", "heartbeatPeriod", "xPaddingBytes")
 
 def same(cur, want):
-    # core fields must match; extra fields only if this Marzban version has them (no endless re-writes)
+    # core fields must match; extra fields only if this Marzban version has them (no endless re-writes).
+    # Stale transport fields in cur that want omits (XHTTP/HTTPUpgrade/Reality) ARE drift:
+    # left alone, a pre-fix host keeps the invalid padding forever.
+    if any(cur.get(k) is not None and k not in want for k in ("heartbeatPeriod", "xPaddingBytes")):
+        return False
     return all(cur.get(k) == v for k, v in want.items() if k in CORE or k in cur)
 
 def is_default(h):
@@ -348,7 +355,11 @@ def sync(hosts, tag):
     tmpl = cur[0] if cur else {}
     new = []
     for w in want:
-        h = dict(tmpl); h.update(w); new.append(h)
+        h = dict(tmpl); h.update(w)
+        for k in ("heartbeatPeriod", "xPaddingBytes"):
+            if k not in w:
+                h.pop(k, None)   # template must not re-inject WS-only fields
+        new.append(h)
     hosts[tag] = new
     return True
 
@@ -366,11 +377,13 @@ while True:
         hosts = req("GET", "/api/hosts", token=tok)
         AVAILABLE = {t for t in hosts if t in PATHS}
         changed = False
+        changed_tags = set()
         if DOMAIN:
             for tag, lst in hosts.items():
                 if tag == LOCKED_TAG or is_default(lst[0] if lst else None) and all(is_default(h) for h in lst) or ours(tag, lst):
                     if sync(hosts, tag):
                         changed = True
+                        changed_tags.add(tag)
                         print(f"[guard] {'locked inbound restored' if tag == LOCKED_TAG else 'routes updated for ' + tag}", flush=True)
             if LOCKED_TAG not in hosts:
                 print("[guard] locked inbound not loaded yet", flush=True)
@@ -382,7 +395,10 @@ while True:
                 for tag in fresh:
                     if hosts.get(tag) == fresh.get(tag):
                         continue
-                    if tag in hosts and ours(tag, hosts.get(tag) or []) or tag == LOCKED_TAG:
+                    if tag in changed_tags:
+                        # exactly the tags sync() rewrote -- including a list it
+                        # CLEARED to [] (ours() is False for [], which used to
+                        # discard the clearing and PUT the stale hosts back)
                         fresh[tag] = hosts[tag]
                 hosts = fresh
                 req("PUT", "/api/hosts", hosts, token=tok)
@@ -398,7 +414,7 @@ while True:
                         if tag == LOCKED_TAG or ours(tag, hosts[tag]):
                             for h in hosts[tag]:
                                 h["fragment_setting"] = None; h["fingerprint"] = "chrome"
-                            h.pop("heartbeatPeriod", None); h.pop("xPaddingBytes", None)
+                                h.pop("heartbeatPeriod", None); h.pop("xPaddingBytes", None)
                     try:
                         req("PUT", "/api/hosts", hosts, token=tok)
                     except urllib.error.HTTPError as he2:
