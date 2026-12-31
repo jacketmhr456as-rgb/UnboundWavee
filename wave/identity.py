@@ -58,6 +58,16 @@ PANEL_RE = re.compile(r"^/[A-Za-z0-9/_-]{12,120}$")
 # could drift apart
 PANEL_PREFIXES = list(_adminshape.CONSOLE_PREFIXES)
 SUB_PREFIXES = ["d", "s", "sub", "get", "link", "my"]
+# nginx already owns these locations (runtime/nginx.tpl): a subscription path
+# of "api"/"statics"/"wave-api" duplicates its `location ^~ /<sub>/` block,
+# and a panel path equal to one of these exact locations duplicates that
+# block — either way nginx refuses the whole config and the stack stays down.
+RESERVED_SUB = {"api", "statics", "wave-api"}
+RESERVED_PANEL = {"/healthz", "/api/v1/status", "/api/v1/version", "/assets/ping",
+                  "/assets/qr", "/wave.css", "/wave.js", "/wave-status",
+                  "/wave-metrics", "/wave-api/config.js", "/api/admin/token",
+                  "/api/user", "/api/users/expired", "/api/core/config",
+                  "/openapi.json", "/docs", "/redoc"}
 
 
 def h(n):
@@ -88,7 +98,12 @@ def fresh():
         _candidate = f"{_shape['prefix']}/{_mid}/{_leaf}"
     else:
         _candidate = f"{_shape['prefix']}/{_leaf}"
-    panel = env_panel if (env_panel and PANEL_RE.match(env_panel)) else _candidate
+    # same shape valid() demands on the next boot: PANEL_RE alone let
+    # "/admin//<id>" and "/admin/<id>/" through, so the saved identity was
+    # judged damaged on restart and a fresh panel/key minted every boot
+    panel = env_panel if (env_panel and PANEL_RE.match(env_panel)
+                          and "//" not in env_panel and not env_panel.endswith("/")
+                          and env_panel not in RESERVED_PANEL) else _candidate
     # The persona is picked first: its size_bias decides the behaviour family, and
     # every per-deploy module below is narrowed by that family. Two installs of
     # the same persona stay different, but none of them can contradict itself.
@@ -114,7 +129,7 @@ def fresh():
         # per-deploy self-healing policy (wave/healing.py)
         "healing": _healing.fresh(),
         # per-deploy admin/console shape (wave/adminshape.py)
-        "admin": _adminshape.fresh(),
+        "admin": {"admin": _shape},
         # Two halves: the key that signs gate cookies and a separate gateway half.
         # The cookie carries both; nginx compares the whole string, so neither half
         # alone opens the console and a leaked one does not replay the other.
@@ -191,8 +206,9 @@ def _valid_edge(c):
     # an identity written by the double-nesting version is unwrapped below
     if isinstance(e.get("edge"), dict):
         e = e["edge"]
+    pad = re.fullmatch(r"(\d{1,5})-(\d{1,5})", str(e.get("padding", "")))
     return bool(e.get("family") in _edge.FAMILIES
-                and re.fullmatch(r"\d{1,5}-\d{1,5}", str(e.get("padding", "")))
+                and pad and 0 < int(pad.group(1)) < int(pad.group(2)) <= 10000
                 and _int_in(e.get("heartbeat"), 10, 120)
                 and _int_in(e.get("keepalive"), 30, 1200)
                 and isinstance(e.get("quiet"), list) and len(e["quiet"]) == 2
@@ -204,7 +220,7 @@ def _valid_edge(c):
 
 def _valid_beacon(c):
     b = c.get("beacon") if isinstance(c.get("beacon"), dict) else {}
-    return bool(re.fullmatch(r"/api/v[12]/[a-z]{3,12}", str(b.get("path", "")))
+    return bool(b.get("path") in _beacon.PREFIXES
                 and _int_in(b.get("max_body"), 128, 65536))
 
 
@@ -214,9 +230,12 @@ def _valid_tlsfp(c):
         return False
     suites = str(t.get("ciphers", "")).split(":")
     curves = str(t.get("curves", "")).split(":")
-    return bool(len(suites) >= 3 and all(re.fullmatch(r"[A-Za-z0-9_\-]+", x) for x in suites)
-                # curve names carry a hyphen in the stored form (P-256, P-384)
-                and len(curves) >= 2 and all(re.fullmatch(r"[A-Za-z0-9-]+", x) for x in curves)
+    # suites/curves must be names the listener accepts, not just well-formed:
+    # an unknown suite makes Caddy refuse the whole config at boot
+    return bool(len(suites) >= 3 and all(x in _tlsfp.GO_CIPHERS for x in suites)
+                and len(curves) >= 2
+                and all(x in ("X25519", "P-256", "P-384", "P-521") for x in curves)
+                and re.fullmatch(r"[a-f0-9]{0,16}", str(t.get("tag", "")))
                 and isinstance(t.get("session_tickets"), bool)
                 and isinstance(t.get("ocsp_staple"), bool)
                 and t.get("tls_min") in ("tls1.2", "tls1.3")
@@ -246,7 +265,12 @@ def _valid_admin(c):
     ad = _nested(c, "admin", "admin")
     return bool(re.fullmatch(r"/[a-z]{2,20}", str(ad.get("prefix", "")))
                 and ad.get("depth") in (1, 2) and not isinstance(ad.get("depth"), bool)
-                and isinstance(ad.get("cookie_name"), str) and ad["cookie_name"].isidentifier()
+                # isidentifier() also accepted unicode names ("café") and
+                # unbounded lengths, which the emergency nginx config writes
+                # raw into `map $cookie_<name>` / Set-Cookie — match the
+                # ASCII shape boot.sh itself accepts
+                and isinstance(ad.get("cookie_name"), str)
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", ad["cookie_name"])
                 and ad.get("same_site") in ("Strict", "Lax")
                 and _int_in(ad.get("login_rate"), 4, 60)
                 and ad.get("cookie_max_age") in (21600, 43200, 86400))
@@ -273,7 +297,9 @@ def _valid_transport(c):
     pad = re.fullmatch(r"(\d{1,5})-(\d{1,5})", str(tr.get("ws_padding", "")))
     ka, ru = tr.get("ws_keepalive"), tr.get("httpupgrade_reuse")
     return bool(_int_in(tr.get("ws_heartbeat"), 10, 120)
-                and pad and int(pad.group(1)) <= int(pad.group(2)) <= 10000
+                # 0-0 / 500-500 passed before: an empty padding window is
+                # what Xray rejects (cf. _valid_edge's strict window)
+                and pad and 0 < int(pad.group(1)) < int(pad.group(2)) <= 10000
                 and isinstance(ka, dict) and _int_in(ka.get("idle"), 1, 600)
                 and _int_in(ka.get("interval"), 1, 600)
                 and isinstance(ru, dict) and _int_in(ru.get("lo"), 60, 86400)
@@ -334,6 +360,12 @@ made = cfg is None
 if made:
     cfg = fresh()
 changed = False
+if not _is_int(cfg.get("site")):
+    cfg["site"] = 0
+    changed = True
+elif not 0 <= cfg["site"] < SITES:
+    cfg["site"] %= SITES
+    changed = True
 # Repair optional sections in place (see valid()): an empty/incomplete section
 # used to pass validation and then export shared defaults forever, and a
 # corrupt value (ws_keepalive idle "x;evil", reuse lo>hi, nginx_backoff
@@ -343,8 +375,11 @@ if not _valid_edge(cfg):
     # the values are coherent with the site it already shows
     cfg["edge"] = _edge.fresh(traffic_of(PERSONAS[cfg.get("site", 0) % SITES]))
     changed = True
-if not _valid_beacon(cfg):
-    cfg["beacon"] = _beacon.fresh()
+_taken = {cfg.get(k) for k in ("panel", "core", "v", "m", "t", "u", "x", "s")} | {"/" + str(cfg.get("sub", ""))}
+if not _valid_beacon(cfg) or cfg["beacon"].get("path") in _taken:
+    _free = [x for x in _beacon.PREFIXES if x not in _taken]
+    cfg["beacon"] = {"path": secrets.choice(_free or list(_beacon.PREFIXES)),
+                     "max_body": _beacon.MAX_BODY}
     changed = True
 if not _valid_tlsfp(cfg):
     cfg["tlsfp"] = _tlsfp.fresh()
@@ -363,12 +398,6 @@ if not _valid_healing(cfg):
     changed = True
 if not _valid_admin(cfg):
     cfg["admin"] = _adminshape.fresh()
-    changed = True
-if not _is_int(cfg.get("site")):
-    cfg["site"] = 0
-    changed = True
-elif not 0 <= cfg["site"] < SITES:
-    cfg["site"] %= SITES        # WAVE_SITE must be a real persona index
     changed = True
 if not isinstance(cfg.get("legacy"), bool):
     cfg["legacy"] = bool(cfg.get("legacy"))
@@ -407,10 +436,27 @@ if str(os.environ.get("ROTATE", "")).strip().lower() in ("1", "true", "yes", "on
         # route would have nothing to match previous links against
         print(f"[wave] WARNING: ROTATE skipped, could not save previous identity ({e})", file=sys.stderr)
     if _rotated:
-        _shape = linkpath.fresh_shape(previous_fingerprint=cfg.get("shape"))
-        cfg.update(_shape["paths"])
-        cfg["shape"] = _shape["fingerprint"]
-        changed = True
+        # the fresh paths must not land on the panel/subscription/beacon:
+        # a configured panel or sub path can sit inside a linkpath family,
+        # and an unchecked draw would shadow it (or duplicate its nginx
+        # location) with no warning
+        _shape = None
+        for _ in range(24):
+            _cand = linkpath.fresh_shape(previous_fingerprint=cfg.get("shape"))
+            _paths = list(_cand["paths"].values())
+            if (cfg["panel"] in _paths or "/" + cfg["sub"] in _paths
+                    or (cfg.get("beacon") or {}).get("path") in _paths
+                    or _panel_collides(cfg, _paths, "/" + cfg["sub"])):
+                continue
+            _shape = _cand
+            break
+        if _shape is None:
+            print("[wave] WARNING: ROTATE skipped, every drawn shape collided "
+                  "with the panel/subscription paths", file=sys.stderr)
+        else:
+            cfg.update(_shape["paths"])
+            cfg["shape"] = _shape["fingerprint"]
+            changed = True
 if not (isinstance(cfg.get("sig"), str) and re.fullmatch(r"[a-f0-9]{32,64}", cfg["sig"])):
     # an install from before the two-part cookie keeps its key (existing links stay
     # valid) and gets a fresh gateway half, so the cookie it hands out is new
@@ -426,7 +472,29 @@ if _pkey and _pkey not in _PERSONA_KEYS:
 elif _pkey in _PERSONA_KEYS and cfg.get("site") != _PERSONA_KEYS[_pkey]:
     cfg["site"] = _PERSONA_KEYS[_pkey]
     changed = True
-if made or changed or not os.path.exists(F) or not os.path.exists(F + ".bak"):
+# a stored panel/sub on an nginx-owned location (see RESERVED_*) breaks the
+# whole config; move just that one path, preserving key/endpoints/the other
+if cfg.get("panel") in RESERVED_PANEL:
+    print("[wave] WARNING: saved panel path is an nginx-owned location -> moved", file=sys.stderr)
+    for _ in range(64):
+        _cand = f"{secrets.choice(PANEL_PREFIXES)}/{h(16)}"
+        if not _panel_collides({"panel": _cand},
+                               [cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")],
+                               "/" + cfg["sub"]):
+            cfg["panel"] = _cand
+            break
+    changed = True
+if cfg.get("sub") in RESERVED_SUB:
+    print("[wave] WARNING: saved subscription path is an nginx-owned location -> moved", file=sys.stderr)
+    for _ in range(64):
+        _cand = f"{secrets.choice(SUB_PREFIXES)}/{h(6)}"
+        if "/" + _cand not in {cfg[k] for k in ("panel", "core", "v", "m", "t", "u", "x", "s")}:
+            cfg["sub"] = _cand
+            break
+    changed = True
+# a corrupt .bak used to survive forever (only a MISSING one triggered a
+# rewrite), so the first later damage to F had no usable backup to restore
+if made or changed or not os.path.exists(F) or load(F + ".bak") is None:
     try:
         os.makedirs(D, exist_ok=True)
         # write_private: 0600 from the first byte and no symlink following.
@@ -441,13 +509,13 @@ if made or changed or not os.path.exists(F) or not os.path.exists(F + ".bak"):
 _endpoints = {cfg[k] for k in ("panel", "core", "v", "m", "t", "u", "x", "s")}
 sub_env = (wave_env("SUB_PATH") or os.environ.get("XRAY_SUBSCRIPTION_PATH") or "").strip("/")
 if sub_env and re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", sub_env) and 3 <= len(sub_env) <= 64:
-    if "/" + sub_env in _endpoints:
+    if "/" + sub_env in _endpoints or sub_env in RESERVED_SUB:
         print("[wave] WARNING: WAVE_SUB_PATH collides with the panel/endpoint paths -> ignored", file=sys.stderr)
     else:
         cfg["sub"] = sub_env
 pan_env = (wave_env("PANEL_PATH") or "").rstrip("/")
 if pan_env and PANEL_RE.match(pan_env) and "//" not in pan_env:
-    if _panel_collides({"panel": pan_env}, list(_endpoints - {cfg["panel"]}), "/" + cfg["sub"]):
+    if pan_env in RESERVED_PANEL or _panel_collides({"panel": pan_env}, list(_endpoints - {cfg["panel"]}), "/" + cfg["sub"]):
         print("[wave] WARNING: WAVE_PANEL_PATH collides with a subscription/endpoint path -> ignored", file=sys.stderr)
     else:
         cfg["panel"] = pan_env
