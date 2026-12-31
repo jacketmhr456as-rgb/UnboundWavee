@@ -105,7 +105,7 @@ if [ -n "$PANEL_PATH" ]; then
   # here, where the operator can still fix the value they typed
   case "$PANEL_PATH" in
     *//*) die "--panel-path: no empty segment (//)";;
-    /api/v1/status|/api/v1/version|/wave-metrics|/api/admin/token|/api/core/config)
+    /api/v1/status|/api/v1/version|/wave-metrics|/api/admin/token|/api/core/config|/api/users/expired)
       die "--panel-path: $PANEL_PATH is a reserved route, pick another path";;
   esac
 fi
@@ -318,7 +318,9 @@ PY
       # created by THIS run may be returned: picking the newest pre-existing
       # set would hand back a stale backup labelled as fresh.
       before=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null || true)
-      python3 "$rt/watchdog.py" --backup-now
+      # stdout here IS the tar.gz archive streamed to the output file, so
+      # the success line from the backup routine must go to stderr, not into the archive
+      python3 "$rt/watchdog.py" --backup-now >&2
       d=""
       for s in /var/lib/marzban/wave_backups/set-*; do
         [ -d "$s" ] || continue
@@ -540,6 +542,15 @@ $s
 esac
 
 # ---------------------------------------------------------------- install
+# HTTP/3 needs a UDP listener, and nothing binds UDP in edge mode (the platform
+# in front terminates HTTPS on TCP): honouring --http3 there would write the
+# WAVE_HTTP3 env, a QUIC override and a firewall opening for a port nothing
+# listens on. Warn and drop the flag before any of those are written; the
+# stale-override cleanup below then also removes an earlier QUIC override.
+if [ "$MODE" = "edge" ] && [ -n "$HTTP3" ]; then
+  say "WARNING: --http3 is ignored in edge mode (nothing binds UDP there; HTTP/3 is a VPS-mode option)"
+  HTTP3=""
+fi
 say "mode: $MODE | port: $PORT | domain: ${DOMAIN:-auto, an sslip.io name from this server IP}"
 # A platform that already terminates HTTPS hands us its own name. When the
 # operator did not pass --domain, take the one the platform advertises, so
@@ -645,6 +656,7 @@ fi
 # The caddy build flags decide what an update rebuild contains.
 # Source order: this shell, else the existing .env (written back verbatim).
 _env_get() { $SUDO grep -E "^$1=" "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r' || true; }
+_env_has() { $SUDO grep -qE "^$1=" "$DIR/.env" 2>/dev/null; }
 _persist() { _pv="${!1:-}"; [ -n "$_pv" ] || _pv="$(_env_get "$1")"; }
 _persist BUNDLE_KEY; _bk="$_pv"
 if [ -n "${BUNDLE_KEY:-}" ]; then
@@ -666,7 +678,13 @@ case "${WAVE_CADDY_UNVERIFIED:-}" in ''|0|1) ;; *) die "WAVE_CADDY_UNVERIFIED mu
 # An explicitly EMPTY shell value (advertise nothing) is a real setting in
 # route_sync.py, so it is kept distinct from unset here.
 if [ -n "${WAVE_SUB_FAMILIES+x}" ]; then _fams="$WAVE_SUB_FAMILIES"; _fams_set=1
-else _fams="$(_env_get WAVE_SUB_FAMILIES)"; [ -n "$_fams" ] && _fams_set=1 || _fams_set=""; fi
+else
+  _fams="$(_env_get WAVE_SUB_FAMILIES)"
+  # an explicitly empty value in the existing .env (advertise nothing) is a
+  # real setting too: _env_get returns "" for both present-empty and absent,
+  # so key presence decides whether the empty value survives the reinstall
+  if _env_has WAVE_SUB_FAMILIES; then _fams_set=1; else _fams_set=""; fi
+fi
 if [ -n "${WAVE_SUB_FAMILIES:-}" ]; then
   printf '%s' "$WAVE_SUB_FAMILIES" | grep -Eq '^[A-Za-z]+([, ][A-Za-z]+)*$' \
     || die "WAVE_SUB_FAMILIES: a comma list of family names (example: ws,xhttp)"
