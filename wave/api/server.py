@@ -88,7 +88,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b)))
         self._close_hdr()
         self.end_headers()
-        self.wfile.write(b)
+        if getattr(self, "command", "") != "HEAD":
+            self.wfile.write(b)
 
     # Response timing as a real service would show it: a small, slightly skewed pause
     # per answer. The distribution is log-normal (mostly fast, occasionally slower),
@@ -121,12 +122,13 @@ class H(BaseHTTPRequestHandler):
     def _close_hdr(self):
         if self._unread_body():
             self.close_connection = True
+        if self.close_connection:
             self.send_header("Connection", "close")
 
     def _send_now(self, code, obj):
         """same response shape as send(), without the timing jitter"""
         self._responded = True
-        b = b"" if code in (204, 304) else json.dumps(
+        b = b"" if code in (204, 304) or getattr(self, "command", "") == "HEAD" else json.dumps(
             obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -141,7 +143,7 @@ class H(BaseHTTPRequestHandler):
     def send(self, code, obj):
         self._jitter()
         self._responded = True
-        b = b"" if code in (204, 304) else json.dumps(
+        b = b"" if code in (204, 304) or getattr(self, "command", "") == "HEAD" else json.dumps(
             obj if isinstance(obj, dict) else {"ok": False, "error": obj}, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -349,8 +351,8 @@ class H(BaseHTTPRequestHandler):
             detached = getattr(self.server, "_detached", None)
             if detached is not None:
                 detached[id(self.connection)] = self.connection
-            client.settimeout(None)
-            upstream.settimeout(None)
+            client.settimeout(3600)
+            upstream.settimeout(3600)
             self.close_connection = True
             self._responded = True
             threading.Thread(target=_relay_ws, args=(client, upstream, self._ws_sem), daemon=True).start()
@@ -437,7 +439,7 @@ class H(BaseHTTPRequestHandler):
                 return self.static_page(DON_FILES, "text/html; charset=utf-8", DON_FALLBACK)
             if method == "GET" and p.endswith("/donate-config.js"):
                 return self.static_page(DONCFG_FILES, "application/javascript; charset=utf-8", b"/* donate config missing */")
-            if method == "GET" and p.endswith("/healthz"):
+            if method in ("GET", "HEAD") and p.endswith("/healthz"):
                 # deploy healthcheck: 200 only when the real panel answers (never
                 # shows what the panel is). No artificial delay here: the probe has
                 # a hard deadline and a slow health line reads as a dead container.
@@ -445,9 +447,11 @@ class H(BaseHTTPRequestHandler):
                     ok = urllib.request.urlopen(PANEL + DASH, timeout=2).status == 200
                 except Exception:
                     ok = False
+                self.close_connection = True
                 self._send_now(200 if ok else 503, {"status": "ok" if ok else "starting"})
                 return
-            if method == "GET" and p.endswith("/health"):
+            if method in ("GET", "HEAD") and p.endswith("/health"):
+                self.close_connection = True
                 return self.send(200, {"ok": True})
             if method == "GET" and p.endswith("/qr"):
                 # A QR is drawn for exactly the string it is asked for; it reveals
@@ -510,6 +514,9 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         self.dispatch("GET")
 
+    def do_HEAD(self):
+        self.dispatch("HEAD")
+
     def do_POST(self):
         self.dispatch("POST")
 
@@ -539,7 +546,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b)))
         self._close_hdr()
         self.end_headers()
-        self.wfile.write(b)
+        if getattr(self, "command", "") != "HEAD":
+            self.wfile.write(b)
 
     def account(self):
         if (self.headers.get("Transfer-Encoding") or "").strip().lower() not in ("", "identity"):
