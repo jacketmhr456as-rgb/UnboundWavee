@@ -107,19 +107,19 @@ def family_for(size_bias, seed=None):
     """The behaviour family a persona's size bias implies.
 
     The base family is fixed by the persona. A second draw is allowed to move
-    exactly ONE step, and only toward the middle — never away from the persona's
-    own end of the range. That keeps two installs of the same persona different
-    while making a contradiction impossible: a "small" (chat-like) product can
-    never end up with a bulk profile, and a "huge" (CDN-like) one never with a
-    light profile.
+    exactly ONE step, and only for the two middle families, outward toward
+    their nearest end (medium may become light, heavy may become bulk). That
+    keeps two installs of the same persona different while making a
+    contradiction impossible: a "small" (chat-like) product can never end up
+    with a bulk profile, and a "huge" (CDN-like) one never with a light
+    profile.
     """
     base = _BIAS_TO_FAMILY.get(str(size_bias or "medium"), "medium")
     if seed is None:
         return base
     r = _R(seed)
     # The two ends are pinned: a chat-like product stays light, a CDN-like one
-    # stays bulk. Only the two middle families may drift one step, and only
-    # toward the opposite middle — never to an end.
+    # stays bulk. Only the two middle families may drift, one step outward.
     if base == "medium":
         return r.choice(("medium", "medium", "light"))
     if base == "heavy":
@@ -133,6 +133,8 @@ def clamp(family, field, value):
     if rng is None:
         return value
     lo, hi = rng
+    if isinstance(value, bool):
+        return lo          # True is not the number 1 in a stored profile
     try:
         value = float(value)
     except (TypeError, ValueError):
