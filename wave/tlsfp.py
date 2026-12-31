@@ -41,8 +41,18 @@ CIPHER_ORDERS = (
     ("TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"),
 )
-# the exact set Go accepts; anything else makes Caddy refuse the whole config
-GO_CIPHERS = frozenset(x for _ in CIPHER_ORDERS for x in _)
+# the exact set Go accepts; anything else makes Caddy refuse the whole config.
+# Spelled out, NOT derived from CIPHER_ORDERS: deriving it made the defensive
+# filter in fingerprint() a tautology, so a typo'd suite added to a pool
+# above would have passed straight through to Caddy.
+GO_CIPHERS = frozenset((
+    "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+    "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+    "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+    "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+    "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+))
 
 # Elliptic-curve preference. X25519 first is the modern default; P-256 first is
 # what a slightly older build still ships.
