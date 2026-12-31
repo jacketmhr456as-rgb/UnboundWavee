@@ -29,7 +29,11 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Shell syntax
-        run: bash -n runtime/boot.sh start.sh install.sh healthcheck.sh
+        run: |
+          bash -n runtime/boot.sh start.sh install.sh
+          # healthcheck.sh runs under /bin/sh in the image, so it is parsed
+          # by sh here too, not only by bash
+          sh -n healthcheck.sh
 
       - name: healthcheck.sh behaves like a probe
         run: |
@@ -53,12 +57,16 @@ jobs:
           PY
           stub=$!
           trap 'kill "$stub" 2>/dev/null || true' EXIT
-          for i in $(seq 1 30); do curl -fsS -o /dev/null --max-time 1 http://127.0.0.1:18090/healthz && break; sleep 0.5; done
+          ready=0
+          for i in $(seq 1 30); do if curl -fsS -o /dev/null --max-time 1 http://127.0.0.1:18090/healthz; then ready=1; break; fi; sleep 0.5; done
+          [ "$ready" = "1" ] || { echo "healthcheck stub never came up"; exit 1; }
           rm -f /tmp/healthcheck-paths.txt
-          # point the probe at the stub: both lines must be asked, exactly
+          # point the probe at the stub: both lines must be asked, exactly —
+          # no extra path, no missing one, in probe order
           WAVE_HEALTH_PORT=18090 WAVE_ACCOUNT_PORT=18090 sh ./healthcheck.sh
-          grep -qx '/wave-api/healthz' /tmp/healthcheck-paths.txt
-          grep -qx '/healthz' /tmp/healthcheck-paths.txt
+          printf '/wave-api/healthz\n/healthz\n' > /tmp/healthcheck-want.txt
+          cmp /tmp/healthcheck-want.txt /tmp/healthcheck-paths.txt \
+            || { echo "probe asked for:"; cat /tmp/healthcheck-paths.txt; exit 1; }
 
       - name: nginx config (render + nginx -t)
         run: |
@@ -179,7 +187,7 @@ jobs:
             echo "$tok" | grep -q access_token && break
             sleep 3
           done
-          echo "$tok" | grep -q access_token || { echo "admin login through gate failed: $tok"; docker compose -f docker-compose.yml --project-directory . logs --tail 200; curl -s -w "\nhealthz %{http_code}\n" http://127.0.0.1:18081/healthz; docker compose -f docker-compose.yml --project-directory . exec -T unboundwave sh -c "ps aux; ss -tlnp || netstat -tlnp" || true; exit 1; }
+          echo "$tok" | grep -q access_token || { echo "admin login through gate failed: $tok"; docker compose -f docker-compose.yml --project-directory . logs --tail 200; curl -s --max-time 5 -w "\nhealthz %{http_code}\n" http://127.0.0.1:18081/healthz; docker compose -f docker-compose.yml --project-directory . exec -T unboundwave sh -c "ps aux; ss -tlnp || netstat -tlnp" || true; exit 1; }
           echo "compose: read-only rootfs boots, serves, is healthy, admin login works"
           # restart with the same volume: identity (panel path, gate key) must survive
           before="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave sha256sum /var/lib/marzban/wave_identity.json | cut -d' ' -f1)"
@@ -195,21 +203,23 @@ jobs:
           echo "compose: identity stable across restart"
           # panel assets must load with the gate cookie alone (no header):
           # a blank console is exactly this path failing
-          curl -s -c /tmp/cj.txt -H 'Host: ci.example.com' http://127.0.0.1:18081/ -o /dev/null
+          # warm-up only (the jar is not reused): a transient failure here
+          # must not fail the step before the retry loop below even starts
+          curl -s --max-time 10 -c /tmp/cj.txt -H 'Host: ci.example.com' http://127.0.0.1:18081/ -o /dev/null || true
           panel="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave cat /var/lib/marzban/wave_panel.txt | sed 's|https\?://[^/]*||')"
           # retry the WHOLE cookie+asset sequence: retrying only the cookie
           # left a single asset request to race whatever was still settling
           # after the restart
           ck=""; code=""
           for i in $(seq 1 20); do
-            ck="$(curl -sL -D - -H 'Host: ci.example.com' "http://127.0.0.1:18081$panel" -o /dev/null | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | tr -d '\r' | paste -sd';' -)"
+            ck="$(curl -sL --max-time 10 -D - -H 'Host: ci.example.com' "http://127.0.0.1:18081$panel" -o /dev/null | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | tr -d '\r' | paste -sd';' -)"
             if [ -n "$ck" ]; then
-              code="$(curl -s -H "Cookie: $ck" -H 'Host: ci.example.com' -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/wave.js)"
+              code="$(curl -s --max-time 10 -H "Cookie: $ck" -H 'Host: ci.example.com' -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/wave.js)"
               [ "$code" = "200" ] && break
             fi
             sleep 3
           done
-          [ "$code" = "200" ] || { echo "panel asset with gate cookie returned $code cookies=$(echo "$ck" | sed "s/=.*//") panel=$panel status=$(curl -s -o /dev/null -w %{http_code} -H "Host: ci.example.com" http://127.0.0.1:18081$panel)"; docker compose -f docker-compose.yml --project-directory . logs --tail 100; exit 1; }
+          [ "$code" = "200" ] || { echo "panel asset with gate cookie returned $code cookies=$(echo "$ck" | sed "s/=.*//") panel=$panel status=$(curl -s --max-time 5 -o /dev/null -w %{http_code} -H "Host: ci.example.com" http://127.0.0.1:18081$panel)"; docker compose -f docker-compose.yml --project-directory . logs --tail 100; exit 1; }
           echo "compose: panel assets load with gate cookie"
 
       - name: Tear down
