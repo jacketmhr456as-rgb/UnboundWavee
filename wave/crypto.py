@@ -137,7 +137,9 @@ def write_private(path, data, mode=0o600):
                 _os.close(dfd)
         except OSError:
             pass
-    except Exception:
+    except BaseException:
+        # BaseException, not Exception: a KeyboardInterrupt/SystemExit
+        # mid-write otherwise left the secret sitting in the tmp file
         try:
             _os.unlink(tmp)
         except OSError:
