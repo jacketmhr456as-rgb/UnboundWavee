@@ -92,9 +92,9 @@ METHODS = [
     ("TROJAN WS",         "📦 Batch",   "random",     "http/1.1", "strong"),  # 7
     ("VLESS HTTPUPGRADE", "⚡ Control",       "chrome",     "http/1.1", ""),        # 8
     ("VLESS HTTPUPGRADE", "🌠 Sync",          "ios",        "http/1.1", "light"),   # 9
-    ("VMESS XHTTP",       "🔐 Secure Stream",    "chrome",     "h2,http/1.1", ""),     # 10 (encrypted XHTTP packet-up)
+    ("VMESS XHTTP",       "🔐 Secure Stream",    "chrome",     "http/1.1", ""),     # 10 (encrypted XHTTP packet-up)
     ("VLESS HTTPUPGRADE", "🌌 Secure Sync",          "firefox",    "http/1.1", ""),        # 11 (upgrade: no per-request time cap on the edge)
-    ("VMESS XHTTP SU",    "🛡 Secure Tunnel",    "firefox",    "h2,http/1.1", ""),     # 12 (encrypted XHTTP stream-up)
+    ("VMESS XHTTP SU",    "🛡 Secure Tunnel",    "firefox",    "http/1.1", ""),     # 12 (encrypted XHTTP, second endpoint shape)
 ]
 # 🔁 Mux (only in apps that get the full Xray JSON: v2rayNG, v2rayN, Streisand, Happ; sing-box / Clash ignore it):
 #    new connections reuse an open tunnel -> no new handshake to Amsterdam -> pages and the in-app test answer faster.
@@ -202,7 +202,7 @@ def _wanted(tag):
     path = PATHS.get(tag)
     if not path:
         return []
-    alpn = "h2,http/1.1" if tag in XH_TAGS else "http/1.1"
+    alpn = "http/1.1"   # XHTTP too: h2 makes an auto client pick stream-up, which dies at the HTTP/1.1 edge hop
     out = []
     n = lambda r: name(r, tag)
     if HAS_RAILWAY_DOMAIN and tag in tunnel_tags():
@@ -297,7 +297,7 @@ def plan_12():
             alt = next((x for x in _fallback_of(t) if x in AVAILABLE), None)
             if not alt:
                 continue
-            t, alpn = alt, ("h2,http/1.1" if alt in XH_TAGS else "http/1.1")   # WebSocket / HTTPUpgrade through Railway = http/1.1 only
+            t, alpn = alt, "http/1.1"   # everything through the edge = http/1.1 only (see _wanted)
             taken = [((x[0] or LOCKED_TAG), x[2], x[4]) for x in METHODS] + [(o[0], o[2], o[4]) for o in out]
             if (t, fp, prof) in taken:         # moved onto a transport that already has this exact setup: keep it a different config
                 fp = next((f for f in ("android", "safari", "edge", "firefox", "ios", "chrome", "random") if (t, f, prof) not in taken), "android")
