@@ -40,6 +40,8 @@ def password_problem(pw):
         return "password_required"
     if len(pw.strip()) < MIN_PASSWORD or len(pw) < MIN_PASSWORD:
         return "password_too_short"
+    if "\x00" in pw:
+        return "password_bad_chars"   # bcrypt stops at NUL: the rest would not count
     try:
         pw_bytes = len(pw.encode("utf-8"))
     except UnicodeEncodeError:
@@ -103,11 +105,13 @@ def panel_login(username, password):
     except (UnicodeEncodeError, ValueError):
         return None
     try:
-        r = urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin/token", data=data), timeout=10)
-        tok = json.loads(r.read(65536)).get("access_token")
+        with urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin/token", data=data), timeout=10) as r:
+            tok = json.loads(r.read(65536)).get("access_token")
         return tok if isinstance(tok, str) and tok else None
     except urllib.error.HTTPError as e:
-        if e.code in (400, 401, 403, 422):
+        code = e.code
+        e.close()
+        if code in (400, 401, 403, 422):
             return None
         raise PanelDown()          # 5xx = panel trouble, never counted as a wrong password
     except Exception:
@@ -146,12 +150,12 @@ def blocked(key):
 def failed(key):
     with _lock:
         now = time.time()
-        if len(_fails) > 5000:      # never grows without limit
+        if len(_fails) > 5000:      # prune expired only: evicting a live entry
             for k in [k for k, v in _fails.items() if not v or now - v[-1] >= 300]:
-                _fails.pop(k, None)
-            while len(_fails) > 5000:   # hard cap: prune oldest, rotating names must not pin memory
-                _fails.pop(min(_fails, key=lambda k: _fails[k][-1] if _fails[k] else 0), None)
-        _fails.setdefault(key, []).append(now)
+                _fails.pop(k, None)  # would release an active lock a spray caused
+        lst = _fails.setdefault(key, [])
+        lst.append(now)
+        del lst[:-60]               # thresholds top out at 50; older stamps decide nothing
 
 
 class _RenameAbort(Exception):
@@ -211,13 +215,24 @@ def change_account(body, ip="?"):
     # A reseller whose panel is disabled or expired must not be able to mint a fresh
     # token by changing its own password: that path skipped the gate entirely. The
     # register is the authority, the same one the gate reads.
-    try:
+    def register_block():
         from wave.api.resellers import rs_load, rs_meta, rs_state
         reg = rs_load()
-        if cu in reg:
-            st = rs_state(rs_meta(reg, cu))
-            if st != "active":
-                return 403, "reseller_" + st
+        if cu not in reg:
+            return None
+        st = rs_state(rs_meta(reg, cu))
+        if st == "active":
+            return None
+        # an orphan record for an admin since promoted to sudo (the watcher
+        # prunes it within 30s) must not lock the owner out of its own panel
+        with GetDB() as db:
+            a = db.query(Admin).filter(Admin.username == cu).first()
+        return None if a is not None and a.is_sudo else st
+
+    try:
+        st = register_block()
+        if st:
+            return 403, "reseller_" + st
     except Exception as e:
         # FAIL CLOSED. A register that cannot be read must not be read as "this
         # caller is the owner": the check exists precisely to stop a disabled or
@@ -261,9 +276,9 @@ def change_account(body, ip="?"):
         # re-check under the lock: the panel may have been disabled while the
         # current password was being verified above
         try:
-            reg = rs_load()
-            if cu in reg and rs_state(rs_meta(reg, cu)) != "active":
-                return 403, "reseller_" + rs_state(rs_meta(reg, cu))
+            st = register_block()
+            if st:
+                return 403, "reseller_" + st
         except Exception as e:
             print(f"[account] register unreadable, refusing the change: {e}", flush=True)
             return 503, "network"
