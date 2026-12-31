@@ -17,6 +17,7 @@ out. It is deliberately a *file-producing* module: nothing here runs at request
 time, so it cannot slow a page down.
 """
 import hashlib
+import re
 import secrets
 
 # robots.txt policy: how generous a real product site is
@@ -68,7 +69,8 @@ def valid(s):
         and isinstance(s.get("robots_disallow_common"), bool)
         and isinstance(s.get("robots_named_bots"), bool)
         and s.get("changefreq") in ("daily", "weekly", "monthly")
-        and isinstance(s.get("security_valid_days"), int) and 30 <= s["security_valid_days"] <= 3650
+        and isinstance(s.get("security_valid_days"), int) and not isinstance(s.get("security_valid_days"), bool)
+        and 30 <= s["security_valid_days"] <= 3650
         and isinstance(s.get("well_known"), bool)
     )
 
@@ -81,6 +83,15 @@ def robots_txt(s, domain, disallow_paths):
     "disallow" list never names a config path: a robots file is public and would
     point a scanner straight at them.
     """
+    if not isinstance(s, dict):
+        s = {}
+    # domain/paths land in a public text file verbatim: a newline in either
+    # would forge extra robots directives, so only hostname/path shapes pass
+    if not isinstance(domain, str) or not re.fullmatch(
+            r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", domain or ""):
+        domain = ""
+    disallow_paths = [p for p in (disallow_paths or [])
+                      if isinstance(p, str) and re.fullmatch(r"/[A-Za-z0-9/_.-]*", p)]
     lines = ["User-agent: *"]
     if s.get("robots_allow_all"):
         lines.append("Allow: /")
