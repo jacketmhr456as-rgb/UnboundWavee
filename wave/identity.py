@@ -270,10 +270,9 @@ def _valid_h2shape(c):
 
 
 def _valid_uashape(c):
-    u = c.get("uashape") if isinstance(c.get("uashape"), dict) else {}
-    return bool(u.get("vary") and u.get("page_cache") and u.get("crawler_cache")
-                and isinstance(u.get("accept_ch"), str)
-                and u.get("mobile_cache"))
+    # strict allowlist: these strings are templated into nginx add_header
+    # directives, so any truthy string used to pass and be exported verbatim
+    return _uashape.valid(c.get("uashape"))
 
 
 def _valid_beacon(c):
@@ -697,6 +696,11 @@ try:
     # the transport shape the runtime helpers read (runtime_build.py, route_sync.py)
     write_private(RUN_DIR + "/transport.json",
                   json.dumps(cfg.get("transport") or {}, ensure_ascii=False), 0o600)
+    # the per-config fingerprint/fragment draw route_sync.py reads: it was
+    # never written, so route_sync always saw an empty seed and every
+    # install handed out the same fingerprint spellings in the same order
+    write_private(RUN_DIR + "/txshape.json",
+                  json.dumps(cfg.get("txshape") or {}, ensure_ascii=False), 0o600)
 except Exception as e:                       # noqa: BLE001 - the exports below still work
     print(f"[wave] note: runtime copy not written ({e})", file=sys.stderr)
 
@@ -742,6 +746,7 @@ env = {
     "WAVE_ROBOTS_BOTS": "1" if (cfg.get("crawlshape") or {}).get("robots_named_bots", False) else "0",
     "WAVE_CHANGEFREQ": (cfg.get("crawlshape") or {}).get("changefreq", "weekly"),
     "WAVE_SECURITY_DAYS": str((cfg.get("crawlshape") or {}).get("security_valid_days", 365)),
+    "WAVE_WELL_KNOWN": "1" if (cfg.get("crawlshape") or {}).get("well_known", True) else "0",
     "WAVE_ASSET_CACHE": _cacheshape.asset_cache_header(cfg.get("cacheshape") or {}),
     "WAVE_FEED_TTL": str((cfg.get("cacheshape") or {}).get("feed_ttl", 86400)),
     "WAVE_ETAG": (cfg.get("cacheshape") or {}).get("etag", "on"),
