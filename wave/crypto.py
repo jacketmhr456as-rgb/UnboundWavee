@@ -25,7 +25,11 @@ LEGACY_MAGIC = b"ENCS"
 
 
 def key_from(env_name="BUNDLE_KEY", key_file="bundle.key"):
-    k = os.environ.get(env_name) or ""
+    # stripped like the key file below: a blank/whitespace env value is "not
+    # set" (deploy panels pass it for unset vars) and must fall through to
+    # the file/default instead of becoming the key itself, and surrounding
+    # whitespace from a copy-paste must not silently change the key
+    k = (os.environ.get(env_name) or "").strip()
     if not k:
         for p in (key_file, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", key_file)):
             try:
