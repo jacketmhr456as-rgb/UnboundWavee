@@ -6,8 +6,10 @@ Modules:
     config    shared environment helpers (WAVE_* names)
     identity  per-install identity: secret paths, cookie key, subscription path, persona pick
     linkpath  per-deploy endpoint path shape
-    webprofile / transport / healing / adminshape
-              per-deploy header, transport, self-healing and console shapes
+    webprofile / transport / healing / adminshape / edge / tlsfp / beacon
+              per-deploy header, transport, self-healing, console, edge-profile,
+              TLS-handshake and page-view-beacon shapes
+    httpnorm  realtime response header contract checker
     timing    per-answer latency rhythm
     visuals   generated artwork for the website
     site      decoy website generator driven by the chosen persona
