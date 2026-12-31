@@ -99,13 +99,23 @@ class PanelDown(Exception):
     pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+# loopback panel: never through an env proxy (the password would transit
+# it) and never follow a redirect away from the panel
+_PANEL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
 def panel_login(username, password):
     try:
         data = urllib.parse.urlencode({"username": username, "password": password, "grant_type": "password"}).encode()
     except (UnicodeEncodeError, ValueError):
         return None
     try:
-        with urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin/token", data=data), timeout=10) as r:
+        with _PANEL_OPENER.open(urllib.request.Request(PANEL + "/api/admin/token", data=data), timeout=10) as r:
             tok = json.loads(r.read(65536)).get("access_token")
         return tok if isinstance(tok, str) and tok else None
     except urllib.error.HTTPError as e:
@@ -215,18 +225,19 @@ def change_account(body, ip="?"):
     # A reseller whose panel is disabled or expired must not be able to mint a fresh
     # token by changing its own password: that path skipped the gate entirely. The
     # register is the authority, the same one the gate reads.
-    def register_block():
+    def register_block(name=None):
+        name = cu if name is None else name
         from wave.api.resellers import rs_load, rs_meta, rs_state
         reg = rs_load()
-        if cu not in reg:
+        if name not in reg:
             return None
-        st = rs_state(rs_meta(reg, cu))
+        st = rs_state(rs_meta(reg, name))
         if st == "active":
             return None
         # an orphan record for an admin since promoted to sudo (the watcher
         # prunes it within 30s) must not lock the owner out of its own panel
         with GetDB() as db:
-            a = db.query(Admin).filter(Admin.username == cu).first()
+            a = db.query(Admin).filter(Admin.username == name).first()
         return None if a is not None and a.is_sudo else st
 
     try:
@@ -336,6 +347,22 @@ def change_account(body, ip="?"):
         if tok:
             break
         time.sleep(0.5)
+    if tok:
+        # The locks are released and panel_login bypasses the gate's login
+        # check: a panel disabled/expired (or a register gone unreadable)
+        # after the commit must not receive the fresh token minted here.
+        # The change itself already committed, so report success with no
+        # token rather than an error the caller would retry with the old
+        # password. A disable landing after this check still kills the
+        # token: its strict session kill is one second ahead of issuance.
+        try:
+            if register_block(nu):
+                tok = None
+        except Exception as e:
+            print(f"[account] register unreadable after change, withholding token: {e}", flush=True)
+            tok = None
+    with _lock:
+        _fails.pop(key, None)   # a proven current password clears its own counter
     try:
         from wave.api.resellers import who_cache_clear
         who_cache_clear()   # old tokens must not stay valid in the gate cache
