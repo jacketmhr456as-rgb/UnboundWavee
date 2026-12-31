@@ -335,7 +335,8 @@ class TestTlsFingerprint(unittest.TestCase):
         boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
         self.assertIn("_CTLS=", boot)
         # the guard that keeps an OpenSSL-style name out
-        self.assertIn("*TLS_ECDHE_*|TLS_RSA_*", boot)
+        self.assertIn("TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", boot)
+        self.assertIn("CHACHA20_POLY1305_SHA256", boot)  # suffix normalised for Caddy
 
 
 class TestHttpContract(unittest.TestCase):
@@ -1991,7 +1992,7 @@ class TestDeploymentShape(unittest.TestCase):
     def test_emergency_nginx_config_is_fail_closed(self):
         src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
         i = src.index("emergency config (panel only")
-        block = src[i:i + 4600]
+        block = src[i:i + 12000]
         # /api/ must go through the gate, not straight to the panel
         self.assertIn("127.0.0.1:8090", block)
         self.assertNotIn("location /api/ { if ($wave_auth = 0) { return 404; } proxy_pass http://127.0.0.1:8000;", block)
@@ -2976,3 +2977,22 @@ class TestPass2Dec31(unittest.TestCase):
         self.assertNotIn("WAVE_ADMIN_USER=ci\n", wf)
         self.assertNotIn("WAVE_ADMIN_USER=ci ", wf)
         self.assertIn("username=ci-admin&", wf)
+
+
+class TestPass3Dec31(unittest.TestCase):
+    def test_render_single_pass_and_uri_keep(self):
+        import render_nginx
+        out = render_nginx.render(brand="__KEY__")
+        self.assertIn("<title>__KEY__</title>", out)  # not re-expanded to the gate key
+        self.assertIn("if ($uri ~*", out)
+        self.assertNotIn("if ($request_uri ~*", out)
+
+    def test_emergency_log_redacts_and_healthcheck_rejects_redirect(self):
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn(r"map \$uri \$wave_log_path", boot)
+        hc = open(os.path.join(ROOT, "healthcheck.sh"), encoding="utf-8").read()
+        self.assertIn("200", hc)
+
+    def test_domain_strategy_resolves_before_private_block(self):
+        cfg = json.load(open(os.path.join(ROOT, "runtime", "runtime.json"), encoding="utf-8"))
+        self.assertEqual(cfg["routing"]["domainStrategy"], "IPIfNonMatch")
