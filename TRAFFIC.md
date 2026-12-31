@@ -52,8 +52,8 @@ the smallest honest version: `site.js` sends one beacon per page view (via
 `sendBeacon`, a `keepalive` fetch otherwise) carrying a timestamp and the page
 path — and nothing that could identify a visitor. The endpoint is a per-deploy
 route that answers `204` from nginx itself: it stores no body, proxies nowhere,
-has no cookie and no third-party destination. A decoy that collected real data
-would stop being a decoy.
+has no cookie and no third-party destination. A public page that collected real
+visitor data would stop being an ordinary public page.
 
 ## The site content (per deploy)
 
