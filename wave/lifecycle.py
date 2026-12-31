@@ -93,13 +93,15 @@ def valid(s):
     """Values a running nginx accepts."""
     if not isinstance(s, dict):
         return False
+    def _int(v, lo, hi):
+        return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
     return bool(
-        isinstance(s.get("client_body_timeout"), int) and 5 <= s["client_body_timeout"] <= 600
-        and isinstance(s.get("client_header_timeout"), int) and 5 <= s["client_header_timeout"] <= 600
-        and isinstance(s.get("send_timeout"), int) and 5 <= s["send_timeout"] <= 600
+        _int(s.get("client_body_timeout"), 5, 600)
+        and _int(s.get("client_header_timeout"), 5, 600)
+        and _int(s.get("send_timeout"), 5, 600)
         and isinstance(s.get("reset_timedout"), bool)
-        and isinstance(s.get("upstream_idle"), int) and 60 <= s["upstream_idle"] <= 3600
-        and isinstance(s.get("proxy_read_timeout"), int) and 60 <= s["proxy_read_timeout"] <= 86400
-        and isinstance(s.get("tcp_keepalive_idle"), int) and 5 <= s["tcp_keepalive_idle"] <= 600
-        and isinstance(s.get("tcp_keepalive_interval"), int) and 1 <= s["tcp_keepalive_interval"] <= 300
+        and _int(s.get("upstream_idle"), 60, 3600)
+        and _int(s.get("proxy_read_timeout"), 60, 86400)
+        and _int(s.get("tcp_keepalive_idle"), 5, 600)
+        and _int(s.get("tcp_keepalive_interval"), 1, 300)
     )
