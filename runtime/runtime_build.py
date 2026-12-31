@@ -210,15 +210,17 @@ def _range_shift(rng, factor, add=1):
 
 
 def _scale_window(win, lo_f, hi_f):
-    """Scale both ends of a "lo-hi" padding window (guarded: lo < hi, 20..20000)."""
+    """Scale both ends of a "lo-hi" padding window (guarded: lo < hi, 20..10000,
+    the same ceiling the XPAD clamp below applies: a scaled window past it made
+    Xray refuse the config and the fallback dropped BOTH XHTTP inbounds)."""
     try:
         lo, hi = (int(x) for x in str(win or "").split("-")[:2])
     except (TypeError, ValueError):
         return win
-    lo = max(20, min(20000, int(lo * lo_f)))
-    hi = max(20, min(20000, int(hi * hi_f)))
+    lo = max(20, min(10000, int(lo * lo_f)))
+    hi = max(20, min(10000, int(hi * hi_f)))
     if lo >= hi:
-        hi = min(20000, lo + 40)
+        hi = min(10000, lo + 40)
         lo = max(20, hi - 40)
     return f"{lo}-{hi}"
 
@@ -266,6 +268,11 @@ if os.environ.get("WAVE_FAST", "1") != "0":
         _phi = int(_phi * 0.8)
     else:                                  # mostly small with a rare burst
         _phi = max(_phi, _plo + 200)
+    # the jitter runs AFTER the clamp above, so re-clamp: _phi * 1.6 pushed a
+    # valid 8000-10000 window to 16000, and the narrower branch could invert a
+    # tiny window (20-21 -> 40-16)
+    _phi = max(21, min(10000, _phi))
+    _plo = max(20, min(_phi - 1, _plo))
     XPAD = f"{_plo}-{_phi}"
 
     if XH and ver >= (24, 11, 0) and marzban_knows("xhttp"):
@@ -280,13 +287,16 @@ if os.environ.get("WAVE_FAST", "1") != "0":
         # request mix keeps that "page load, pause, page load" rhythm instead of a
         # flat stream that a traffic analyser reads as a tunnel.
         _burst = (_persona or {}).get("burst")
-        if isinstance(_burst, (list, tuple)) and len(_burst) >= 3 and isinstance(_burst[2], (int, float)):
+        if isinstance(_burst, (list, tuple)) and len(_burst) >= 3 and isinstance(_burst[2], (int, float)) \
+                and not isinstance(_burst[2], bool):
             _parts = str(XMUX.get("maxConcurrency", "4-8")).split("-")[:2]
             try:
                 lo, hi = int(_parts[0]), int(_parts[1])
             except (ValueError, IndexError):
                 lo, hi = 4, 8
-            big = _burst[2]                                   # share of large fetches
+            # share of large fetches, clamped to 0..1: NaN/inf/huge values from
+            # a malformed persona crashed int() and took the whole builder down
+            big = min(1.0, max(0.0, float(_burst[2])))
             hi = max(hi, 4 + int(big * 16))                   # heavy personas burst more
             lo = max(2, min(lo, hi - 1))
             XMUX["maxConcurrency"] = f"{lo}-{hi}"
