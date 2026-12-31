@@ -37,16 +37,16 @@ def render(tpl_path=None, **over):
                '  if ($host != "ci.example.com") { set $wave_bad_host 1; }\n'
                '  if ($host = "") { set $wave_bad_host 0; }\n'
                '  set $wave_keep 0;\n'
-               '  if ($request_uri ~* "^(/($|\\?)|(/healthz|/assets/|/link/e2338768e3c5/))") { set $wave_keep 1; }\n'
+               '  if ($uri ~* "^(/($|\\?)|(/healthz|/assets/|/link/e2338768e3c5/))") { set $wave_keep 1; }\n'
                '  if ($wave_keep = 1) { set $wave_bad_host 0; }\n'
                '  if ($wave_bad_host = 1) {\n'
                '    return 301 https://ci.example.com$request_uri;\n'
                '  }')}
     for k, p in zip(("CORE", "V", "M", "T", "U", "X", "S"), PATHS):
         rep[f"__P_{k}__"] = p
-    for k, v in rep.items():
-        t = t.replace(k, v)
-    left = re.findall(r"__[A-Za-z0-9_]+__", t)
+    # single pass: a value containing another placeholder name must not re-expand
+    t = re.sub(r"__[A-Z0-9_]+__", lambda m: rep.get(m.group(0), m.group(0)), t)
+    left = [x for x in re.findall(r"__[A-Za-z0-9_]+__", t) if x not in rep]
     if left:
         raise AssertionError(f"nginx template has unknown placeholders: {left}")
     return t
