@@ -9,7 +9,15 @@
 #     so the one-liner above needs no extra variable. Set WAVE_INNER_PORT explicitly for odd setups.
 services:
   unboundwave:
-    build: .
+    build:
+      context: .
+      args:
+        # the bundle key must reach BOTH sides: build encrypts with it,
+        # hydrate (runtime pass-through below) decrypts with it. Either
+        # side alone crash-loops or silently falls back to the public key.
+        - BUNDLE_KEY=${BUNDLE_KEY:-}
+        - WAVE_VPS_CADDY=${WAVE_VPS_CADDY:-1}
+        - WAVE_CADDY_UNVERIFIED=${WAVE_CADDY_UNVERIFIED:-0}
     image: unboundwave:local
     container_name: unboundwave
     restart: always
@@ -41,6 +49,9 @@ services:
       - WAVE_PANEL_PATH
       - WAVE_SUB_FAMILIES
       - WAVE_HTTP3
+      - WAVE_REALITY_SNI
+      - BUNDLE_KEY
+      - BUNDLE_ALLOW_LEGACY
     ports:
       # vps: the public port maps to itself; edge: the public port maps to nginx's 8080.
       # The inner port defaults to the public port so both documented one-liners work
