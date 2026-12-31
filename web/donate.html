@@ -315,7 +315,7 @@ window.__jdFail = function (e) {
     C.forEach(function (c) { if (c && window.WaveAddr && WaveAddr.check(c.kind, c.address)) h += '<div style="margin:12px 0;padding:14px;border-radius:12px;border:1px solid rgba(128,128,128,.3)"><b>' + es(c.symbol) + " · " + es(c.network) + (c.standard ? " (" + es(c.standard) + ")" : "") + '</b><div dir="ltr" style="font-family:monospace;word-break:break-all;user-select:all;margin-top:6px">' + es(c.address) + "</div></div>"; });
     v.innerHTML = __T('<div style="max-width:640px;margin:40px auto;padding:0 18px"><p>نمایش کامل بارگذاری نشد؛ نسخه‌ی ساده و امن آدرس‌ها:</p>') + h + "</div>"; } catch (x) {}
 };
-window.addEventListener("error", function (ev) { if (!document.querySelector("#app .addr")) window.__jdFail(ev.error || ev.message); });
+window.addEventListener("error", function (ev) { if (!document.querySelector("#app .addr, #app .detail")) window.__jdFail(ev.error || ev.message); });
 /* address validators: real checksums, no network calls */
 var WaveAddr = (function () {
   // ---- keccak-256 (for EIP-55 checksums of BNB / ETH / USDT addresses)
@@ -439,7 +439,7 @@ var WaveAddr = (function () {
     return crc === (b[34] << 8 | b[35]);
   }
   var BY = { evm: evm, btc: btc, tron: tron, ton: ton };
-  return { check: function (kind, a) { try { return !!(BY[kind] && BY[kind](String(a || "").trim())); } catch (e) { return false; } }, keccak256: keccak256 };
+  return { check: function (kind, a) { try { return !!(Object.prototype.hasOwnProperty.call(BY, kind) && BY[kind](String(a || "").trim())); } catch (e) { return false; } }, keccak256: keccak256 };
 })();
 
 /* WaveQR: tiny offline QR encoder (byte mode, ECC M, v1-10) -> SVG */
@@ -550,18 +550,18 @@ var WaveCoinIcon = {
     if (!b) b = '<circle cx="16" cy="16" r="16" fill="' + c.color + '"/><text x="16" y="20.3" font-size="9" font-weight="700" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif">' + esc(c.symbol.slice(0, 4)) + "</text>";
     return '<svg viewBox="0 0 32 32" aria-hidden="true">' + b + "</svg>"; }
   /* WAVE Care validation: an invalid entry is never displayed */
-  var KNOWN = { evm: 1, btc: 1, tron: 1, ton: 1 }, PREFIX = { evm: /^0x/, btc: /^(bc1|[13])/, tron: /^T/, ton: /^[EU]Q/ };
-  function clean(raw) { var out = [], issues = [], seen = {};
+  var KNOWN = { evm: 1, btc: 1, tron: 1, ton: 1 }, PREFIX = { evm: /^0x/, btc: /^(bc1|BC1|[13])/, tron: /^T/, ton: /^[EU]Q/ };
+  function clean(raw) { var out = [], issues = [], seen = Object.create(null);
     (raw && Array.isArray(raw.coins) ? raw.coins : []).forEach(function (c, i) { var why = "";
       if (!c || typeof c !== "object") why = __T("ساختار نامعتبر");
       else if (!/^[a-z0-9_-]{2,16}$/.test(c.id || "") || seen[c.id]) why = __T("شناسه تکراری یا نامعتبر");
-      else if (!KNOWN[c.kind]) why = __T("نوع شبکه ناشناخته");
-      else if (typeof c.address !== "string" || c.address !== c.address.trim() || !PREFIX[c.kind].test(c.address)) why = __T("آدرس با شبکه هم‌خوانی ندارد");
-      else if (!window.WaveAddr || !WaveAddr.check(c.kind, c.address)) why = __T("چک‌سام آدرس نامعتبر است");
+      else if (!Object.prototype.hasOwnProperty.call(KNOWN, c.kind)) why = __T("نوع شبکه ناشناخته");
+      else if (typeof c.address !== "string" || !PREFIX[c.kind].test(c.address.trim())) why = __T("آدرس با شبکه هم‌خوانی ندارد");
+      else if (!window.WaveAddr || !WaveAddr.check(c.kind, c.address.trim())) why = __T("چک‌سام آدرس نامعتبر است");
       else if (!c.network || !c.symbol || !c.name) why = __T("اطلاعات شبکه ناقص است");
-      if (c && typeof c === "object") { var id = /^[a-z0-9_-]{2,16}$/.test(c.id || "") && !seen[c.id] ? c.id : "x" + i; seen[id] = 1;
+      if (c && typeof c === "object") { var id = /^[a-z0-9_-]{2,16}$/.test(c.id || "") && !seen[c.id] ? c.id : "x" + i; while (seen[id]) id += "x"; seen[id] = 1;
         out.push(Object.freeze({ id: id, name: String(c.name || "?"), symbol: String(c.symbol || "?").toUpperCase(), network: String(c.network || ""), standard: String(c.standard || ""), kind: c.kind,
-          color: /^#[0-9a-f]{6}$/i.test(c.color || "") ? c.color : "#c9ae78", address: String(c.address || ""), ok: !why, why: why })); }
+          color: /^#[0-9a-f]{6}$/i.test(c.color || "") ? c.color : "#c9ae78", address: typeof c.address === "string" ? c.address.trim() : "", ok: !why, why: why })); }
       if (why) issues.push({ i: i, sym: c && c.symbol, why: why }); });
     return { coins: Object.freeze(out), issues: issues }; }
   function chunks(a) { var p = [], s = a.indexOf("0x") === 0 ? 2 : 0; if (s) p.push("0x"); for (var i = s; i < a.length; i += 4) p.push(a.slice(i, i + 4)); return p; }
@@ -576,7 +576,7 @@ var WaveCoinIcon = {
   var CFG = window.WAVE_DONATE || {}, D = J.clean(CFG), S = J.st = { cfg: CFG, coins: D.coins, issues: D.issues, good: D.coins.filter(function (c) { return c.ok; }), cur: null, mode: "", copyMode: "auto" };
   if (D.issues.length && window.console) console.warn("[WAVE Care] hidden entries:", D.issues);
   J.byId = function (id) { for (var i = 0; i < S.coins.length; i++) if (S.coins[i].id === id) return S.coins[i]; return null; };
-  J.nets = function () { var m = {}; S.good.forEach(function (c) { m[J.netFull(c)] = 1; }); return Object.keys(m).length; };
+  J.nets = function () { var m = Object.create(null); S.good.forEach(function (c) { m[J.netFull(c)] = 1; }); return Object.keys(m).length; };
   /* theme */
   J.theme = function (t, save) { if (t !== "light" && t !== "dark") t = "dark"; root.setAttribute("data-theme", t); var m = $('meta[name="theme-color"]'); if (m) m.content = t === "dark" ? "#0a0b0d" : "#f4f3ef";
     $$(".thm").forEach(function (b) { b.innerHTML = ic(t === "dark" ? "sun" : "moon"); b.setAttribute("aria-label", t === "dark" ? __T("تم روشن") : __T("تم تیره")); });
@@ -616,13 +616,13 @@ var WaveCoinIcon = {
     J.sheet(__T("کپی دستی آدرس ") + c.symbol, __T('<p style="margin-bottom:10px">مرورگر اجازه‌ی کپی خودکار نداد. متن زیر را نگه دارید و Copy را بزنید.</p><textarea class="mantx mono" readonly dir="ltr" spellcheck="false"></textarea>'));
     var ta = document.querySelector("#sheet .mantx"); ta.value = c.address; setTimeout(function () { try { ta.focus(); ta.select(); ta.setSelectionRange(0, c.address.length); } catch (e) {} }, 80);
     J.toast(__T("کپی خودکار مجاز نبود؛ آدرس آماده‌ی کپی دستی است"), true); };
-  J.copyNet = function () { var c = S.cur; return J.copyText(J.netFull(c)).then(function (ok) { J.toast(ok ? __T("نام شبکه کپی شد: ") + J.netFull(c) : __T("کپی نشد"), !ok); return ok; }); };
+  J.copyNet = function () { var c = S.cur; if (!c) return Promise.resolve(false); return J.copyText(J.netFull(c)).then(function (ok) { J.toast(ok ? __T("نام شبکه کپی شد: ") + J.netFull(c) : __T("کپی نشد"), !ok); return ok; }); };
   /* clipboard-hijack verification */
   J.match = function (c, v) { var x = String(v || "").replace(/\s+/g, ""); if (!x) return null;
-    if (c.kind === "evm" ? (x === c.address || x === c.address.toLowerCase() || x === "0x" + c.address.slice(2).toUpperCase()) : x === c.address) return { ok: true };
-    var other = S.good.filter(function (o) { return o.address !== c.address && (o.kind === "evm" ? o.address.toLowerCase() === x.toLowerCase() : o.address === x); })[0], i = 0; while (i < x.length && x[i] === c.address[i]) i++;
+    if (c.kind === "evm" ? x.toLowerCase() === c.address.toLowerCase() : x === c.address) return { ok: true };
+    var other = S.good.filter(function (o) { return o.address.toLowerCase() !== c.address.toLowerCase() && (o.kind === "evm" ? o.address.toLowerCase() === x.toLowerCase() : o.address === x); })[0], i = 0; while (i < x.length && x[i] === c.address[i]) i++;
     return { ok: false, other: other, at: i + 1 }; };
-  J.verify = function (box, v) { var c = S.cur, r = box.querySelector(".vres"), m = J.match(c, v);
+  J.verify = function (box, v) { var c = S.cur; if (!c || !box) return; var r = box.querySelector(".vres"); if (!r) return; var m = J.match(c, v);
     if (!m) { r.className = "vres"; r.innerHTML = ""; return; }
     if (m.ok) { r.className = "vres show good"; r.innerHTML = ic("shield") + __T("<span>کاملاً مطابق است. می‌توانید روی شبکه‌ی ") + esc(J.netFull(c)) + __T(" ارسال کنید.</span>"); return; }
     r.className = "vres show bad"; r.innerHTML = ic("alert") + "<span>" + (m.other ? __T("این آدرس مربوط به ") + esc(m.other.symbol) + __T(" است، نه ") + esc(c.symbol) + "." : __T("مطابقت ندارد (از کاراکتر <b class=\"ltr\">") + m.at + __T("</b>). ارسال نکنید و دوباره از همین صفحه کپی کنید.")) + "</span>"; };
@@ -724,7 +724,7 @@ var WaveCoinIcon = {
     okx: ["okx", "او کی ایکس"], ir: ["نوبیتکس", "nobitex", "والکس", "wallex", "رمزینکس", "ramzinex", "اکسیر", "excoino", "bitpin", "بیت پین", "آبان تتر", "abantether", "صرافی ایرانی"], tg: ["telegram wallet", "ولت تلگرام", "کیف پول تلگرام", "wallet تلگرام"] };
   function ent(map, text, toks) { var best = null, bs = 0; Object.keys(map).forEach(function (k) { map[k].forEach(function (w) { var s = hit(text, toks, w); if (w.length <= 3 && s < (/[a-z]/.test(w) ? 1 : .9)) s = 0; if (s > bs) { bs = s; best = k; } }); }); return bs >= .75 ? best : null; }
   /* address-like tokens inside any sentence */
-  function addrs(raw) { var m = String(raw || "").match(/0x[0-9a-fA-F]{20,}|bc1[02-9ac-hj-np-z]{8,}|[13][1-9A-HJ-NP-Za-km-z]{25,34}|T[1-9A-HJ-NP-Za-km-z]{25,40}|[EU]Q[A-Za-z0-9_-]{30,}/g); return m || []; }
+  function addrs(raw) { var m = String(raw || "").match(/0x[0-9a-fA-F]{20,}|(?:bc1[02-9ac-hj-np-z]{8,}|BC1[02-9AC-HJ-NP-Z]{8,})|[13][1-9A-HJ-NP-Za-km-z]{25,34}|T[1-9A-HJ-NP-Za-km-z]{25,40}|[EU]Q[A-Za-z0-9_-]{30,}/g); return m || []; }
   function pos(map, k, text) { var b = 1e9; map[k].forEach(function (w) { var i = text.indexOf(norm(w)); if (i >= 0 && i < b) b = i; }); return b; }
   function entAll(map, text, toks) { return Object.keys(map).filter(function (k) { return map[k].some(function (w) { var s = hit(text, toks, w); if (w.length <= 3 && s < (/[a-z]/.test(w) ? 1 : .9)) s = 0; return s >= .75; }); }).sort(function (x, y) { return pos(map, x, text) - pos(map, y, text); }); }
   J.nlu = { coins: function (t, k) { return entAll(COIN, t, k); }, norm: norm, lev: lev, hit: hit, coin: function (t, k) { return ent(COIN, t, k); }, net: function (t, k) { return ent(NET, t, k); }, wallet: function (t, k) { return ent(WALLET, t, k); }, addrs: addrs };
@@ -744,7 +744,7 @@ var WaveCoinIcon = {
   };
   var NETNAME = { bep20: "BEP20 (BNB Smart Chain)", erc20: "ERC20 (Ethereum)", trc20: "TRC20 (TRON)", ton: "TON", btc: "Bitcoin", bep2: "BEP2 (BNB Beacon)", sol: "Solana", polygon: "Polygon", arb: "Arbitrum", op: "Optimism", base: "Base", avax: "Avalanche" };
   /* does network entity n match the coin's real network? */
-  function netOk(c, n) { var m = { bnb: "bep20", usdt: "bep20", eth: "erc20", trx: "trc20", gram: "ton", btc: "btc" }[c.id];
+  function netOk(c, n) { var MM = { bnb: "bep20", usdt: "bep20", eth: "erc20", trx: "trc20", gram: "ton", btc: "btc" }, m = Object.prototype.hasOwnProperty.call(MM, c.id) ? MM[c.id] : null;
     if (!m) { var s = (c.standard || c.network).toLowerCase(); return s.indexOf(n) >= 0; } return m === n || (c.id === "trx" && n === "trc20"); }
   var W = {
     binance: __T("در Binance: Wallet ← Withdraw ← ارز را انتخاب کنید ← آدرس را بچسبانید ← در بخش Network دقیقاً <b>{net}</b> را بزنید ← مقدار و تأیید."),
@@ -755,7 +755,7 @@ var WaveCoinIcon = {
     ir: __T("در صرافی‌های ایرانی: بخش برداشت ← ارز ← شبکه‌ی <b>{net}</b> ← آدرس را بچسبانید. فیلد Memo/Tag را خالی بگذارید؛ این آدرس به آن نیاز ندارد."),
     tg: __T("در Wallet تلگرام: Send ← ارز ← External wallet/آدرس ← شبکه‌ی <b>{net}</b> را انتخاب و آدرس را بچسبانید.")
   };
-  function fill(t, c) { return t.replace(/\{net\}/g, esc(J.netFull(c))).replace(/\{sym\}/g, esc(c.symbol)).replace(/\{gas\}/g, esc((J.KB[c.id] || {}).gas || c.symbol)); }
+  function fill(t, c) { var kb = Object.prototype.hasOwnProperty.call(J.KB, c.id) ? J.KB[c.id] : {}; return t.replace(/\{net\}/g, function () { return esc(J.netFull(c)); }).replace(/\{sym\}/g, function () { return esc(c.symbol); }).replace(/\{gas\}/g, function () { return esc(kb.gas || c.symbol); }); }
   /* intents: weighted keywords; the best score wins, ties above threshold are answered together */
   J.INTENTS = [
     { id: "network", w: ["شبکه", "network", "چین", "chain", "کدوم شبکه", "کدام شبکه", "روی چه شبکه", "با چه شبکه", "استاندارد"], a: function (c, e) {
@@ -811,7 +811,7 @@ var WaveCoinIcon = {
     setTimeout(function () { t.remove(); add("b", html, acts); busy--; res(); }, delay == null ? 320 + Math.min(420, html.length) : delay); }); }); }
   function card(c) { return "<b>" + esc(c.name) + (c.symbol !== c.name.toUpperCase() ? ' <span class="ltr">' + esc(c.symbol) + "</span>" : "") + "</b> · " + esc(J.netFull(c)) + '<span class="mono ltr">' + esc(c.address) + "</span>"; }
   function checkAddr(a) { var raw = a.replace(/\s+/g, ""), kind = ["evm", "btc", "tron", "ton"].filter(function (k) { return WaveAddr.check(k, raw); })[0], c = S.cur;
-    var hits = S.good.filter(function (o) { return o.kind === "evm" ? o.address.toLowerCase() === raw.toLowerCase() && (raw === o.address || raw === raw.toLowerCase() || raw.slice(2) === raw.slice(2).toUpperCase()) : o.address === raw; });
+    var hits = S.good.filter(function (o) { return o.kind === "evm" ? o.address.toLowerCase() === raw.toLowerCase() : o.address === raw; });
     if (hits.length) { var on = hits.indexOf(c) >= 0; return [__T("این آدرس <b>دقیقاً مطابق</b> آدرس رسمی ") + hits.map(function (h) { return "<b class=\"ltr\">" + esc(h.symbol) + "</b> (" + esc(J.netFull(h)) + ")"; }).join(__T(" و ")) + __T(" است.") + (on ? __T(" با خیال راحت ارسال کنید.") : __T(" توجه: ارز انتخاب‌شده‌ی فعلی ") + esc(c.symbol) + __T(" است.")), on ? [] : [["sel:" + hits[0].id, __T("رفتن به ") + hits[0].symbol]]]; }
     var near = S.good.filter(function (o) { return o.address.slice(0, 6).toLowerCase() === raw.slice(0, 6).toLowerCase(); })[0];
     if (kind) return [__T("این آدرس از نظر ساختار معتبر است (") + ({ evm: "EVM", btc: "Bitcoin", tron: "TRON", ton: "TON" })[kind] + __T(") اما <b>با هیچ‌کدام از آدرس‌های رسمی ما مطابقت ندارد</b>.") + (near ? __T(" ابتدای آن شبیه آدرس ") + esc(near.symbol) + __T(" است ولی بقیه فرق دارد؛ این نشانه‌ی رایج بدافزار کلیپ‌بورد است.") : "") + __T(" به آن ارسال نکنید."), [["copy", __T("کپی آدرس درست ") + c.symbol]]];
@@ -850,7 +850,7 @@ var WaveCoinIcon = {
     var algo = false; try { algo = WaveAddr.keccak256("") === "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470" && WaveAddr.check("btc", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq") && !WaveAddr.check("btc", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdx") && WaveAddr.check("tron", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t") && WaveAddr.check("evm", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed") && !WaveAddr.check("evm", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD"); } catch (e) {}
     R.push([algo, __T("موتور اعتبارسنجی (بردارهای آزمون رسمی)")]);
     var bad = S.coins.filter(function (o) { return !o.ok; }); R.push([!bad.length, __T("آدرس‌ها: ") + S.good.length + __T(" از ") + S.coins.length + __T(" معتبر") + (bad.length ? __T(" (غیرفعال: ") + bad.map(function (o) { return o.symbol; }).join(__T("، ")) + ")" : "")]);
-    var qr = false; try { qr = !!(window.WaveQR && WaveQR.encode(S.cur.address).size >= 21); } catch (e) {} R.push([qr, __T("تولید کد QR")]);
+    var qr = false; try { qr = !!(window.WaveQR && WaveQR.encode(S.cur.address, "H").size >= 21); } catch (e) {} R.push([qr, __T("تولید کد QR")]);
     var integ = J.integrity(); if (!integ) { J.select(S.cur, "force"); integ = J.integrity(); if (integ) fixed.push(__T("نمایش آدرس از نو ساخته شد")); } R.push([integ, __T("تطابق آدرس نمایش‌داده‌شده با منبع")]);
     var exec = false; try { exec = !!(document.queryCommandSupported && document.queryCommandSupported("copy")); } catch (e) {}
     var asyncOk = !!(navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext);
@@ -899,10 +899,10 @@ var WaveCoinIcon = {
     if (location.hash.slice(1) !== c.id) try { history.replaceState(null, "", "#" + c.id); } catch (e) {}
     if (changed || user === "force") { (S.mode === "D" ? J.updateDesk : J.updateMob)(c); if (user !== "force") setTimeout(J.heal, 0); }
     if (user === true && S.mode === "M") { var d = $("#detail"); if (d) { var y = d.getBoundingClientRect().top + window.pageYOffset - 72; window.scrollTo({ top: y, behavior: "smooth" }); } } };
-  J.step = function (d) { var i = S.good.indexOf(S.cur); J.select(S.good[(i + d + S.good.length) % S.good.length], "kbd"); };
+  J.step = function (d) { if (!S.good.length) return; var i = S.good.indexOf(S.cur); J.select(S.good[(i + d + S.good.length) % S.good.length], "kbd"); };
   function wire() { $$(".row").forEach(function (b) { b.onclick = function () { var c = J.byId(b.dataset.id); if (!c || !c.ok) { J.toast(__T("این ارز به‌دلیل آدرس نامعتبر غیرفعال است"), true); return; } J.select(c, true); }; });
     $("#list").addEventListener("keydown", function (e) { var k = e.key, d = { ArrowDown: 1, ArrowLeft: 1, ArrowUp: -1, ArrowRight: -1 }[k];
-      if (k === "Home" || k === "End") { e.preventDefault(); J.select(S.good[k === "Home" ? 0 : S.good.length - 1], "kbd"); } else if (d) { e.preventDefault(); J.step(d); } else return; var r = row(S.cur); r && r.focus(); });
+      if (k === "Home" || k === "End") { e.preventDefault(); J.select(S.good[k === "Home" ? 0 : S.good.length - 1], "kbd"); } else if (d) { e.preventDefault(); J.step(d); } else return; var r = S.cur && row(S.cur); r && r.focus(); });
     $$(".thm").forEach(function (b) { b.onclick = J.toggleTheme; }); }
   function fab() { if ($("#fab") || !S.good.length) return; var f = document.createElement("button"); f.type = "button"; f.className = "fab"; f.id = "fab"; f.setAttribute("aria-haspopup", "dialog"); f.setAttribute("aria-expanded", "false"); f.setAttribute("aria-label", __T("پشتیبان WAVE Care")); f.innerHTML = J.ic("chat") + __T("<span>پشتیبان WAVE Care</span><i></i>");
     f.onclick = function () { J.bot.isOpen() ? J.bot.close() : J.bot.open(); }; document.body.appendChild(f); }
