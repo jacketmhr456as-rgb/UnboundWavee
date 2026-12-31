@@ -106,9 +106,9 @@ class Timing:
             _q = _edge_or_persona_quiet()
         if len(_q) < 2:             # a 1-tuple used to raise IndexError here
             _q = _edge_or_persona_quiet()
-        # a quiet window is SECONDS (1.5-16 s for a real product). It used to be
-        # clamped to 0..1 s, so the "page load then pause" rhythm was in practice
-        # a few hundred milliseconds; the cap is the answer ceiling below.
+        # a quiet window is drawn in SECONDS (1.5-16 s for a real product);
+        # next_delay() caps the total answer delay at 1 s regardless (see
+        # there: the sleep runs inside a bounded worker pool).
         _lo, _hi = _f(_q[0], 2.0, 0.2, 20.0), _f(_q[1], 8.0, 0.2, 40.0)
         self.quiet = (min(_lo, _hi), max(_lo, _hi))
         self.burst_every = int(_f(burst_every if burst_every is not None else
@@ -139,9 +139,14 @@ class Timing:
             # a burst ends every N answers: the reader is looking at the page
             if self.burst_every > 0 and n % self.burst_every == 0:
                 d += self._rnd.uniform(self.quiet[0], self.quiet[1])
-        # a quiet window is intentional and may run several seconds; the
-        # ceiling only stops a pathological value from parking a worker forever
-        return min(d, max(1.0, self.quiet[1]))
+        # Hard ceiling on the TOTAL delay: the caller (wave/api/server.py
+        # send()) sleeps synchronously inside one of only 16 pool workers,
+        # so a multi-second quiet window (edge profiles draw 1.2-16 s, every
+        # burst_every-th answer) parks that worker for the whole pause and a
+        # panel refresh can queue behind several of them at once. The quiet
+        # draw still shapes which answers are slow; it just cannot hold a
+        # worker for more than a second.
+        return min(d, 1.0)
 
     def sleep(self):
         d = self.next_delay()
