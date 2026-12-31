@@ -104,6 +104,11 @@ def fresh():
     panel = env_panel if (env_panel and PANEL_RE.match(env_panel)
                           and "//" not in env_panel and not env_panel.endswith("/")
                           and env_panel not in RESERVED_PANEL) else _candidate
+    if env_panel and panel != env_panel:
+        # a malformed/reserved configured path used to fall back in silence,
+        # which looks exactly like "the override does not work"
+        print("[wave] WARNING: WAVE_PANEL_PATH_DEFAULT is not a usable panel path -> random panel path used",
+              file=sys.stderr)
     # The persona is picked first: its size_bias decides the behaviour family, and
     # every per-deploy module below is narrowed by that family. Two installs of
     # the same persona stay different, but none of them can contradict itself.
@@ -264,7 +269,10 @@ def _valid_web(c):
 def _valid_admin(c):
     ad = _nested(c, "admin", "admin")
     return bool(re.fullmatch(r"/[a-z]{2,20}", str(ad.get("prefix", "")))
-                and ad.get("depth") in (1, 2) and not isinstance(ad.get("depth"), bool)
+                # _is_int, not `in (1, 2)`: 1.0 == 1 passed, and the same
+                # float-equality hole let cookie_max_age 43200.0 through to
+                # be exported verbatim as Max-Age=43200.0
+                and _is_int(ad.get("depth")) and ad.get("depth") in (1, 2)
                 # isidentifier() also accepted unicode names ("café") and
                 # unbounded lengths, which the emergency nginx config writes
                 # raw into `map $cookie_<name>` / Set-Cookie — match the
@@ -273,6 +281,7 @@ def _valid_admin(c):
                 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", ad["cookie_name"])
                 and ad.get("same_site") in ("Strict", "Lax")
                 and _int_in(ad.get("login_rate"), 4, 60)
+                and _is_int(ad.get("cookie_max_age"))
                 and ad.get("cookie_max_age") in (21600, 43200, 86400))
 
 
@@ -370,12 +379,22 @@ elif not 0 <= cfg["site"] < SITES:
 # used to pass validation and then export shared defaults forever, and a
 # corrupt value (ws_keepalive idle "x;evil", reuse lo>hi, nginx_backoff
 # "evil") was exported verbatim into boot.sh / nginx / xray config.
+if isinstance(cfg.get("edge"), dict) and isinstance(cfg["edge"].get("edge"), dict):
+    # _valid_edge unwrapped this locally, so a double-nested profile passed
+    # validation and was never repaired — while every export read the outer
+    # dict and came out empty. Unwrap it in place, like transport below.
+    cfg["edge"] = cfg["edge"]["edge"]
+    changed = True
 if not _valid_edge(cfg):
     # an install from before the edge profile: derive it from its own persona, so
     # the values are coherent with the site it already shows
     cfg["edge"] = _edge.fresh(traffic_of(PERSONAS[cfg.get("site", 0) % SITES]))
     changed = True
-_taken = {cfg.get(k) for k in ("panel", "core", "v", "m", "t", "u", "x", "s")} | {"/" + str(cfg.get("sub", ""))}
+# only an exact-match location duplicates the beacon's `location = <path>`:
+# the subscription and the x/s endpoints are ^~ prefix locations, so a beacon
+# path equal to one of those coexists with it (exact match wins for the
+# beacon URI, the prefix still serves everything under it)
+_taken = {cfg.get(k) for k in ("panel", "core", "v", "m", "t", "u")}
 if not _valid_beacon(cfg) or cfg["beacon"].get("path") in _taken:
     _free = [x for x in _beacon.PREFIXES if x not in _taken]
     cfg["beacon"] = {"path": secrets.choice(_free or list(_beacon.PREFIXES)),
@@ -400,7 +419,11 @@ if not _valid_admin(cfg):
     cfg["admin"] = _adminshape.fresh()
     changed = True
 if not isinstance(cfg.get("legacy"), bool):
-    cfg["legacy"] = bool(cfg.get("legacy"))
+    # bool("false") is True: a stored string flag used to turn legacy mode
+    # (and its old routes) ON whatever it said
+    _legacy = cfg.get("legacy")
+    cfg["legacy"] = _legacy == 1 or (isinstance(_legacy, str)
+                                     and _legacy.strip().lower() in ("1", "true", "yes", "on"))
     changed = True
 if not _is_int(cfg.get("version")):
     cfg["version"] = 2
@@ -414,46 +437,51 @@ if "shape" in cfg and not (isinstance(cfg["shape"], str)
 # can still be matched by the nginx legacy route, while every new subscription
 # uses the fresh shape.
 if str(os.environ.get("ROTATE", "")).strip().lower() in ("1", "true", "yes", "on") and not made:
-    _rotated = False
-    try:
-        import glob as _glob
-        # numeric order: lexicographic sort put rotated-10 before rotated-8,
-        # so pruning deleted the newest backup and len()+1 reused old numbers
-        def _num(pth):
-            m = re.search(r"\.rotated-(\d+)$", pth)
-            return int(m.group(1)) if m else -1
-        prev = sorted(_glob.glob(F + ".rotated-*"), key=_num)
-        _dst = f"{F}.rotated-{(_num(prev[-1]) + 1) if prev else 1}"
-        write_private(_dst, json.dumps(cfg, indent=1), 0o600)
-        for _old in sorted(_glob.glob(F + ".rotated-*"), key=_num)[:-3]:
-            try:
-                os.remove(_old)
-            except Exception:
-                pass
-        _rotated = True
-    except Exception as e:
-        # do not rotate if the old shape could not be recorded: the legacy
-        # route would have nothing to match previous links against
-        print(f"[wave] WARNING: ROTATE skipped, could not save previous identity ({e})", file=sys.stderr)
-    if _rotated:
-        # the fresh paths must not land on the panel/subscription/beacon:
-        # a configured panel or sub path can sit inside a linkpath family,
-        # and an unchecked draw would shadow it (or duplicate its nginx
-        # location) with no warning
-        _shape = None
-        for _ in range(24):
-            _cand = linkpath.fresh_shape(previous_fingerprint=cfg.get("shape"))
-            _paths = list(_cand["paths"].values())
-            if (cfg["panel"] in _paths or "/" + cfg["sub"] in _paths
-                    or (cfg.get("beacon") or {}).get("path") in _paths
-                    or _panel_collides(cfg, _paths, "/" + cfg["sub"])):
-                continue
-            _shape = _cand
-            break
-        if _shape is None:
-            print("[wave] WARNING: ROTATE skipped, every drawn shape collided "
-                  "with the panel/subscription paths", file=sys.stderr)
-        else:
+    # draw first: the backup used to be written (and the older backups
+    # pruned) before the collision check, so a rotation that was then
+    # skipped still destroyed the oldest recorded shape
+    # the fresh paths must not land on the panel/subscription/beacon:
+    # a configured panel or sub path can sit inside a linkpath family,
+    # and an unchecked draw would shadow it (or duplicate its nginx
+    # location) with no warning
+    _shape = None
+    for _ in range(24):
+        _cand = linkpath.fresh_shape(previous_fingerprint=cfg.get("shape"))
+        _paths = list(_cand["paths"].values())
+        if (cfg["panel"] in _paths or "/" + cfg["sub"] in _paths
+                or (cfg.get("beacon") or {}).get("path") in _paths
+                or _panel_collides(cfg, _paths, "/" + cfg["sub"])):
+            continue
+        _shape = _cand
+        break
+    if _shape is None:
+        print("[wave] WARNING: ROTATE skipped, every drawn shape collided "
+              "with the panel/subscription paths", file=sys.stderr)
+    else:
+        _rotated = False
+        try:
+            import glob as _glob
+            # numeric order: lexicographic sort put rotated-10 before rotated-8,
+            # so pruning deleted the newest backup and len()+1 reused old numbers
+            # glob.escape: a DATA_DIR containing [ ] * ? made the pattern match
+            # nothing, so every rotation overwrote rotated-1 and pruned none
+            def _num(pth):
+                m = re.search(r"\.rotated-(\d+)$", pth)
+                return int(m.group(1)) if m else -1
+            prev = sorted(_glob.glob(_glob.escape(F) + ".rotated-*"), key=_num)
+            _dst = f"{F}.rotated-{(_num(prev[-1]) + 1) if prev else 1}"
+            write_private(_dst, json.dumps(cfg, indent=1), 0o600)
+            for _old in sorted(_glob.glob(_glob.escape(F) + ".rotated-*"), key=_num)[:-3]:
+                try:
+                    os.remove(_old)
+                except Exception:
+                    pass
+            _rotated = True
+        except Exception as e:
+            # do not rotate if the old shape could not be recorded: the legacy
+            # route would have nothing to match previous links against
+            print(f"[wave] WARNING: ROTATE skipped, could not save previous identity ({e})", file=sys.stderr)
+        if _rotated:
             cfg.update(_shape["paths"])
             cfg["shape"] = _shape["fingerprint"]
             changed = True
@@ -472,6 +500,24 @@ if _pkey and _pkey not in _PERSONA_KEYS:
 elif _pkey in _PERSONA_KEYS and cfg.get("site") != _PERSONA_KEYS[_pkey]:
     cfg["site"] = _PERSONA_KEYS[_pkey]
     changed = True
+# a stored endpoint on an nginx-owned exact location (see RESERVED_PANEL)
+# duplicates that `location = ...` block and nginx refuses the whole config;
+# valid() never checked endpoints against it, and only panel/sub were moved.
+# Move just that endpoint, preserving the panel/key/sub/the other endpoints.
+for _k in ("core", "v", "m", "t", "u", "x", "s"):
+    if cfg.get(_k) not in RESERVED_PANEL:
+        continue
+    print(f"[wave] WARNING: saved {_k} path is an nginx-owned location -> moved", file=sys.stderr)
+    for _ in range(64):
+        _cand = linkpath.fresh_shape()["paths"][_k]
+        _others = [cfg[j] for j in ("panel", "core", "v", "m", "t", "u", "x", "s") if j != _k]
+        if (_cand not in RESERVED_PANEL
+                and _cand != (cfg.get("beacon") or {}).get("path")
+                and not any(_cand == e or _cand.startswith(e + "/") or e.startswith(_cand + "/")
+                            for e in _others + ["/" + cfg["sub"]])):
+            cfg[_k] = _cand
+            changed = True
+            break
 # a stored panel/sub on an nginx-owned location (see RESERVED_*) breaks the
 # whole config; move just that one path, preserving key/endpoints/the other
 _eps = [cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")]
@@ -488,6 +534,18 @@ if cfg.get("panel") in RESERVED_PANEL or _panel_collides(cfg, _eps, _subp):
                                "/" + cfg["sub"]):
             cfg["panel"] = _cand
             break
+    else:
+        # every pool prefix is covered by a stored endpoint (e.g. /admin,
+        # /console, ... as endpoint paths): a random first segment cannot
+        # be covered that way, so the move always lands somewhere usable
+        # instead of leaving the colliding panel in place boot after boot
+        for _ in range(64):
+            _cand = f"/console-{h(4)}/{h(16)}"
+            if not _panel_collides({"panel": _cand},
+                                   [cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")],
+                                   "/" + cfg["sub"]):
+                cfg["panel"] = _cand
+                break
     changed = True
 _subp = "/" + str(cfg.get("sub", ""))
 _sub_collides = any(_subp == e or _subp.startswith(e + "/") or e.startswith(_subp + "/")
@@ -501,10 +559,23 @@ if cfg.get("sub") in RESERVED_SUB or _sub_collides:
                    for e in [cfg[k] for k in ("panel", "core", "v", "m", "t", "u", "x", "s")]):
             cfg["sub"] = _cand
             break
+    else:
+        # same covered-pool case as the panel above: six stored paths can
+        # cover all six SUB_PREFIXES first segments
+        for _ in range(64):
+            _cand = f"s{h(4)}/{h(6)}"
+            _cp = "/" + _cand
+            if not any(_cp == e or _cp.startswith(e + "/") or e.startswith(_cp + "/")
+                       for e in [cfg[k] for k in ("panel", "core", "v", "m", "t", "u", "x", "s")]):
+                cfg["sub"] = _cand
+                break
     changed = True
 # a corrupt .bak used to survive forever (only a MISSING one triggered a
-# rewrite), so the first later damage to F had no usable backup to restore
-if made or changed or not os.path.exists(F) or load(F + ".bak") is None:
+# rewrite), so the first later damage to F had no usable backup to restore.
+# A stale-but-valid .bak survived too: if the F write landed and the .bak
+# write failed once, every later boot saw a loadable backup and never
+# resynced it, so a later restore resurrected the pre-change identity.
+if made or changed or not os.path.exists(F) or load(F + ".bak") != cfg:
     try:
         os.makedirs(D, exist_ok=True)
         # write_private: 0600 from the first byte and no symlink following.
@@ -518,7 +589,10 @@ if made or changed or not os.path.exists(F) or load(F + ".bak") is None:
 # --- optional overrides from the environment (never stored) ---
 _endpoints = {cfg[k] for k in ("panel", "core", "v", "m", "t", "u", "x", "s")}
 sub_env = (wave_env("SUB_PATH") or os.environ.get("XRAY_SUBSCRIPTION_PATH") or "").strip("/")
-if sub_env and re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", sub_env) and 3 <= len(sub_env) <= 64:
+if sub_env and not (re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", sub_env)
+                    and 3 <= len(sub_env) <= 64):
+    print("[wave] WARNING: WAVE_SUB_PATH is not a usable subscription path -> ignored", file=sys.stderr)
+elif sub_env:
     if sub_env in RESERVED_SUB or any(
             "/" + sub_env == e or ("/" + sub_env).startswith(e + "/") or e.startswith("/" + sub_env + "/")
             for e in _endpoints):
@@ -526,8 +600,15 @@ if sub_env and re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", sub_env) and 3 
     else:
         cfg["sub"] = sub_env
 pan_env = (wave_env("PANEL_PATH") or "").rstrip("/")
-if pan_env and PANEL_RE.match(pan_env) and "//" not in pan_env:
-    if pan_env in RESERVED_PANEL or pan_env.startswith("/" + cfg["sub"] + "/") or \
+if pan_env and not (PANEL_RE.match(pan_env) and "//" not in pan_env):
+    print("[wave] WARNING: WAVE_PANEL_PATH is not a usable panel path -> ignored", file=sys.stderr)
+elif pan_env:
+    # the beacon path too: it is an exact nginx location like the panel's,
+    # so WAVE_PANEL_PATH=<beacon> duplicated that block and nginx refused
+    # the whole config (the stored-panel case is repaired via the beacon
+    # move above, but this override runs after it)
+    if pan_env in RESERVED_PANEL or pan_env == (cfg.get("beacon") or {}).get("path") or \
+            pan_env.startswith("/" + cfg["sub"] + "/") or \
             _panel_collides({"panel": pan_env}, list(_endpoints - {cfg["panel"]}), "/" + cfg["sub"]):
         print("[wave] WARNING: WAVE_PANEL_PATH collides with a subscription/endpoint path -> ignored", file=sys.stderr)
     else:
