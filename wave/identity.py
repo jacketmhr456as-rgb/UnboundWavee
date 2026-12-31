@@ -35,6 +35,7 @@ from wave import edge as _edge  # noqa: E402
 from wave import tlsfp as _tlsfp  # noqa: E402
 from wave import beacon as _beacon  # noqa: E402
 from wave import uashape as _uashape  # noqa: E402
+from wave import h2shape as _h2shape  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -123,6 +124,8 @@ def fresh():
         # per-deploy web-edge fingerprint: the security header set (HSTS max-age,
         # CSP directives, Permissions-Policy features, X-Frame-Options) and the
         # VPS TLS policy. Same shape every restart, new for every deploy.
+        # the HTTP/2 and connection shape (wave/h2shape.py)
+        "h2shape": _h2shape.fresh(edge=_ep),
         # the answer shape by client class (wave/uashape.py): desktop, phone,
         # crawler and everything else each get their own cache/vary hints
         "uashape": _uashape.fresh(edge=_ep),
@@ -225,6 +228,10 @@ def _valid_edge(c):
                 and 0.5 <= e["quiet"][0] <= e["quiet"][1] <= 40
                 and _int_in(e.get("burst_every"), 3, 12)
                 and _int_in(e.get("latency_ms"), 20, 150))
+
+
+def _valid_h2shape(c):
+    return _h2shape.valid(c.get("h2shape"))
 
 
 def _valid_uashape(c):
@@ -405,6 +412,9 @@ if not _valid_edge(cfg):
 # the subscription and the x/s endpoints are ^~ prefix locations, so a beacon
 # path equal to one of those coexists with it (exact match wins for the
 # beacon URI, the prefix still serves everything under it)
+if not _valid_h2shape(cfg):
+    cfg["h2shape"] = _h2shape.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
+    changed = True
 if not _valid_uashape(cfg):
     cfg["uashape"] = _uashape.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
     changed = True
@@ -674,6 +684,13 @@ env = {
     "WAVE_TLS_OCSP": "1" if (cfg.get("tlsfp") or {}).get("ocsp_staple", True) else "0",
     "WAVE_TLS_TAG": (cfg.get("tlsfp") or {}).get("tag", ""),
     "WAVE_BEACON_PATH": (cfg.get("beacon") or {}).get("path", "/api/v1/events"),
+    "WAVE_H2_STREAMS": str((cfg.get("h2shape") or {}).get("h2_streams", 128)),
+    "WAVE_H2_WINDOW": str((cfg.get("h2shape") or {}).get("h2_initial_window", 65535)),
+    "WAVE_H2_FRAME": str((cfg.get("h2shape") or {}).get("h2_frame", 16384)),
+    "WAVE_UPSTREAM_KEEPALIVE": str((cfg.get("h2shape") or {}).get("upstream_keepalive", 128)),
+    "WAVE_CONN_KEEPALIVE": str((cfg.get("h2shape") or {}).get("keepalive_timeout", 180)),
+    "WAVE_CONN_REQUESTS": str((cfg.get("h2shape") or {}).get("keepalive_requests", 100000)),
+    "WAVE_HEADER_BUFFERS": (cfg.get("h2shape") or {}).get("header_buffers", "4 16k"),
     "WAVE_UA_VARY": (cfg.get("uashape") or {}).get("vary", "Accept-Encoding"),
     "WAVE_UA_PAGE_CACHE": (cfg.get("uashape") or {}).get("page_cache", "public, max-age=0, must-revalidate"),
     "WAVE_UA_MOBILE_CACHE": (cfg.get("uashape") or {}).get("mobile_cache", "public, max-age=0, must-revalidate"),

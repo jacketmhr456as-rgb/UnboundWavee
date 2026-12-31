@@ -23,6 +23,11 @@ def render(tpl_path=None, **over):
            "__SUB__": over.get("sub", "link/e2338768e3c5"),
            "__BRAND__": over.get("brand", "Unbound Wave"),
            "__BEACON__": over.get("beacon", "/api/v1/events"),
+           "__H2_STREAMS__": over.get("h2_streams", "128"),
+           "__CONN_REQUESTS__": over.get("conn_requests", "100000"),
+           "__HEADER_BUFFERS__": over.get("header_buffers", "4 16k"),
+           "__UP_KEEPALIVE__": over.get("up_keepalive", "128"),
+           "__UP_KEEPALIVE_HALF__": over.get("up_keepalive_half", "64"),
            "__UA_MAP__": over.get("ua_map", '    "~*(Googlebot|bingbot)" crawler;\n'
                                            '    "~*(Android|iPhone|Mobile)" mobile;\n'
                                            '    "~*(Windows NT|Macintosh)" desktop;\n'

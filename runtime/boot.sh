@@ -434,7 +434,17 @@ def _num(name, pval, fb, lo=1, hi=100000):
         return int(fb)
     return max(lo, min(hi, v))   # a bad env value must not break nginx config
 rep["__MAXCONN__"] = str(_num("WAVE_MAXCONN", _t.get("max_conn"), 96))
-rep["__KEEPALIVE__"] = str(_num("WAVE_KEEPALIVE", _t.get("keepalive"), 180, 1, 3600))
+rep["__KEEPALIVE__"] = str(_num("WAVE_CONN_KEEPALIVE", _t.get("keepalive"), 180, 30, 3600))
+# HTTP/2 and connection shape (wave/h2shape.py): the values a probe reads from
+# the session itself, drawn per deploy. Each is range-checked so a bad value
+# falls back instead of producing a config nginx refuses.
+rep["__H2_STREAMS__"] = str(_num("WAVE_H2_STREAMS", None, 128, 16, 1024))
+rep["__CONN_REQUESTS__"] = str(_num("WAVE_CONN_REQUESTS", None, 100000, 1000, 1000000))
+_hb = (os.environ.get("WAVE_HEADER_BUFFERS") or "").strip()
+rep["__HEADER_BUFFERS__"] = _hb if re.fullmatch(r"[1248] (8k|16k|32k)", _hb) else "4 16k"
+_upk = _num("WAVE_UPSTREAM_KEEPALIVE", None, 128, 8, 512)
+rep["__UP_KEEPALIVE__"] = str(_upk)
+rep["__UP_KEEPALIVE_HALF__"] = str(max(8, _upk // 2))
 # admin/console shape from the install's identity (wave/adminshape.py): cookie
 # name, SameSite, max-age and the login rate limit differ per deploy
 _ck = os.environ.get("WAVE_COOKIE_NAME") or "wave_k"

@@ -44,6 +44,19 @@ restart, and is exported as `WAVE_EDGE_*` for the runtime helpers.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
+## The HTTP/2 session shape (per deploy)
+
+A probe that speaks HTTP/2 reads the session itself: the SETTINGS a server
+advertises and how long it keeps a connection. `wave/h2shape.py` draws, per
+install: `http2_max_concurrent_streams` (100–256), the initial stream window,
+the max frame size (16k or 32k), the upstream keep-alive pool, the request count
+and idle timeout of a client connection, and the header buffer budget
+(`4 16k`, `8 16k`, `2 32k`). The values are bounded by the edge family: a
+CDN-like product keeps sockets far longer than a chat-like one.
+
+Every value is range-checked in `boot.sh`; an out-of-range one falls back to the
+default instead of producing a config nginx refuses.
+
 ## The answer shape by client (per deploy)
 
 A real site answers a desktop, a phone and a crawler a little differently — and a

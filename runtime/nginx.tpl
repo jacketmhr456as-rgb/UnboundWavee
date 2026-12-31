@@ -91,8 +91,8 @@ include /etc/nginx/runtime.d/client-ip.inc;
 # relay: optional ceiling on simultaneous forwarded streams (idea from avaco-railway MAX_INFLIGHT); zone always declared
 limit_conn_zone $server_name zone=wave_relay_conn:1m;
 # ⚡ encrypted realtime transport: keep warm connections to the core instead of opening a new one each request
-upstream realtime_v { server 127.0.0.1:2008 max_fails=0; keepalive 128; keepalive_requests 200000; keepalive_timeout 600s; }
-upstream realtime_v_su { server 127.0.0.1:2009 max_fails=0; keepalive 64; keepalive_requests 200000; keepalive_timeout 600s; }
+upstream realtime_v { server 127.0.0.1:2008 max_fails=0; keepalive __UP_KEEPALIVE__; keepalive_requests 200000; keepalive_timeout 600s; }
+upstream realtime_v_su { server 127.0.0.1:2009 max_fails=0; keepalive __UP_KEEPALIVE_HALF__; keepalive_requests 200000; keepalive_timeout 600s; }
 server {
   # plain HTTP/1.1 + h2c: no backlog, no reuseport (both break accept inside container
   # network namespaces / nginx 1.22). http2 stays: XHTTP inbound needs it, WebSocket does not.
@@ -117,8 +117,8 @@ server {
   # add_header, so this is the baseline the probe sees everywhere.
   add_header Access-Control-Allow-Origin "https://$host" always;   # $scheme is http behind the edge; the real origin is https
   add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
-  keepalive_requests 100000;
-  keepalive_timeout __KEEPALIVE__s;      # from the install's persona (wave/personas.py)
+  keepalive_requests __CONN_REQUESTS__;
+  keepalive_timeout __KEEPALIVE__s;      # from the install's connection shape (wave/h2shape.py)
   limit_conn wave_perip __MAXCONN__;     # generous, persona-shaped per-IP connection ceiling
 
   # A real origin answers a request for a host name it does not serve with a
@@ -132,8 +132,8 @@ server {
   # budget that matches what browsers actually send. Written with directives that
   # exist on nginx 1.22 (the version this image ships) — the deprecated h2 knobs
   # are replaced by the general connection/large-header equivalents.
-  http2_max_concurrent_streams 128;
-  large_client_header_buffers 4 16k;
+  http2_max_concurrent_streams __H2_STREAMS__;
+  large_client_header_buffers __HEADER_BUFFERS__;
   client_body_timeout        60s;
   client_header_timeout      30s;
   send_timeout               60s;

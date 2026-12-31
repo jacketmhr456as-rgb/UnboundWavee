@@ -227,6 +227,68 @@ class TestUaShape(unittest.TestCase):
             self.assertEqual(exports["WAVE_UA_PAGE_CACHE"], cfg["uashape"]["page_cache"])
 
 
+class TestH2Shape(unittest.TestCase):
+    """The session-level numbers a probe reads from HTTP/2 itself."""
+
+    def test_shape_is_complete_and_valid(self):
+        from wave import h2shape
+        sh = h2shape.shape("s1")
+        self.assertTrue(h2shape.valid(sh))
+        self.assertIn(sh["h2_frame"], (16384, 32768))
+        self.assertTrue(8 <= sh["upstream_keepalive"] <= 512)
+        self.assertEqual(len(sh["header_order"]), 6)
+
+    def test_shape_varies_and_is_stable(self):
+        from wave import h2shape
+        self.assertEqual(h2shape.shape("s1"), h2shape.shape("s1"))
+        self.assertGreater(len({json.dumps(h2shape.shape(), sort_keys=True) for _ in range(25)}), 10)
+
+    def test_edge_family_bounds_the_connection_lifetime(self):
+        from wave import h2shape
+        self.assertLessEqual(h2shape.shape("s", {"family": "light", "keepalive": 300})["keepalive_timeout"], 120)
+        self.assertGreaterEqual(h2shape.shape("s", {"family": "bulk", "keepalive": 200})["keepalive_timeout"], 600)
+
+    def test_an_out_of_range_shape_is_rejected(self):
+        from wave import h2shape
+        bad = h2shape.shape("s")
+        bad["h2_streams"] = 9999
+        self.assertFalse(h2shape.valid(bad))
+        bad2 = h2shape.shape("s")
+        bad2["header_order"] = ["Date"]
+        self.assertFalse(h2shape.valid(bad2))
+
+    def test_template_renders_the_session_values(self):
+        import render_nginx
+        conf = render_nginx.render(h2_streams="256", conn_requests="200000",
+                                   header_buffers="8 16k", up_keepalive="160",
+                                   up_keepalive_half="80")
+        self.assertIn("http2_max_concurrent_streams 256;", conf)
+        self.assertIn("keepalive_requests 200000;", conf)
+        self.assertIn("large_client_header_buffers 8 16k;", conf)
+        self.assertIn("keepalive 160;", conf)
+        self.assertIn("keepalive 80;", conf)
+        for ph in ("__H2_STREAMS__", "__CONN_REQUESTS__", "__HEADER_BUFFERS__",
+                   "__UP_KEEPALIVE__", "__UP_KEEPALIVE_HALF__"):
+            self.assertNotIn(ph, conf)
+
+    def test_identity_stores_and_exports_the_shape(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("h2shape", cfg)
+            self.assertEqual(exports["WAVE_H2_STREAMS"], str(cfg["h2shape"]["h2_streams"]))
+            self.assertEqual(exports["WAVE_HEADER_BUFFERS"], cfg["h2shape"]["header_buffers"])
+
+
 class TestIdentityStability(unittest.TestCase):
     """A restart must never rewrite the identity: every path, cookie and shape
     a user was handed depends on it staying byte-identical."""
