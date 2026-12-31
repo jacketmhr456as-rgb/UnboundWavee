@@ -69,6 +69,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$MODE" in vps|edge) ;; *) die "--mode must be vps or edge";; esac
+# grep is line-based: a value like "good.com\nWAVE_ADMIN_PASS=x" passes a
+# ^...$ pattern on its first line and then injects a second .env setting.
+# No .env-bound value may contain a newline, whatever its own pattern says.
+for _v in "$PANEL_PATH" "$ADMIN_USER" "$CHANNEL" "$REALITY_SNI" "$DOMAIN" "$BRAND"; do
+  case "$_v" in *$'\n'*|*$'\r'*) die "values must not contain newlines";; esac
+done
 [ -n "$PORT" ] || { [ "$MODE" = "vps" ] && PORT=443 || PORT=8080; }
 case "$PORT" in ''|*[!0-9]*) die "--port must be a number";; esac
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "--port out of range"
@@ -108,12 +114,12 @@ fi
 dc() { $SUDO docker compose --project-directory "$DIR" -f "$DIR/docker-compose.yml" "$@"; }
 
 # the container of this install
-cn() { $SUDO docker ps -a --format '{{.Names}}' | grep -Ex 'unboundwave' | head -1; }
+cn() { $SUDO docker ps -a --format '{{.Names}}' 2>/dev/null | grep -Ex 'unboundwave' | head -1 || true; }   # no container / daemon down: empty, not a silent pipefail death
 
 show_info() {
   local url c; c="$(cn)"
   url="$($SUDO docker exec "${c:-unboundwave}" cat /var/lib/marzban/wave_panel.txt 2>/dev/null || true)"
-  [ -n "$url" ] || url="$($SUDO docker logs "${c:-unboundwave}" 2>&1 | grep -o 'panel:  https\?://[^ ]*' | tail -1 | sed 's/panel:  //')"
+  [ -n "$url" ] || url="$($SUDO docker logs "${c:-unboundwave}" 2>&1 | grep -o 'panel:  https\?://[^ ]*' | tail -1 | sed 's/panel:  //' || true)"   # no panel line yet: grep exits 1 and pipefail killed info silently
   echo
   say "panel:    ${url:-not ready yet, wait a minute and run: bash install.sh info}"
   if $SUDO docker exec "${c:-unboundwave}" test -f /var/lib/marzban/wave_admin.txt 2>/dev/null; then
@@ -270,7 +276,7 @@ $s
     sh="$(mktemp -d "${TMPDIR:-/tmp}/unboundwave-restore.XXXXXX")" || die "could not create scratch dir"
     mkdir -p "$sh/set"
     trap 'rm -rf "$sh"' EXIT INT TERM
-    if ! $SUDO tar -tzf "$src" > "$sh/list.txt" 2>"$sh/list.err"; then
+    if ! tar -tzf "$src" > "$sh/list.txt" 2>"$sh/list.err"; then
       die "not a readable tar.gz: $(head -1 "$sh/list.err")"
     fi
     if grep -Eq '(^/|(^|/)\.\.(/|$))' "$sh/list.txt"; then
@@ -288,7 +294,7 @@ $s
     # just created, but the check-then-extract race is exactly what a crafted set
     # is built to win). `tar -tvzf` prints one line per member, with the type in
     # the first character: 'l' link, 'h'/'b'/'c'/'p'/'s' device or fifo.
-    $SUDO tar -tvzf "$src" > "$sh/verbose.txt" 2>/dev/null \
+    tar -tvzf "$src" > "$sh/verbose.txt" 2>/dev/null \
       || die "archive could not be listed"
     if awk '{ t = substr($1, 1, 1); if (t == "l" || t == "h" || t == "b" || t == "c" || t == "p" || t == "s") { print; found = 1 } } END { exit found ? 0 : 1 }' "$sh/verbose.txt" > "$sh/links.txt"; then
       die "archive contains links or device files — refusing: $(head -2 "$sh/links.txt" | tr '\n' ' ')"
@@ -301,7 +307,7 @@ $s
     [ "$_total" -le "$_max" ] || die "archive expands to $_total bytes, over the $_max byte restore cap — refusing"
     # extract into a scratch directory; --no-same-owner/--no-same-permissions keep the
     # container's own uid/gid mapping, and --no-overwrite-dir makes a repeated run safe
-    $SUDO tar -xzf "$src" -C "$sh/set" --no-same-owner --no-same-permissions --no-overwrite-dir 2>/dev/null \
+    tar -xzf "$src" -C "$sh/set" --no-same-owner --no-same-permissions --no-overwrite-dir 2>/dev/null \
       || { rm -rf "$sh/set"; mkdir -p "$sh/set"; die "archive could not be extracted"; }
     # defence in depth: even if tar's listing lied, nothing in the tree may be a link
     if find "$sh/set" -type l | head -1 | grep -q .; then
@@ -342,6 +348,9 @@ print(f"manifest verified: {len(files)} files")
 PY
 
     say "taking a safety copy of the current state first"
+    # fresh set first: the newest pre-existing set can be a day old, and
+    # restoring over it would lose everything since
+    $SUDO docker exec "$c" sh -c 'rt="${WAVE_RUNTIME_DIR:-/opt/wave/_gen}"; [ -f "$rt/watchdog.py" ] || rt=/opt; python3 "$rt/watchdog.py" --backup-now' >/dev/null 2>&1 || true
     if ! $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] && tar -C "$d" -czf - .' > "${src}.pre-restore.tar.gz" 2>/dev/null || ! [ -s "${src}.pre-restore.tar.gz" ]; then
       say "WARNING: no safety copy was produced (the volume may have no backup set yet)"
     else
@@ -349,6 +358,9 @@ PY
     fi
 
     dc stop >/dev/null 2>&1 || true
+    if [ "$($SUDO docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = "true" ]; then
+      die "container is still running (wrong --dir?) — refusing to restore under a live panel"
+    fi
     # the verified set is copied in through a scratch directory, then swapped into
     # place file by file: the live database is never half-written by a tar stream
     vol="$($SUDO docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/marzban"}}{{.Name}}{{end}}{{end}}' "$c" 2>/dev/null)"
@@ -358,7 +370,12 @@ PY
           set -e
           for f in db.sqlite3 wave_identity.json wave_identity.json.bak wave_resellers.json \
                    wave_reality.json wave_admin.txt manifest.json; do
-            [ -f "/staged/$f" ] || continue
+            if [ ! -f "/staged/$f" ]; then
+              # true restore: state created after the backup must not mix
+              # into the restored old database
+              case "$f" in db.sqlite3|wave_identity.json|manifest.json) ;; *) rm -f "/data/$f" ;; esac
+              continue
+            fi
             cp "/staged/$f" "/data/.$f.restore"
             chmod 600 "/data/.$f.restore" 2>/dev/null || true
             mv -f "/data/.$f.restore" "/data/$f"
@@ -375,16 +392,13 @@ PY
       say "WARNING: local changes in $DIR will be discarded by the update"
     fi
     cur="$($SUDO git -C "$DIR" describe --tags --exact-match 2>/dev/null || true)"
-    if [ -n "$cur" ]; then
-      say "updating from tag $cur to $BRANCH"
-      $SUDO git -C "$DIR" fetch -q --tags origin || die "could not reach the git remote"
-      # fetch the target explicitly: a local branch of the same name may be stale,
-      # and checkout of a tag is a detached HEAD (no pull afterwards)
-      $SUDO git -C "$DIR" fetch -q origin "$BRANCH" || die "could not fetch $BRANCH"
-      $SUDO git -C "$DIR" checkout -q -f FETCH_HEAD
-    else
-      $SUDO git -C "$DIR" pull --ff-only
-    fi
+    say "updating ${cur:-current checkout} to $BRANCH"
+    $SUDO git -C "$DIR" fetch -q --tags origin || die "could not reach the git remote"
+    # always fetch+checkout the TARGET: pull only updated the current branch
+    # (update --branch X never switched), and after a tag->branch switch the
+    # detached HEAD made the next pull fail outright
+    $SUDO git -C "$DIR" fetch -q origin "$BRANCH" || die "could not fetch $BRANCH"
+    $SUDO git -C "$DIR" checkout -q -f FETCH_HEAD
     dc up -d --build; sleep 20; show_info; exit 0;;
 esac
 
@@ -512,15 +526,20 @@ $SUDO install -m 600 "$TMP" "$DIR/.env"; rm -f "$TMP"
 
 # HTTP/3: compose publishes the QUIC/UDP port only when it is actually wanted.
 # docker compose merges docker-compose.override.yml automatically.
-if [ -n "$HTTP3" ] && [ ! -f "$DIR/docker-compose.override.yml" ]; then
-  cat > "$DIR/docker-compose.override.yml" <<'YML'
+if [ -n "$HTTP3" ]; then
+  _ovr="$(mktemp)"
+  cat > "$_ovr" <<'YML'
 # HTTP/3 (QUIC): written by install.sh --http3 — docker compose merges this automatically
 services:
   unboundwave:
     ports:
       - "${WAVE_BIND:-0.0.0.0}:${WAVE_PUBLIC_PORT:-443}:7443/udp"
 YML
+  $SUDO install -m 644 "$_ovr" "$DIR/docker-compose.override.yml"; rm -f "$_ovr"
   say "http3: QUIC/UDP mapping written to docker-compose.override.yml"
+elif [ -f "$DIR/docker-compose.override.yml" ] && grep -q 'written by install.sh --http3' "$DIR/docker-compose.override.yml" 2>/dev/null; then
+  $SUDO rm -f "$DIR/docker-compose.override.yml"
+  say "http3: stale QUIC/UDP override removed (reinstall without --http3)"
 fi
 
 # open the port in the server's own firewall when one is active (cloud firewalls are set in the provider's panel)
@@ -537,17 +556,21 @@ say "building and starting (first time takes a few minutes)"
 dc up -d --build
 
 say "waiting for the panel"
-c=""
+c=""; _ready=""
 for i in $(seq 1 90); do
   c="$(cn)"
-  # a fresh install writes the console address to a private file once the panel
-  # answers; with quiet logging the docker log never carries it, so check both,
-  # plus the deploy healthcheck (200 only when the real panel responds)
-  if $SUDO docker exec "${c:-unboundwave}" test -s /var/lib/marzban/wave_panel.txt 2>/dev/null \
-     || $SUDO docker logs "${c:-unboundwave}" 2>&1 | grep -q 'panel:  https://'; then break; fi
-  if [ "$i" = "15" ] && $SUDO docker exec "${c:-unboundwave}" curl -fsS -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; then break; fi
+  # healthz is the proof (200 only when the real panel responds); a stale
+  # wave_panel.txt from a previous install must not end the wait early
+  if [ -n "$c" ] && $SUDO docker exec "$c" curl -fsS -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; then
+    _ready=1; break
+  fi
   sleep 4
 done
+if [ -z "$_ready" ]; then
+  say "panel did not come up within ~6 minutes; recent logs:"
+  $SUDO docker logs --tail 40 "${c:-unboundwave}" 2>&1 || true
+  die "install did not become ready (container ${c:-not found})"
+fi
 sleep 5
 show_info
 say "manage: bash $DIR/install.sh info | logs | update | restart | uninstall"
