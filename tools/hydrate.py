@@ -64,11 +64,20 @@ def candidates():
             try:
                 with open(p, encoding="utf-8") as fh:
                     v = fh.read().strip()
-            except OSError as e:
+            except (OSError, UnicodeError) as e:
+                # a broken key file is fatal only when it is the sole
+                # explicit source: with BUNDLE_KEY set, the env key is
+                # already a candidate and the public default is never
+                # tried, so a stray empty/unreadable file must not stop
+                # a boot that has a working key
+                if out:
+                    break
                 raise SystemExit(f"[core] bundle key file {p} is not readable: {e}")
             if not v:
                 # an empty key file is a configured key that lost its value;
                 # silently falling back to the public default would hide it
+                if out:
+                    break
                 raise SystemExit(f"[core] bundle key file {p} is empty")
             out.append((v, True))
             break
@@ -127,6 +136,9 @@ def write_private(path, text):
 
 
 def main():
+    if not OUT:
+        # BUNDLE_OUT="" used to write the runtime into the current directory
+        raise SystemExit("[core] bundle output directory is empty (BUNDLE_OUT)")
     if os.path.isfile(OUT):
         raise SystemExit(f"[core] bundle output is a file, not a directory: {OUT}")
     # read at most MAX_BUNDLE+1 bytes: getsize-then-read-all trusted the
