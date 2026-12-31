@@ -20,17 +20,29 @@ T1=3; T2=3
 
 fail() { echo "unhealthy: $1"; exit 1; }
 
+case "$PUB" in ''|*[!0-9]*) fail "WAVE_HEALTH_PORT is not a port: $PUB";; esac
+case "$ACC" in ''|*[!0-9]*) fail "WAVE_ACCOUNT_PORT is not a port: $ACC";; esac
+
+# exactly 200, nothing else: `curl -f` also succeeds on a 301, so a listener
+# that redirects the health line (wrong vhost, http->https) used to pass.
+# --noproxy: a proxy in the container environment must not route (or answer)
+# a loopback probe.
+probe() {
+  code="$(curl -sS --noproxy '*' --max-time "$2" -o /dev/null -w '%{http_code}' "$1" 2>/dev/null)" || return 1
+  [ "$code" = "200" ]
+}
+
 # 1) the account service AND the panel behind it: /wave-api/healthz is the
 # account service asking the panel's dashboard, so a dead panel fails here
 # (the plain /health line only proved the account service itself was up)
-curl -fsS --max-time "$T1" "http://127.0.0.1:${ACC}/wave-api/healthz" >/dev/null 2>&1 \
+probe "http://127.0.0.1:${ACC}/wave-api/healthz" "$T1" \
   || fail "panel/account service"
 
 # 2) the public listener answers the health line through nginx (200 only
 #    when the panel answers). The old /__wave_404.html probe was an internal
 #    location: it 404'd with a matching Host and 301'd (curl -f success!)
 #    with a wrong one, proving nothing either way.
-curl -fsS --max-time "$T2" -o /dev/null "http://127.0.0.1:${PUB}/healthz" 2>/dev/null \
+probe "http://127.0.0.1:${PUB}/healthz" "$T2" \
   || fail "website"
 
 echo "healthy"
