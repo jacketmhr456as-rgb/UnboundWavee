@@ -50,9 +50,23 @@ _GATE_COOKIES = {"wave_k", "wave_session", "wave_auth", "wave_gate", "wave_acces
 
 def _env_num(name, default, lo, hi, cast):
     try:
-        return max(lo, min(hi, cast(os.environ.get(name) or default)))
+        v = cast(os.environ.get(name) or default)
+        if v != v:              # NaN clamped to the ceiling, not the default
+            return default
+        return max(lo, min(hi, v))
     except (TypeError, ValueError):
         return default          # a typo in the env must not crash-loop the gate
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None             # a proxy returns the panel's redirect, never follows it
+
+
+# The panel is on loopback: never through an env proxy (it would see the
+# Authorization/Cookie headers), and never follow its redirects (urllib
+# would re-send those headers to whatever host Location names).
+_PANEL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
 def _strip_gate_cookie(value):
@@ -184,6 +198,10 @@ class H(BaseHTTPRequestHandler):
         # credentials for the same request
         if len(self.headers.get_all("Authorization") or []) > 1:
             return self.send(400, {"detail": "bad request"})
+        if len(self.headers.get_all("Content-Type") or []) > 1:
+            # gate reads the first, the forwarded dict would keep the last:
+            # the login form check must judge the type the panel will read
+            return self.send(400, {"detail": "bad request"})
         try:
             raw = self.body()
         except ValueError as e:
@@ -221,7 +239,8 @@ class H(BaseHTTPRequestHandler):
     def _gate(self, method, path, raw, auth, is_login, lk):
         want_ws = "websocket" in (self.headers.get("Upgrade") or "").lower()
         try:
-            deny = gate_check(method, path, auth, raw, want_ws=want_ws)
+            deny = gate_check(method, path, auth, raw, want_ws=want_ws,
+                              content_type=self.headers.get("Content-Type") or "")
         except StoreBroken:
             # fail closed for login too: a broken register must not wave a
             # disabled/expired reseller (or anyone) straight through to the panel
@@ -252,7 +271,7 @@ class H(BaseHTTPRequestHandler):
             hdr[k] = v
         req = urllib.request.Request(PANEL + self.path, data=raw if raw else None, headers=hdr, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with _PANEL_OPENER.open(req, timeout=60) as r:
                 code, rh, rb = r.status, r.headers, r.read(33_554_433)
         except urllib.error.HTTPError as he:
             code, rh, rb = he.code, he.headers, he.read(33_554_433)
@@ -452,7 +471,7 @@ class H(BaseHTTPRequestHandler):
                 # shows what the panel is). No artificial delay here: the probe has
                 # a hard deadline and a slow health line reads as a dead container.
                 try:
-                    with urllib.request.urlopen(PANEL + DASH, timeout=2) as r:
+                    with _PANEL_OPENER.open(PANEL + DASH, timeout=2) as r:
                         ok = r.status == 200
                 except Exception:
                     ok = False
