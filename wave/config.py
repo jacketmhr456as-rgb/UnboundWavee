@@ -10,7 +10,10 @@ def wave_env(name, default=""):
     and honouring that literally turned DATA_DIR into "" (identity at
     /wave_identity.json) instead of the documented default."""
     v = os.environ.get("WAVE_" + name)
-    return default if not v else v
+    # whitespace-only is "not set" too: WAVE_DATA_DIR=" " otherwise became a
+    # directory literally named " ", and WAVE_DOMAIN=" " shadowed the
+    # PANEL_DOMAIN fallback in panel_domain() below
+    return default if not v or not v.strip() else v
 
 
 def wave_int(name, default):
@@ -42,7 +45,7 @@ RUN_DIR = wave_env("RUN_DIR", "/run/wave")
 SITE_DIR = wave_env("SITE_DIR", "/opt/unboundwave/site")
 def panel_domain():
     """The public hostname, read on demand (a reload or a test can change it)."""
-    return wave_env("DOMAIN") or os.environ.get("PANEL_DOMAIN", "")
+    return wave_env("DOMAIN").strip() or os.environ.get("PANEL_DOMAIN", "").strip()
 
 # --- service constants shared across modules ---
 SERVICE_NAME = "unboundwave"
