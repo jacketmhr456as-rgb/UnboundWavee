@@ -25,6 +25,12 @@ CONSOLE_PREFIXES = (
     "/workspace", "/studio", "/office", "/hq", "/backoffice", "/operator",
 )
 COOKIE_NAMES = ("wave_k", "wave_session", "wave_auth", "wave_gate", "wave_access")
+# the middle word of a two-segment console path (/manage/v1/<id>): the same
+# product vocabulary the site uses, never a random string
+SEGMENT_WORDS = (
+    "v1", "v2", "app", "web", "site", "admin", "ops", "team", "org", "internal",
+    "staff", "backend", "service", "console", "workspace", "account", "settings",
+)
 SAME_SITE = ("Strict", "Lax")
 LOGIN_RATES = (8, 12, 16, 20)          # requests per minute on the login call
 PANEL_DEPTHS = (1, 2)                  # /prefix/<id> or /prefix/v1/<id>

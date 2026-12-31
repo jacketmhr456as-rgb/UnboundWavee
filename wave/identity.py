@@ -52,7 +52,10 @@ PANEL_RE = re.compile(r"^/[A-Za-z0-9/_-]{12,120}$")
 # Per-install variety pools: two installs never share the same URL structure, so
 # a probe (or two deployments) sees two different products instead of one
 # obvious template. The config paths themselves come from wave/linkpath.py.
-PANEL_PREFIXES = ["/admin", "/console", "/manage", "/panel", "/dashboard", "/portal", "/control"]
+# the console word pool lives in wave/adminshape.py (13 words), so the panel path
+# and the cookie/login shape are drawn from one place instead of two lists that
+# could drift apart
+PANEL_PREFIXES = list(_adminshape.CONSOLE_PREFIXES)
 SUB_PREFIXES = ["d", "s", "sub", "get", "link", "my"]
 
 
@@ -74,7 +77,17 @@ def fresh():
     # deployment) and WAVE_PANEL_PATH_DEFAULT (force a fixed built-in default)
     # still override it.
     env_panel = (wave_env("PANEL_PATH_DEFAULT") or "").strip()
-    panel = env_panel if (env_panel and PANEL_RE.match(env_panel)) else f"{secrets.choice(PANEL_PREFIXES)}/{h(16)}"
+    # a two-segment depth is a shape real consoles use (/manage/v1/<id>); the
+    # middle word comes from the same product vocabulary the site uses, so the
+    # address reads like the rest of the install instead of "prefix + hex"
+    _shape = _adminshape.admin()
+    _leaf = h(16)
+    if _shape.get("depth") == 2:
+        _mid = secrets.choice(_adminshape.SEGMENT_WORDS)
+        _candidate = f"{_shape['prefix']}/{_mid}/{_leaf}"
+    else:
+        _candidate = f"{_shape['prefix']}/{_leaf}"
+    panel = env_panel if (env_panel and PANEL_RE.match(env_panel)) else _candidate
     # The persona is picked first: its size_bias decides the behaviour family, and
     # every per-deploy module below is narrowed by that family. Two installs of
     # the same persona stay different, but none of them can contradict itself.
@@ -118,13 +131,15 @@ def fresh():
         cfg["shape"] = shape["fingerprint"]
         cfg.update(legacy=False, sub=f"{secrets.choice(SUB_PREFIXES)}/{h(6)}", tag=TAG,
                    **shape["paths"])
-    if cfg["panel"] in (cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")) \
-            or cfg["panel"] == "/" + cfg["sub"]:
+    if _panel_collides(cfg, [cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")],
+                       "/" + cfg["sub"]):
         # a configured panel path that lands on a config/subscription endpoint
         # would shadow it in nginx; fall back to a random secret path
         print("[wave] WARNING: configured panel path collides with an endpoint -> random panel path used",
               file=sys.stderr)
-        cfg["panel"] = f"{secrets.choice(PANEL_PREFIXES)}/{h(16)}"
+        _mid = secrets.choice(_adminshape.SEGMENT_WORDS)
+        cfg["panel"] = (f"{secrets.choice(PANEL_PREFIXES)}/{_mid}/{h(16)}"
+                        if secrets.randbelow(2) else f"{secrets.choice(PANEL_PREFIXES)}/{h(16)}")
     return cfg
 
 
@@ -143,6 +158,28 @@ def _nested(c, *keys):
             return {}
         cur = cur.get(k)
     return cur if isinstance(cur, dict) else {}
+
+
+def _panel_collides(cfg, endpoints, sub_path):
+    """Would `cfg["panel"]` swallow an endpoint, or be swallowed by one?
+
+    nginx answers the console with `location ^~ <panel>/` and each endpoint with
+    an exact `location = <path>`. An exact-match comparison was not enough: a
+    panel path that merely prefixes an endpoint takes it over (the ^~ block wins),
+    and an endpoint that prefixes the panel hides the console. Both directions
+    count here.
+    """
+    p = cfg.get("panel") or ""
+    if not p:
+        return False
+    for e in endpoints:
+        if not e:
+            continue
+        if p == e or p == sub_path or e == sub_path:
+            return True
+        if e.startswith(p + "/") or p.startswith(e + "/"):
+            return True
+    return False
 
 
 def _valid_edge(c):
@@ -397,7 +434,7 @@ if sub_env and re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", sub_env) and 3 
         cfg["sub"] = sub_env
 pan_env = (wave_env("PANEL_PATH") or "").rstrip("/")
 if pan_env and PANEL_RE.match(pan_env) and "//" not in pan_env:
-    if pan_env in _endpoints - {cfg["panel"]} or pan_env == "/" + cfg["sub"]:
+    if _panel_collides({"panel": pan_env}, list(_endpoints - {cfg["panel"]}), "/" + cfg["sub"]):
         print("[wave] WARNING: WAVE_PANEL_PATH collides with a subscription/endpoint path -> ignored", file=sys.stderr)
     else:
         cfg["panel"] = pan_env
