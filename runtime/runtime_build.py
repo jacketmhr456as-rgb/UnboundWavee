@@ -131,6 +131,43 @@ TCPKA_PRESETS = [
 TCPKA = dict((_persona or {}).get("tcp_keepalive") or {})
 TCPKA = {"tcpKeepAliveIdle": TCPKA.get("idle", 30), "tcpKeepAliveInterval": TCPKA.get("interval", 15)} if TCPKA else TCPKA_PRESETS[(_seed >> 24) % len(TCPKA_PRESETS)]
 
+def _range_shift(rng, factor, add=1):
+    """Shift a "lo-hi" range so the two endpoints of one install differ.
+
+    `factor` scales both ends (2 = the second endpoint allows about twice the
+    concurrency of the first, 1 = unchanged); `add` is the minimum width kept
+    after the floor, because a window that collapsed to "4-4" is not a range a
+    real client could use. Everything stays inside 1..100000.
+    """
+    try:
+        lo, hi = (int(x) for x in str(rng or "").split("-")[:2])
+    except (TypeError, ValueError):
+        return rng
+    if lo > hi:
+        lo, hi = hi, lo
+    lo = max(1, min(100000, int(lo * factor)))
+    hi = max(1, min(100000, int(hi * factor)))
+    if hi - lo < add:
+        hi = min(100000, lo + add)
+        if hi - lo < add:
+            lo = max(1, hi - add)
+    return f"{lo}-{hi}"
+
+
+def _scale_window(win, lo_f, hi_f):
+    """Scale both ends of a "lo-hi" padding window (guarded: lo < hi, 20..20000)."""
+    try:
+        lo, hi = (int(x) for x in str(win or "").split("-")[:2])
+    except (TypeError, ValueError):
+        return win
+    lo = max(20, min(20000, int(lo * lo_f)))
+    hi = max(20, min(20000, int(hi * hi_f)))
+    if lo >= hi:
+        hi = min(20000, lo + 40)
+        lo = max(20, hi - 40)
+    return f"{lo}-{hi}"
+
+
 extra = []
 if os.environ.get("WAVE_FAST", "1") != "0":
     # HTTPUpgrade: same path as WS through any HTTPS edge, but lighter (no WS framing) -> faster
@@ -190,13 +227,44 @@ if os.environ.get("WAVE_FAST", "1") != "0":
             hi = max(hi, 4 + int(big * 16))                   # heavy personas burst more
             lo = max(2, min(lo, hi - 1))
             XMUX["maxConcurrency"] = f"{lo}-{hi}"
+        # Each XHTTP path gets its OWN shape, not one shared value: a probe that
+        # compares the two endpoints of one install would otherwise see the same
+        # padding window, the same concurrency range and the same post cadence on
+        # both — a pattern no real API repeats across two different endpoints.
+        #
+        #   X  (batch/packet-up)   : many short posts, so a narrow window and more concurrency
+        #   S  (sync/stream-up)    : one long upload + one long download, so a wider window and
+        #                            a low concurrency (it carries a stream, not a burst)
+        #
+        # scMaxEachPostBytes / scMinPostsIntervalMs are Xray 24.9+ knobs that bound
+        # how a client may post; they are only written when the installed core
+        # advertises them, so an older image never gets an unstartable config.
+        _xy = 0
         for _tag, _port, _key, _mode in (("VMESS XHTTP", 2008, "X", "auto"), ("VMESS XHTTP SU", 2009, "S", "auto")):  # auto accepts packet-up/stream-up/stream-one; a fixed stream-up server rejects auto clients (TLS auto = packet-up)
+            _xm = dict(XMUX)
+            _pad = XPAD
+            if _key == "X":
+                # burst endpoint: clamp the concurrency toward the higher half
+                _xm["maxConcurrency"] = _range_shift(_xm.get("maxConcurrency"), 1.6)
+                _pad = _scale_window(XPAD, 0.7, 0.85)
+            else:
+                # streaming endpoint: few streams, a wider body window
+                _xm["maxConcurrency"] = _range_shift(_xm.get("maxConcurrency"), 0.5)
+                _xm["cMaxReuseTimes"] = _range_shift(_xm.get("cMaxReuseTimes"), 2, 2)
+                _pad = _scale_window(XPAD, 1.35, 1.5)
+            _xhttp = {"path": PX[_key], "mode": _mode, "xPaddingBytes": _pad, "xmux": _xm}
+            if ver >= (24, 9, 0):
+                # a real client posts in a bounded window; both endpoints get a
+                # different bound so the two read as different API calls
+                _xhttp["scMaxEachPostBytes"] = (1000000 if _key == "X" else 5000000) + (_seed % 7) * 250000
+                _xhttp["scMinPostsIntervalMs"] = 30 + (_seed % 5) * 10 if _key == "X" else 60 + (_seed % 4) * 15
             extra.append({"tag": _tag, "listen": "127.0.0.1", "port": _port, "protocol": "vmess",
                           "settings": {"clients": [], "disableInsecureEncryption": True},
                           "streamSettings": {"network": "xhttp", "security": "none",
-                                             "xhttpSettings": {"path": PX[_key], "mode": _mode, "xPaddingBytes": XPAD, "xmux": XMUX},
+                                             "xhttpSettings": _xhttp,
                                              "sockopt": dict(TCPKA)},
                           "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True}})
+            _xy += 1
 
 # 🛰 VLESS REALITY on a Railway TCP Proxy (optional): raw TCP, no web edge in between -> the lowest overhead.
 #    Only when you turn on Settings > Networking > TCP Proxy for this service (Railway then sets these variables).

@@ -136,6 +136,17 @@ single line of source. The header values are plain strings rendered by
   (`transport`) and read by `runtime_build.py` (server side) and `route_sync.py`
   (share-link side, `heartbeatPeriod` + `xPaddingBytes`).
 
+### XHTTP transport — one shape per endpoint
+- the two XHTTP endpoints of one install do **not** share a shape: the
+  burst endpoint (many short posts) keeps a narrower padding window and a higher
+  concurrency, the streaming endpoint keeps a wider window and a low concurrency,
+  and its reuse window is doubled
+- on a core that supports them (Xray 24.9+), each endpoint also carries its own
+  `scMaxEachPostBytes` and `scMinPostsIntervalMs`, so two probes comparing the
+  endpoints see two different APIs instead of one repeated value
+- every bound is computed defensively: a junk value returns unchanged, and a
+  collapsed window is widened back so it is never `lo == hi`
+
 ### XHTTP transport
 - real path segments (no `/e` suffix), so a log or an intermediary sees words that exist on any realtime API
 - browser-like multiplexing: a few concurrent streams over ONE warm HTTP/2 connection, keepalive between requests, the connection is dropped when the page goes quiet

@@ -240,6 +240,38 @@ class TestHttpContract(unittest.TestCase):
         self.assertIn("httpnorm.describe()", boot)
 
 
+class TestPerPathShape(unittest.TestCase):
+    """The two XHTTP endpoints of one install must not look identical."""
+
+    def test_range_shift_helpers_are_safe(self):
+        src = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
+        ns = {}
+        exec(src[src.index("def _range_shift"):src.index("extra = []")], ns)   # noqa: S102 - the helpers are pure
+        shift, scale = ns["_range_shift"], ns["_scale_window"]
+        self.assertEqual(shift("4-8", 2), "8-16")
+        self.assertEqual(shift("4-8", 0.5), "2-4")
+        # junk in, junk out (never a crash, never a broken "lo-hi")
+        self.assertEqual(shift("junk", 2), "junk")
+        self.assertEqual(scale("x", 1, 1), "x")
+        # a collapsed window still keeps lo < hi
+        lo, hi = (int(v) for v in shift("2-4", 0.1).split("-"))
+        self.assertLess(lo, hi)
+        lo, hi = (int(v) for v in scale("900-200", 0.7, 0.85).split("-"))
+        self.assertLess(lo, hi)
+
+    def test_the_two_xhttp_paths_get_different_shapes(self):
+        src = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
+        # the padding is scaled differently per path, and the concurrency is shifted
+        self.assertIn("_scale_window(XPAD, 0.7, 0.85)", src)
+        self.assertIn("_scale_window(XPAD, 1.35, 1.5)", src)
+        self.assertIn('_range_shift(_xm.get("maxConcurrency"), 1.6)', src)
+        self.assertIn('_range_shift(_xm.get("maxConcurrency"), 0.5)', src)
+        # the post bounds are only written on a core that supports them
+        self.assertIn("ver >= (24, 9, 0)", src)
+        self.assertIn("scMaxEachPostBytes", src)
+        self.assertIn("scMinPostsIntervalMs", src)
+
+
 class TestLinkPath(unittest.TestCase):
     """The per-deploy URL shape: fresh, coherent, never a shared template."""
 
