@@ -438,6 +438,15 @@ rep["__KEEPALIVE__"] = str(_num("WAVE_CONN_KEEPALIVE", _t.get("keepalive"), 180,
 # HTTP/2 and connection shape (wave/h2shape.py): the values a probe reads from
 # the session itself, drawn per deploy. Each is range-checked so a bad value
 # falls back instead of producing a config nginx refuses.
+# connection lifecycle (wave/lifecycle.py): slow-client deadlines, the reset
+# policy, the warm-pool idle and the realtime read deadline. Every value is
+# range-checked, so a bad one falls back rather than breaking the config.
+rep["__CBT__"] = str(_num("WAVE_CLIENT_BODY_TIMEOUT", None, 60, 5, 600))
+rep["__CHT__"] = str(_num("WAVE_CLIENT_HEADER_TIMEOUT", None, 30, 5, 600))
+rep["__ST__"] = str(_num("WAVE_SEND_TIMEOUT", None, 60, 5, 600))
+rep["__RESET__"] = "on" if (os.environ.get("WAVE_RESET_TIMEDOUT") or "on") == "on" else "off"
+rep["__UPSTREAM_IDLE__"] = str(_num("WAVE_UPSTREAM_IDLE", None, 600, 60, 3600))
+rep["__PROXY_READ__"] = str(_num("WAVE_PROXY_READ_TIMEOUT", None, 7200, 60, 86400))
 rep["__H2_STREAMS__"] = str(_num("WAVE_H2_STREAMS", None, 128, 16, 1024))
 rep["__CONN_REQUESTS__"] = str(_num("WAVE_CONN_REQUESTS", None, 100000, 1000, 1000000))
 _hb = (os.environ.get("WAVE_HEADER_BUFFERS") or "").strip()

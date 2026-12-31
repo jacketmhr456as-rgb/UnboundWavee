@@ -44,6 +44,19 @@ restart, and is exported as `WAVE_EDGE_*` for the runtime helpers.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
+## The connection lifecycle (per deploy)
+
+`wave/lifecycle.py` draws the other half of the session: the slow-client
+deadlines (`client_body_timeout`, `client_header_timeout`, `send_timeout`),
+whether a timed-out socket is reset or closed, how long the warm pool to the core
+stays idle, the realtime read deadline, and the kernel's TCP probe pair. A tunnel
+keeps a socket open with no traffic and reconnects in a loop; these values keep
+the lifecycle inside the band a real web origin uses.
+
+The pools are ordered light → bulk and indexed by the edge family, so a chat
+product takes the earlier entries and a CDN-like one the later ones — the family
+band can never hand a chat product the most generous deadline.
+
 ## The HTTP/2 session shape (per deploy)
 
 A probe that speaks HTTP/2 reads the session itself: the SETTINGS a server
