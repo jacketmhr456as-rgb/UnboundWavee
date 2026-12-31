@@ -4,7 +4,7 @@
 #    as long as they still look like ours. Rename a host in the panel and the guard leaves it alone.
 # Every config is a plain numbered name: UnboundWavee 1, UnboundWavee 2, ... (same order per inbound; the apps still pick
 #   the fastest one with their ping test)
-import json, os, time, urllib.error, urllib.request, urllib.parse
+import hashlib, json, os, time, urllib.error, urllib.request, urllib.parse
 
 API = "http://127.0.0.1:8000"
 LOCKED_TAG = (os.environ.get("WAVE_TAG") or "").strip() or json.load(open(os.environ.get("RT", "/opt") + "/anchor.json"))["tag"]
@@ -311,10 +311,48 @@ FALLBACK = {"VMESS XHTTP SU": ("VMESS XHTTP", "VLESS HTTPUPGRADE", "VLESS WS"),
 def _fallback_of(tag):
     return tuple(t for t in FALLBACK.get(tag, ()) if in_family(t))
 
+# per-deploy fingerprint + fragment variety (wave/txshape.py). The ALPN window is
+# deliberately NOT varied: every transport here goes through an HTTP/1.1 edge
+# hop, so a config that claimed h2 would make an "auto" client pick stream-up
+# and then never connect.
+_TX = {}
+try:
+    _TX = json.load(open(os.environ.get("WAVE_RUN_DIR", "/run/wave") + "/txshape.json"))
+except Exception:
+    pass
+_AS = (_TX.get("seed_hint") or "") if isinstance(_TX, dict) else ""
+_TX_FPS = (_TX.get("fingerprints") if isinstance(_TX, dict) else None) or [
+    "chrome", "firefox", "safari", "ios", "android", "edge", "random"]
+_TX_FRS = (_TX.get("fragments") if isinstance(_TX, dict) else None) or ["", "light", "strong"]
+
+
+def _fp_for(transport, index, fallback):
+    """A fingerprint spelling for one config. Config #1 keeps its fixed one."""
+    if not _AS or index == 0:
+        return fallback
+    import hashlib as _h
+    pool = ("chrome", "firefox", "safari", "ios") if "xhttp" in str(transport or "").lower() else _TX_FPS
+    key = ("%s|fp|%s" % (_AS, index)).encode()
+    return pool[int(_h.sha256(key).hexdigest()[:8], 16) % len(pool)]
+
+
+def _fr_for(index, fallback):
+    """A fragment profile for one config (client-side only, never the server)."""
+    if not _AS or index == 0:
+        return fallback
+    import hashlib as _h
+    key = ("%s|fr|%s" % (_AS, index)).encode()
+    return _TX_FRS[int(_h.sha256(key).hexdigest()[:8], 16) % len(_TX_FRS)]
+
+
 def plan_12():
     out = []
-    for m in METHODS:
+    for _i, m in enumerate(METHODS):
         t, label, fp, alpn, prof = (m[0] or LOCKED_TAG), m[1], m[2], m[3], m[4]
+        # the two fields that can safely vary: the fingerprint spelling and the
+        # client-side fragment profile. alpn stays http/1.1 (see the note above).
+        fp = _fp_for(t, _i, fp)
+        prof = _fr_for(_i, prof)
         # a method whose own transport family is not advertised is dropped outright;
         # it must not be moved onto another family either
         if not in_family(t):

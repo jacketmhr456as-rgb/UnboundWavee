@@ -350,6 +350,77 @@ class TestLifecycle(unittest.TestCase):
             self.assertEqual(exports["WAVE_UPSTREAM_IDLE"], str(cfg["lifecycle"]["upstream_idle"]))
 
 
+class TestTransportVariety(unittest.TestCase):
+    """Fingerprint and fragment variety — and the ALPN rule it must not break."""
+
+    def test_alpn_stays_http11_for_every_transport(self):
+        """Every config goes through an HTTP/1.1 edge hop, so none may claim h2 —
+        an "auto" client would pick stream-up and die at that hop."""
+        src = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        self.assertNotIn("h2,http/1.1", src)
+        self.assertNotIn("alpn_for(", src)
+        # the transport table itself says http/1.1 for every config
+        table = src[src.index("METHODS = ["):src.index("# 🔁 Mux")]
+        self.assertEqual(table.count('"http/1.1"'), 12)
+
+    def test_route_sync_varies_fp_and_fragment_but_not_alpn(self):
+        src = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        self.assertIn("_fp_for(", src)
+        self.assertIn("_fr_for(", src)
+        # the helpers are deterministic and leave config #1 alone
+        ns = {"_AS": "abcdef12",
+              "_TX_FPS": ["chrome", "firefox", "safari", "ios", "android", "edge", "random"],
+              "_TX_FRS": ["", "light", "strong"]}
+        start = src.index("def _fp_for(")
+        end = src.index("def plan_12():")
+        exec(src[start:end], ns)          # noqa: S102 - pure helpers, no loop, no I/O
+        self.assertEqual(ns["_fp_for"]("VLESS WS", 0, "ios"), "ios")
+        self.assertEqual(ns["_fr_for"](0, "strong"), "strong")
+        varied = {ns["_fp_for"]("VLESS WS", i, "chrome") for i in range(1, 12)}
+        self.assertGreater(len(varied), 2)
+        for i in range(12):
+            self.assertIn(ns["_fr_for"](i, ""), ("", "light", "strong"))
+
+    def test_locked_config_keeps_a_stable_fingerprint(self):
+        from wave import txshape
+        for i in range(10):
+            self.assertEqual(txshape.fingerprint_for("s", 0), txshape.LOCKED_FP)
+
+    def test_fingerprints_vary_across_the_twelve(self):
+        from wave import txshape
+        got = {txshape.fingerprint_for("seed", i) for i in range(1, 12)}
+        self.assertGreater(len(got), 2, "every config advertised the same fingerprint")
+        for f in got:
+            self.assertIn(f, txshape.FINGERPRINTS)
+
+    def test_fragments_are_a_profile_the_apps_understand(self):
+        from wave import txshape
+        for i in range(12):
+            self.assertIn(txshape.fragment_for("s", i), ("", "light", "strong"))
+
+    def test_shape_validates_and_is_stable(self):
+        from wave import txshape
+        self.assertTrue(txshape.valid(txshape.shape()))
+        self.assertEqual(txshape.shape("s1"), txshape.shape("s1"))
+        self.assertFalse(txshape.valid({"fingerprints": ["chrome"], "fragments": [""], "locked_fp": "chrome"}))
+
+    def test_identity_stores_and_exports_it(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("txshape", cfg)
+            self.assertEqual(exports["WAVE_ALPN_SEED"], cfg["txshape"]["seed_hint"])
+
+
 class TestIdentityStability(unittest.TestCase):
     """A restart must never rewrite the identity: every path, cookie and shape
     a user was handed depends on it staying byte-identical."""

@@ -99,6 +99,10 @@ VPS mode adds Caddy (TLS on one port) · watchdog + route sync keep the parts al
 - **Persona-driven.** Every install is one coherent web product: site content, artwork, transport shape, caching and headers all come from a single choice.
 - **One behaviour family per deployment.** `wave/edge.py` picks a family (light / medium / heavy / bulk) from the persona and narrows every other per-deploy shape to it, so the transport, the latency, the quiet window and the padding all describe the same product instead of six unrelated draws.
 - **A fresh web-edge profile per deployment.** HSTS max-age, CSP directives, X-Frame-Options, the Permissions-Policy feature list and (VPS) the TLS key type / minimum version come from `wave/webprofile.py` and are drawn per install, so no two deployments answer a header probe identically.
+- **Fingerprint and fragment variety per deployment.** `wave/txshape.py` varies
+  the TLS fingerprint spelling and the client-side fragment profile across the
+  twelve share links, while the ALPN window stays `http/1.1` — the edge hop is
+  HTTP/1.1, so a config claiming h2 would never connect.
 - **A connection lifecycle per deployment.** `wave/lifecycle.py` varies the
   slow-client deadlines, the reset policy, the warm-pool idle time and the TCP
   probe pair per install, bounded by the edge family.
