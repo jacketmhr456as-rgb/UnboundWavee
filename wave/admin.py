@@ -30,12 +30,16 @@ if ENV_P and not _PW_OK:
 if not ENV_P:
     ENV_P = secrets.token_urlsafe(18)
 ENV_U = re.sub(r"[^A-Za-z0-9_.@-]", "", _RAW_U)[:32]          # a space or an emoji never throws the login away
-if len(ENV_U) < 3:
+if len(ENV_U) < 3 or ENV_U == "wave-system":
+    # "wave-system" is the hidden support-bot admin created below: enforcing
+    # it as the operator login renamed an owner onto that row (duplicate
+    # username -> commit fails every boot) or, on first install, made the
+    # operator and the bot the same account with the bot's rotated password
     ENV_U = "admin"
 _USER_OK = bool(_RAW_U) and ENV_U == _RAW_U and len(_RAW_U) >= 3
 if _RAW_U and not _USER_OK:
     print("[admin] WARNING: WAVE_ADMIN_USER is not a usable username "
-          "(3-32 of A-Za-z0-9_.@-) -> it is not enforced as a fixed login", flush=True)
+          "(3-32 of A-Za-z0-9_.@-, not the reserved wave-system) -> it is not enforced as a fixed login", flush=True)
 ADMIN = ENV_U
 DEFAULT_PW = ENV_P
 # A fixed login is only enforced when BOTH a usable username and a policy-
