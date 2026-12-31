@@ -438,12 +438,25 @@ def traffic_of(persona):
     # adjust per-install values) silently rewrote the persona for every later
     # caller in the process.
     t = copy.deepcopy(raw) if isinstance(raw, dict) else {}
-    if not isinstance(t.get("xmux"), dict):
-        t.pop("xmux", None)         # present-but-wrong-type gets the fallback too
-    if not isinstance(t.get("headers"), dict):
+    if not isinstance(t.get("xmux"), dict) or not t["xmux"]:
+        t.pop("xmux", None)         # present-but-wrong-type/empty gets the fallback too
+    if not isinstance(t.get("headers"), dict) or not t["headers"]:
         t.pop("headers", None)
-    if not isinstance(t.get("tcp_keepalive"), dict):
-        t.pop("tcp_keepalive", None)
+    _ka = t.get("tcp_keepalive")
+    if not (isinstance(_ka, dict)
+            and all(isinstance(_ka.get(k), (int, float)) and not isinstance(_ka.get(k), bool)
+                    and 0 < _ka[k] < float("inf") for k in ("idle", "interval"))):
+        t.pop("tcp_keepalive", None)   # {} / {"idle": "x"} used to pass through as-is
+    if "size_bias" in t and not isinstance(t["size_bias"], str):
+        # a list/dict size_bias raised TypeError (unhashable) in the
+        # _BURST/_tka lookups below instead of taking the medium fallback
+        t["size_bias"] = "medium"
+    _burst = t.get("burst")
+    if "burst" in t and not (isinstance(_burst, (list, tuple)) and len(_burst) == 5
+                             and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                     and abs(x) < float("inf") for x in _burst)
+                             and min(_burst[:3]) >= 0 and 0 < _burst[3] <= _burst[4]):
+        t.pop("burst", None)        # a present-but-malformed burst kept its bad shape
     t.setdefault("xmux", {"maxConcurrency": "4-8", "cMaxReuseTimes": "16-32", "hMaxRequestTimes": "120-300",
                           "hMaxReusableSecs": "600-1200", "hKeepAlivePeriod": 60})
     t.setdefault("padding", "100-800")
