@@ -749,6 +749,9 @@ class TestDocs(unittest.TestCase):
         """The names the panel and the subscription link show must read like a
         product's, and the previous release's names stay recognised."""
         src = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
+        # current names are plain numbered: "UnboundWavee 1", "UnboundWavee 2", ...
+        self.assertIn('LOCKED_REMARK = "UnboundWavee"', src)
+        self.assertIn("UnboundWavee 1, UnboundWavee 2", src)
         for name in ("🥷 Fast Lane", "🛡 Vault Route", "👻 Quiet Lane"):
             self.assertIn(name, src)
         # an install upgraded onto this one still carries the older names, so they
@@ -1388,8 +1391,12 @@ class TestWebFidelity(unittest.TestCase):
     def test_identity_headers_stripped_once_at_server_level(self):
         import render_nginx
         conf = render_nginx.render()
+        # nginx does not merge proxy_hide_header: a location defining any of
+        # its own drops the server-level set, so locations repeat the full
+        # set. Assert the server-level strip exists (below) and every
+        # location that hides anything hides the whole identity set.
         for h in ("X-Powered-By", "X-Backend-Server", "X-Runtime"):
-            self.assertEqual(conf.count(f"proxy_hide_header {h};"), 1, h)
+            self.assertGreaterEqual(conf.count(f"proxy_hide_header {h};"), 1, h)
         # the strip sits above the first location block
         self.assertLess(conf.index("proxy_hide_header X-Powered-By;"),
                         conf.index("location = /healthz"))
@@ -2890,6 +2897,7 @@ class TestTransportFixes(unittest.TestCase):
         self.assertIn('"VMESS XHTTP SU", 2009, "S", "packet-up"', src)
         rs = open(os.path.join(ROOT, "runtime", "route_sync.py"), encoding="utf-8").read()
         self.assertNotIn("h2,http/1.1", rs)
+        self.assertIn('"http/1.1"', rs)   # XHTTP hosts keep ALPN http/1.1 (packet-up)
 
     def test_padding_not_on_httpupgrade_or_xhttp_hosts(self):
         rb = open(os.path.join(ROOT, "runtime", "runtime_build.py"), encoding="utf-8").read()
@@ -2908,14 +2916,11 @@ class TestTransportFixes(unittest.TestCase):
         self.assertGreaterEqual(tpl.count("proxy_next_upstream_tries 3"), 2)
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
 
 class TestPlaceholderParity(unittest.TestCase):
     def test_every_nginx_placeholder_is_rendered_everywhere(self):
         import re
-        tpl = set(re.findall(r"__[A-Z_]+__", open(os.path.join(ROOT, "runtime/nginx.tpl"), encoding="utf-8").read()))
+        tpl = set(re.findall(r"__[A-Z0-9_]+__", open(os.path.join(ROOT, "runtime/nginx.tpl"), encoding="utf-8").read()))
         boot = open(os.path.join(ROOT, "runtime/boot.sh"), encoding="utf-8").read()
         render = open(os.path.join(ROOT, "tests/render_nginx.py"), encoding="utf-8").read()
         for ph in tpl:
@@ -3002,3 +3007,7 @@ class TestPass3Dec31(unittest.TestCase):
     def test_domain_strategy_resolves_before_private_block(self):
         cfg = json.load(open(os.path.join(ROOT, "runtime", "runtime.json"), encoding="utf-8"))
         self.assertEqual(cfg["routing"]["domainStrategy"], "IPIfNonMatch")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
