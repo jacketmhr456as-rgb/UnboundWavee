@@ -56,10 +56,18 @@ def save_pw(user, pw):
             from wave.crypto import write_private
         except Exception:
             def write_private(path, data, mode=0o600):
-                fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-                with os.fdopen(fd, "wb") as fh:
-                    fh.write(data.encode() if isinstance(data, str) else data)
-                os.chmod(path + ".tmp", mode); os.replace(path + ".tmp", path)
+                # random O_EXCL tmp: a predictable "<path>.tmp" follows a
+                # pre-planted symlink and writes the secret through it
+                import tempfile
+                fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".tmp-")
+                try:
+                    with os.fdopen(fd, "wb") as fh:
+                        fh.write(data.encode() if isinstance(data, str) else data)
+                    os.chmod(tmp, mode); os.replace(tmp, path)
+                except BaseException:
+                    try: os.unlink(tmp)
+                    except OSError: pass
+                    raise
         write_private(PW_FILE, f"username: {user}\npassword: {pw}\n", 0o600)
     except Exception as e:
         print(f"[admin] WARNING: could not save the password file: {e}", flush=True)
@@ -164,10 +172,16 @@ try:
     from wave.crypto import write_private
 except Exception:
     def write_private(path, data, mode=0o600):
-        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data.encode() if isinstance(data, str) else data)
-        os.chmod(path + ".tmp", mode); os.replace(path + ".tmp", path)
+        import tempfile
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".tmp-")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data.encode() if isinstance(data, str) else data)
+            os.chmod(tmp, mode); os.replace(tmp, path)
+        except BaseException:
+            try: os.unlink(tmp)
+            except OSError: pass
+            raise
 try:
     write_private(CRED, json.dumps({"username": SYSTEM, "password": sys_pw}), 0o600)
     print("[admin] support bots credentials ready", flush=True)
