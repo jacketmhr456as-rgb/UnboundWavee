@@ -44,6 +44,19 @@ restart, and is exported as `WAVE_EDGE_*` for the runtime helpers.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
+## Cache and ETag posture (per deploy)
+
+`wave/cacheshape.py` draws the values a cache-aware probe reads from the site's
+own assets: the asset lifetime and whether `immutable` is claimed, the feed
+lifetime for `sitemap.xml` / `robots.txt` / the RSS feed, whether a page
+revalidates with an ETag (and whether `Last-Modified` is advertised next to it),
+and whether static assets advertise `Accept-Ranges`. A CDN-like product ships
+long immutable assets, a chat-like one keeps them short.
+
+`boot.sh` validates every value before it reaches a directive, and the "off"
+states render as a comment rather than an empty line, so a missing feature can
+never produce a broken config.
+
 ## Fingerprint and fragment variety (per deploy)
 
 `wave/txshape.py` decides the two fields of a share link that can safely differ

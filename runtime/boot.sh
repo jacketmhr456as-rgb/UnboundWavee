@@ -322,6 +322,32 @@ if [ -z "$SITE_SRC" ]; then
   # stored in wave_identity.json as "web"): HSTS max-age, CSP directives,
   # X-Frame-Options and the Permissions-Policy feature list differ per deploy,
   # so two installs never answer a probe with the same header block.
+  # cache/ETag shape (wave/cacheshape.py): each value is validated here, because
+  # a bad one would land inside an nginx directive
+  _ac="${WAVE_ASSET_CACHE:-public, max-age=2592000, immutable}"
+  if ! printf '%s' "$_ac" | grep -Eq '^public, max-age=[0-9]{1,9}(, immutable)?$'; then
+    _ac="public, max-age=2592000, immutable"
+  fi
+  WAVE_ASSET_CACHE_VAL="$_ac"
+  _ft="${WAVE_FEED_TTL:-86400}"
+  case "$_ft" in ''|*[!0-9]*) _ft=86400 ;; esac
+  [ "$_ft" -ge 60 ] && [ "$_ft" -le 2592000 ] || _ft=86400
+  WAVE_FEED_TTL_VAL="$_ft"
+  _et="${WAVE_ETAG:-on}"; [ "$_et" = "off" ] && _et="off" || _et="on"
+  WAVE_ETAG_VAL="$_et"
+  # "off" must really mean off: an empty value here would otherwise fall back to
+  # the default in the heredoc (:$-) expands on empty as well as unset)
+  if [ "${WAVE_LAST_MODIFIED:-on}" = "off" ]; then
+    # an empty expansion left a blank line, which is valid but reads as a
+    # mistake; a comment keeps the "off" state explicit and harmless
+    WAVE_LM_LINE="# Last-Modified not advertised on this deploy"
+  else
+    WAVE_LM_LINE="add_header Last-Modified \$date_gmt always;"
+  fi
+  case "${WAVE_ACCEPT_RANGES:-bytes}" in
+    bytes) WAVE_RANGES_LINE="add_header Accept-Ranges bytes always;" ;;
+    *)     WAVE_RANGES_LINE="# Accept-Ranges not advertised on this deploy" ;;
+  esac
   _HSTS="${WAVE_HSTS:-max-age=31536000; includeSubDomains}"
   _CSP="${WAVE_CSP:-default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'}"
   _XFO="${WAVE_XFO:-SAMEORIGIN}"
@@ -342,7 +368,8 @@ location / {
   # same content would answer with a new tag after every deploy — the opposite of
   # what a real origin does. The site builder gives every asset a deterministic
   # mtime, so this tag is stable for the life of the install.
-  etag on;
+  etag ${WAVE_ETAG_VAL};
+  ${WAVE_LM_LINE}
   add_header X-Content-Type-Options nosniff always;
   add_header Referrer-Policy strict-origin-when-cross-origin always;
   add_header Strict-Transport-Security "${_HSTS}" always;
@@ -355,18 +382,18 @@ location / {
   # conditional revalidation) — checked by any crawler or monitoring tool
   location ~* \.(css|js|svg|ico|webmanifest|woff2)$ {
     root /opt/unboundwave/site;
-    add_header Cache-Control "public, max-age=2592000, immutable" always;
+    add_header Cache-Control "${WAVE_ASSET_CACHE_VAL}" always;
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
     add_header Strict-Transport-Security "${_HSTS}" always;
     add_header X-Frame-Options ${_XFO} always;
-    add_header Accept-Ranges bytes always;
+    ${WAVE_RANGES_LINE}
     add_header Vary "Accept-Encoding" always;
     add_header X-Request-Id $request_id always;
     gzip on;
     gzip_types text/css application/javascript image/svg+xml;
   }
-  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; add_header Cache-Control "public, max-age=86400" always; add_header X-Content-Type-Options nosniff always; add_header Referrer-Policy strict-origin-when-cross-origin always; add_header Strict-Transport-Security "${_HSTS}" always; add_header X-Request-Id $request_id always; }
+  location ~* \.(xml|txt)$ { root /opt/unboundwave/site; add_header Cache-Control "public, max-age=${WAVE_FEED_TTL_VAL}" always; add_header X-Content-Type-Options nosniff always; add_header Referrer-Policy strict-origin-when-cross-origin always; add_header Strict-Transport-Security "${_HSTS}" always; add_header X-Request-Id $request_id always; }
   location ~* \.(html?)$ {                                       # pages revalidate, like a CMS
     root /opt/unboundwave/site;
     add_header Cache-Control \$wave_page_cache always;

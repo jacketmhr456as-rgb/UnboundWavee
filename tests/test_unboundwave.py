@@ -421,6 +421,69 @@ class TestTransportVariety(unittest.TestCase):
             self.assertEqual(exports["WAVE_ALPN_SEED"], cfg["txshape"]["seed_hint"])
 
 
+class TestCacheShape(unittest.TestCase):
+    """The cache and ETag posture a cache-aware probe reads from the assets."""
+
+    def test_shape_is_complete_and_valid(self):
+        from wave import cacheshape
+        sh = cacheshape.shape("s1")
+        self.assertTrue(cacheshape.valid(sh))
+        self.assertIn(sh["accept_ranges"], ("bytes", None))
+        self.assertIn(sh["etag"], ("on", "off"))
+
+    def test_asset_header_matches_the_shape(self):
+        from wave import cacheshape
+        sh = cacheshape.shape("s1")
+        hdr = cacheshape.asset_cache_header(sh)
+        self.assertTrue(hdr.startswith("public, max-age="))
+        self.assertEqual(", immutable" in hdr, sh["asset_immutable"])
+
+    def test_family_narrows_the_lifetime(self):
+        from wave import cacheshape
+        light = cacheshape.shape("s", {"family": "light"})
+        bulk = cacheshape.shape("s", {"family": "bulk"})
+        self.assertLessEqual(light["asset_ttl"], 7776000)
+        self.assertEqual(bulk["asset_ttl"], 31536000)
+        self.assertTrue(bulk["asset_immutable"])
+
+    def test_varies_and_is_stable(self):
+        from wave import cacheshape
+        self.assertEqual(cacheshape.shape("s1"), cacheshape.shape("s1"))
+        self.assertGreater(len({json.dumps(cacheshape.shape(), sort_keys=True) for _ in range(25)}), 6)
+
+    def test_out_of_range_is_rejected(self):
+        from wave import cacheshape
+        bad = cacheshape.shape("s")
+        bad["asset_ttl"] = 1
+        self.assertFalse(cacheshape.valid(bad))
+
+    def test_boot_validates_before_templating(self):
+        """A bad value must fall back, not land inside a directive."""
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn("WAVE_ASSET_CACHE_VAL", boot)
+        self.assertIn("WAVE_FEED_TTL_VAL", boot)
+        self.assertIn("WAVE_ETAG_VAL", boot)
+        # the "off" states must render as a comment, never as a broken directive
+        self.assertIn("# Last-Modified not advertised", boot)
+        self.assertIn("# Accept-Ranges not advertised", boot)
+
+    def test_identity_stores_and_exports_it(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("cacheshape", cfg)
+            self.assertEqual(exports["WAVE_FEED_TTL"], str(cfg["cacheshape"]["feed_ttl"]))
+
+
 class TestIdentityStability(unittest.TestCase):
     """A restart must never rewrite the identity: every path, cookie and shape
     a user was handed depends on it staying byte-identical."""
