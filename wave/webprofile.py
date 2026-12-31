@@ -111,12 +111,21 @@ def timing(seed=None, edge=None):
         "burst_every": BURST_EVERY[_u32(seed, "burst") % len(BURST_EVERY)],
     }
     if isinstance(edge, dict):
-        if edge.get("latency_ms"):
-            tm["median_ms"] = int(edge["latency_ms"])
-        if edge.get("burst_every"):
-            tm["burst_every"] = int(edge["burst_every"])
-        if isinstance(edge.get("quiet"), list) and len(edge["quiet"]) == 2:
-            tm["quiet"] = [float(edge["quiet"][0]), float(edge["quiet"][1])]
+        for key, lo, hi in (("latency_ms", 20, 150), ("burst_every", 3, 12)):
+            try:
+                v = int(edge[key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if lo <= v <= hi:
+                tm["median_ms" if key == "latency_ms" else "burst_every"] = v
+        q = edge.get("quiet")
+        if isinstance(q, (list, tuple)) and len(q) == 2:
+            try:
+                qlo, qhi = float(q[0]), float(q[1])
+            except (TypeError, ValueError):
+                qlo = qhi = 0.0
+            if 0.2 <= qlo < qhi <= 40:
+                tm["quiet"] = [qlo, qhi]
     return tm
 
 
