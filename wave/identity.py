@@ -474,8 +474,13 @@ elif _pkey in _PERSONA_KEYS and cfg.get("site") != _PERSONA_KEYS[_pkey]:
     changed = True
 # a stored panel/sub on an nginx-owned location (see RESERVED_*) breaks the
 # whole config; move just that one path, preserving key/endpoints/the other
-if cfg.get("panel") in RESERVED_PANEL:
-    print("[wave] WARNING: saved panel path is an nginx-owned location -> moved", file=sys.stderr)
+_eps = [cfg[k] for k in ("core", "v", "m", "t", "u", "x", "s")]
+_subp = "/" + str(cfg.get("sub", ""))
+if cfg.get("panel") in RESERVED_PANEL or _panel_collides(cfg, _eps, _subp):
+    # valid() only compared paths for equality: a stored panel that merely
+    # prefixes an endpoint (or sits under one) passed, then nginx's ^~ panel
+    # block shadowed that endpoint (or the endpoint hid the console)
+    print("[wave] WARNING: saved panel path is an nginx-owned location or shadows an endpoint -> moved", file=sys.stderr)
     for _ in range(64):
         _cand = f"{secrets.choice(PANEL_PREFIXES)}/{h(16)}"
         if not _panel_collides({"panel": _cand},
@@ -484,11 +489,16 @@ if cfg.get("panel") in RESERVED_PANEL:
             cfg["panel"] = _cand
             break
     changed = True
-if cfg.get("sub") in RESERVED_SUB:
-    print("[wave] WARNING: saved subscription path is an nginx-owned location -> moved", file=sys.stderr)
+_subp = "/" + str(cfg.get("sub", ""))
+_sub_collides = any(_subp == e or _subp.startswith(e + "/") or e.startswith(_subp + "/")
+                    for e in [cfg.get("panel", "")] + _eps if e)
+if cfg.get("sub") in RESERVED_SUB or _sub_collides:
+    print("[wave] WARNING: saved subscription path is an nginx-owned location or shadows an endpoint -> moved", file=sys.stderr)
     for _ in range(64):
         _cand = f"{secrets.choice(SUB_PREFIXES)}/{h(6)}"
-        if "/" + _cand not in {cfg[k] for k in ("panel", "core", "v", "m", "t", "u", "x", "s")}:
+        _cp = "/" + _cand
+        if not any(_cp == e or _cp.startswith(e + "/") or e.startswith(_cp + "/")
+                   for e in [cfg[k] for k in ("panel", "core", "v", "m", "t", "u", "x", "s")]):
             cfg["sub"] = _cand
             break
     changed = True
@@ -509,13 +519,16 @@ if made or changed or not os.path.exists(F) or load(F + ".bak") is None:
 _endpoints = {cfg[k] for k in ("panel", "core", "v", "m", "t", "u", "x", "s")}
 sub_env = (wave_env("SUB_PATH") or os.environ.get("XRAY_SUBSCRIPTION_PATH") or "").strip("/")
 if sub_env and re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", sub_env) and 3 <= len(sub_env) <= 64:
-    if "/" + sub_env in _endpoints or sub_env in RESERVED_SUB:
+    if sub_env in RESERVED_SUB or any(
+            "/" + sub_env == e or ("/" + sub_env).startswith(e + "/") or e.startswith("/" + sub_env + "/")
+            for e in _endpoints):
         print("[wave] WARNING: WAVE_SUB_PATH collides with the panel/endpoint paths -> ignored", file=sys.stderr)
     else:
         cfg["sub"] = sub_env
 pan_env = (wave_env("PANEL_PATH") or "").rstrip("/")
 if pan_env and PANEL_RE.match(pan_env) and "//" not in pan_env:
-    if pan_env in RESERVED_PANEL or _panel_collides({"panel": pan_env}, list(_endpoints - {cfg["panel"]}), "/" + cfg["sub"]):
+    if pan_env in RESERVED_PANEL or pan_env.startswith("/" + cfg["sub"] + "/") or \
+            _panel_collides({"panel": pan_env}, list(_endpoints - {cfg["panel"]}), "/" + cfg["sub"]):
         print("[wave] WARNING: WAVE_PANEL_PATH collides with a subscription/endpoint path -> ignored", file=sys.stderr)
     else:
         cfg["panel"] = pan_env
