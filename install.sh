@@ -17,7 +17,7 @@ REPO="${WAVE_REPO:-https://github.com/jacketmhr456as-rgb/UnboundWavee}"
 # and an update is a deliberate act. `--branch main` opts into tracking the branch.
 # The tag is pinned by version and, when the release shipped a signed annotated tag,
 # by its object — see NOTES in CHANGELOG. Bump this line with every release.
-BRANCH="${WAVE_BRANCH:-v1.6.7}"
+BRANCH="${WAVE_BRANCH:-v1.6.8}"
 DIR="${WAVE_DIR:-/opt/unboundwave}"
 MODE="vps"; PORT=""; DOMAIN=""; BRAND=""; CHANNEL=""; REALITY_SNI=""; PANEL_PATH=""; ADMIN_USER="${WAVE_ADMIN_USER:-}"; ADMIN_PASS="${WAVE_ADMIN_PASS:-}"; HTTP3=""; CMD="install"; ARG=""
 # --admin-user/--admin-pass still work, but WAVE_ADMIN_USER/WAVE_ADMIN_PASS in
@@ -150,7 +150,7 @@ fi
 # are held to the shape a ref / a repository URL actually has
 printf '%s' "$BRANCH" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]*$' \
   && case "$BRANCH" in *..*|*/|*.) false;; *) true;; esac \
-  || die "--branch: a plain branch or tag name (example: v1.6.7, main)"
+  || die "--branch: a plain branch or tag name (example: v1.6.8, main)"
 case "$REPO" in -*|*[[:space:]]*) die "WAVE_REPO: not a plain repository URL: '$REPO'";; esac
 
 dc() { $SUDO docker compose --project-directory "$DIR" -f "$DIR/docker-compose.yml" "$@"; }
