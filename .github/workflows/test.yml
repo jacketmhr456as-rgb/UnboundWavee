@@ -12,6 +12,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4.2.2
         with:
@@ -35,20 +36,29 @@ jobs:
           # with nothing listening it must FAIL (a probe that always says healthy is
           # worse than no probe), and with a stub answering it must pass
           if WAVE_HEALTH_PORT=9 WAVE_ACCOUNT_PORT=9 sh ./healthcheck.sh; then echo "probe passed with nothing listening"; exit 1; fi
+          # the stub answers ONLY the two health paths and records what was
+          # asked: the old any-path-200 stub passed even if the probe asked
+          # for the wrong URLs, or only one of them
+          rm -f /tmp/healthcheck-paths.txt
           python3 - <<'PY' &
-          import http.server, socketserver, json
+          import http.server, socketserver
           class H(http.server.BaseHTTPRequestHandler):
               def do_GET(self):
-                  body = b'{"status":"ok"}' if "health" in self.path else b'<html></html>'
-                  self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                  with open("/tmp/healthcheck-paths.txt", "a") as f: f.write(self.path + "\n")
+                  ok = self.path in ("/wave-api/healthz", "/healthz")
+                  body = b'{"status":"ok"}' if ok else b'nope'
+                  self.send_response(200 if ok else 404); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
               def log_message(self, *a): pass
           with socketserver.TCPServer(("127.0.0.1", 18090), H) as s: s.serve_forever()
           PY
           stub=$!
           trap 'kill "$stub" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do curl -fsS -o /dev/null --max-time 1 http://127.0.0.1:18090/healthz && break; sleep 0.5; done
-          # point the probe at the stub: the account service line is what decides
+          rm -f /tmp/healthcheck-paths.txt
+          # point the probe at the stub: both lines must be asked, exactly
           WAVE_HEALTH_PORT=18090 WAVE_ACCOUNT_PORT=18090 sh ./healthcheck.sh
+          grep -qx '/wave-api/healthz' /tmp/healthcheck-paths.txt
+          grep -qx '/healthz' /tmp/healthcheck-paths.txt
 
       - name: nginx config (render + nginx -t)
         run: |
@@ -86,6 +96,7 @@ jobs:
     # The image is what actually ships, so it is built here too. A Dockerfile that
     # only fails at deploy time is a deploy that fails in front of the user.
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     needs: test
     steps:
       - uses: actions/checkout@v4.2.2
@@ -178,7 +189,7 @@ jobs:
             if curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:18081/healthz; then ok=1; break; fi
             sleep 3
           done
-          [ "$ok" = "1" ] || { echo "stack did not come back after restart"; exit 1; }
+          [ "$ok" = "1" ] || { echo "stack did not come back after restart"; docker compose -f docker-compose.yml --project-directory . logs --tail 100; exit 1; }
           after="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave sha256sum /var/lib/marzban/wave_identity.json | cut -d' ' -f1)"
           [ "$before" = "$after" ] || { echo "identity changed across restart"; exit 1; }
           echo "compose: identity stable across restart"
@@ -186,13 +197,18 @@ jobs:
           # a blank console is exactly this path failing
           curl -s -c /tmp/cj.txt -H 'Host: ci.example.com' http://127.0.0.1:18081/ -o /dev/null
           panel="$(docker compose -f docker-compose.yml --project-directory . exec -T unboundwave cat /var/lib/marzban/wave_panel.txt | sed 's|https\?://[^/]*||')"
-          ck=""
+          # retry the WHOLE cookie+asset sequence: retrying only the cookie
+          # left a single asset request to race whatever was still settling
+          # after the restart
+          ck=""; code=""
           for i in $(seq 1 20); do
             ck="$(curl -sL -D - -H 'Host: ci.example.com' "http://127.0.0.1:18081$panel" -o /dev/null | sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' | tr -d '\r' | paste -sd';' -)"
-            [ -n "$ck" ] && break
+            if [ -n "$ck" ]; then
+              code="$(curl -s -H "Cookie: $ck" -H 'Host: ci.example.com' -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/wave.js)"
+              [ "$code" = "200" ] && break
+            fi
             sleep 3
           done
-          code="$(curl -s -H "Cookie: $ck" -H 'Host: ci.example.com' -o /dev/null -w '%{http_code}' http://127.0.0.1:18081/wave.js)"
           [ "$code" = "200" ] || { echo "panel asset with gate cookie returned $code cookies=$(echo "$ck" | sed "s/=.*//") panel=$panel status=$(curl -s -o /dev/null -w %{http_code} -H "Host: ci.example.com" http://127.0.0.1:18081$panel)"; docker compose -f docker-compose.yml --project-directory . logs --tail 100; exit 1; }
           echo "compose: panel assets load with gate cookie"
 
