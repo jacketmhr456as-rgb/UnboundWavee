@@ -166,7 +166,15 @@ def with_queries(paths, seed=None):
     out = {}
     for k, p in paths.items():
         q = _query(r)
-        out[k] = p + q
+        if q:
+            # a path that already carries a query/fragment must not get a
+            # second "?": "/x?ed=1?ed=4096" parses as one ed value, and
+            # "/y#frag?ed=…" puts the query inside the fragment (never sent)
+            base, sep, frag = p.partition("#")
+            joiner = "&" if "?" in base and not base.endswith(("?", "&")) else \
+                "" if base.endswith(("?", "&")) else "?"
+            p = base + joiner + q[1:] + (sep + frag if sep else "")
+        out[k] = p
     return out
 
 
