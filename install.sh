@@ -57,8 +57,13 @@ while [ $# -gt 0 ]; do
     --dir) DIR="$2"; shift 2;;
     --branch) BRANCH="$2"; shift 2;;
     install|info|logs|update|restart|uninstall|benchmark)
-      CMD="$1"; shift;;
+      # one command only: `install.sh info uninstall` used to run the LAST
+      # word, so a stray second command could turn a look into a deletion
+      [ -z "${_cmd_seen:-}" ] || die "give one command only (already have: $CMD)"
+      _cmd_seen=1; CMD="$1"; shift;;
     backup|restore)
+      [ -z "${_cmd_seen:-}" ] || die "give one command only (already have: $CMD)"
+      _cmd_seen=1
       # these two take an optional positional argument (the archive path).
       # It was read as "$2" after `shift`, which is empty by construction —
       # the documented `install.sh restore file.tgz` never actually ran.
@@ -84,17 +89,37 @@ for _v in "$PANEL_PATH" "$ADMIN_USER" "$CHANNEL" "$REALITY_SNI" "$DOMAIN" "$BRAN
 done
 [ -n "$PORT" ] || { [ "$MODE" = "vps" ] && PORT=443 || PORT=8080; }
 case "$PORT" in ''|*[!0-9]*) die "--port must be a number";; esac
+# strip leading zeros and cap the length BEFORE arithmetic: bash integers
+# wrap modulo 2^64, so --port 18446744073709551659 used to become port 43
+# and pass the range check below
+PORT="$(printf '%s' "$PORT" | sed 's/^0*//')"; [ -n "$PORT" ] || PORT=0
+[ "${#PORT}" -le 5 ] || die "--port out of range"
 PORT=$((10#$PORT))   # 0443 is port 443, not a different port for ss/compose/ufw to disagree on
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "--port out of range"
 # edge without --domain is checked after platform-domain auto-detection below
 if [ -n "$PANEL_PATH" ]; then
   PANEL_PATH="/${PANEL_PATH#/}"; PANEL_PATH="${PANEL_PATH%/}"
   printf '%s' "$PANEL_PATH" | grep -Eq '^/[A-Za-z0-9/_-]{12,120}$' || die "--panel-path: 12+ characters, only letters, digits, / _ - (example: /team/7f3k9q2m8x)"
+  # identity.py ignores a configured path with '//' or one of its reserved
+  # routes (RESERVED_PANEL there) and mints a random one instead: refuse
+  # here, where the operator can still fix the value they typed
+  case "$PANEL_PATH" in
+    *//*) die "--panel-path: no empty segment (//)";;
+    /api/v1/status|/api/v1/version|/wave-metrics|/api/admin/token|/api/core/config)
+      die "--panel-path: $PANEL_PATH is a reserved route, pick another path";;
+  esac
 fi
 if [ -n "$ADMIN_USER$ADMIN_PASS" ]; then
   [ -n "$ADMIN_USER" ] && [ -n "$ADMIN_PASS" ] || die "give both --admin-user and --admin-pass"
   printf '%s' "$ADMIN_USER" | grep -Eq '^[A-Za-z0-9_.@-]{3,32}$' || die "--admin-user: 3-32 letters, digits, _ . @ -"
+  # wave-system is the hidden internal admin (wave/admin.py): configuring it
+  # as the operator login is not enforced there, so the fixed login the
+  # operator asked for silently never existed
+  [ "$ADMIN_USER" != "wave-system" ] || die "--admin-user: wave-system is reserved, pick another name"
   printf '%s' "$ADMIN_PASS" | grep -Eq '.{8,}' || die "--admin-pass: at least 8 characters"
+  # bcrypt takes at most 72 BYTES; a longer password passes here and is then
+  # replaced by a random one at boot (wave/admin.py), so refuse it now
+  [ "$(printf '%s' "$ADMIN_PASS" | wc -c)" -le 72 ] || die "--admin-pass: at most 72 bytes (bcrypt limit)"
   case "$ADMIN_PASS" in *[[:space:]\'\"\$\`\\]*) die "--admin-pass: no spaces, quotes, \$, \` or backslash";; esac
 fi
 # Everything below is written into .env, one KEY=value per line, and .env is
@@ -112,12 +137,21 @@ if [ -n "$CHANNEL" ]; then
     || die "--channel: an https:// URL without spaces or quotes"
 fi
 if [ -n "$REALITY_SNI" ]; then
-  printf '%s' "$REALITY_SNI" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' \
+  # upper case is fine: boot.sh lower-cases the SNI before using it, and a
+  # host name copied from a panel often arrives capitalised
+  printf '%s' "$REALITY_SNI" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$' \
     || die "--reality-sni: a plain host name (example: www.example.com)"
 fi
 if [ -n "$DOMAIN" ]; then
   case "$DOMAIN" in *[!A-Za-z0-9.-]*) die "--domain is not a plain host name: '$DOMAIN'";; esac
 fi
+# BRANCH and REPO reach git as arguments: a value starting with '-' would be
+# read as a git option (clone --upload-pack=<cmd> runs a command), so both
+# are held to the shape a ref / a repository URL actually has
+printf '%s' "$BRANCH" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]*$' \
+  && case "$BRANCH" in *..*|*/|*.) false;; *) true;; esac \
+  || die "--branch: a plain branch or tag name (example: v1.6.6, main)"
+case "$REPO" in -*|*[[:space:]]*) die "WAVE_REPO: not a plain repository URL: '$REPO'";; esac
 
 dc() { $SUDO docker compose --project-directory "$DIR" -f "$DIR/docker-compose.yml" "$@"; }
 
@@ -164,7 +198,12 @@ case "$CMD" in
       python3 - "$ident" <<PY
 import json, os, socket, sys, time
 cfg = json.load(open(sys.argv[1]))
-port = int(os.environ.get("WAVE_BENCH_PORT") or 8080)
+try:
+    port = int(os.environ.get("WAVE_BENCH_PORT") or 8080)
+except ValueError:
+    raise SystemExit("WAVE_BENCH_PORT is not a number")
+if not 1 <= port <= 65535:
+    raise SystemExit("WAVE_BENCH_PORT is out of range")
 # WebSocket/HTTPUpgrade paths answer a real upgrade handshake with 101; the
 # XHTTP paths answer an ordinary HTTP request. Probing both with a bare
 # urllib GET (no Sec-WebSocket-Key/Version) measured how fast nginx said
@@ -203,7 +242,7 @@ for name in WS + ("x", "s"):
             line = buf.decode(errors="ignore")
         ok = (want in line) if want else (" 404 " not in line and " 502 " not in line
                                            and " 503 " not in line and line.startswith("HTTP/"))
-    except OSError:
+    except (OSError, OverflowError):
         ok = False
     rows.append((name, ok, (time.time() - t0) * 1000))
 rows.sort(key=lambda r: (not r[1], r[2]))
@@ -255,6 +294,10 @@ PY
   backup)   # pull the newest verified backup set OFF the server (volume loss is then survivable)
     c="$(cn)"; [ -n "$c" ] || die "no container running"
     out="${ARG:-./unboundwave-backup-$(date -u +%Y%m%d-%H%M%S).tar.gz}"
+    # an existing directory as the target: `mv tmp dir` drops the archive
+    # INSIDE it under its temp name, the chmod below then locks the
+    # directory to 600, and the command still reported success
+    [ ! -d "$out" ] || die "backup target is a directory, give a file path: $out"
     [ -d "$(dirname "$out")" ] || die "output directory does not exist: $(dirname "$out")"
     # stream into a temp file in the same directory and rename at the end:
     # writing straight to "$out" truncated a pre-existing backup at that path,
@@ -291,7 +334,7 @@ $s
       || { rm -f "$_btmp"; die "could not produce a fresh backup set (is the volume mounted and writable?)"; }
     # the archive holds the database and the Reality key: owner-only, always
     chmod 600 "$_btmp" || { rm -f "$_btmp"; die "could not restrict permissions on $out"; }
-    mv -f "$_btmp" "$out" || { rm -f "$_btmp"; die "could not move the backup into place at $out"; }
+    mv -f -- "$_btmp" "$out" || { rm -f "$_btmp"; die "could not move the backup into place at $out"; }
     chmod 600 "$out" || die "could not restrict permissions on $out"
     say "backup saved to $out ($(wc -c < "$out") bytes)"
     say "keep it off this server: scp it somewhere else, or copy it to your laptop"
@@ -324,8 +367,12 @@ $s
       die "archive contains an absolute path or '..' — refusing"
     fi
     # grep exits 1 when nothing is bad; under `set -o pipefail` that killed
-    # every restore of a clean archive, silently, at this line
-    bad="$(grep -Ev '(^\./$|^\./[A-Za-z0-9._/-]+$)' "$sh/list.txt" | head -3 || true)"
+    # every restore of a clean archive, silently, at this line.
+    # Plain relative names are accepted next to the ./-prefixed ones our own
+    # backup writes: a set the operator unpacked and re-packed by hand has
+    # no ./ prefix, and every real check (no absolute, no .., no links,
+    # manifest hashes, no unlisted files) still applies to it.
+    bad="$(grep -Ev '(^\./$|^\./[A-Za-z0-9._/-]+$|^[A-Za-z0-9._][A-Za-z0-9._/-]*$)' "$sh/list.txt" | head -3 || true)"
     [ -z "$bad" ] || die "archive contains unsupported entries: $bad"
 
     # Reject links and devices from the ARCHIVE LIST, before a single byte is
@@ -422,10 +469,17 @@ $s
       [ -n "$_stmp" ] && rm -f "$_stmp"; _stmp=""
     fi
     if [ -n "$_stmp" ]; then
-      [ -n "$_fresh" ] && say "safety copy: ${src}.pre-restore.tar.gz (fresh set)"
-      chmod 600 "$_stmp" 2>/dev/null || true
-      mv -f "$_stmp" "${src}.pre-restore.tar.gz" 2>/dev/null \
-        || { rm -f "$_stmp"; say "WARNING: safety copy could not be moved next to $src"; }
+      if [ -d "${src}.pre-restore.tar.gz" ]; then
+        # mv into a directory would hide the safety copy inside it under
+        # its temp name while the message below claimed it was in place
+        rm -f "$_stmp"
+        say "WARNING: ${src}.pre-restore.tar.gz is a directory; no safety copy was kept"
+      else
+        [ -n "$_fresh" ] && say "safety copy: ${src}.pre-restore.tar.gz (fresh set)"
+        chmod 600 "$_stmp" 2>/dev/null || true
+        mv -f -- "$_stmp" "${src}.pre-restore.tar.gz" 2>/dev/null \
+          || { rm -f "$_stmp"; say "WARNING: safety copy could not be moved next to $src"; }
+      fi
     fi
 
     dc stop >/dev/null 2>&1 || true
@@ -606,19 +660,34 @@ _persist WAVE_VPS_CADDY; _caddy="$_pv"
 case "${WAVE_VPS_CADDY:-}" in ''|0|1) ;; *) die "WAVE_VPS_CADDY must be 0 or 1";; esac
 _persist WAVE_CADDY_UNVERIFIED; _caddy_unv="$_pv"
 case "${WAVE_CADDY_UNVERIFIED:-}" in ''|0|1) ;; *) die "WAVE_CADDY_UNVERIFIED must be 0 or 1";; esac
+# subscription families: set in the install shell it reached the container
+# through compose pass-through, then a restart without that shell silently
+# re-advertised the default families. Persist it like the values above.
+# An explicitly EMPTY shell value (advertise nothing) is a real setting in
+# route_sync.py, so it is kept distinct from unset here.
+if [ -n "${WAVE_SUB_FAMILIES+x}" ]; then _fams="$WAVE_SUB_FAMILIES"; _fams_set=1
+else _fams="$(_env_get WAVE_SUB_FAMILIES)"; [ -n "$_fams" ] && _fams_set=1 || _fams_set=""; fi
+if [ -n "${WAVE_SUB_FAMILIES:-}" ]; then
+  printf '%s' "$WAVE_SUB_FAMILIES" | grep -Eq '^[A-Za-z]+([, ][A-Za-z]+)*$' \
+    || die "WAVE_SUB_FAMILIES: a comma list of family names (example: ws,xhttp)"
+fi
 # timezone: an explicit WAVE_TZ > the host's own zone > UTC. It lands in .env,
 # so it gets the same no-injection treatment as every other .env value: a
 # newline in WAVE_TZ used to inject extra settings verbatim.
 _tz="${WAVE_TZ:-}"
 if [ -z "$_tz" ] && [ -f /etc/timezone ]; then _tz="$(tr -d '[:space:]' < /etc/timezone)"; fi
 if [ -z "$_tz" ] && [ -L /etc/localtime ]; then _tz="$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')"; fi
-if ! printf '%s' "${_tz:-UTC}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_+,./:-]*$'; then
+if ! printf '%s' "${_tz:-UTC}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_+,./:-]*$' \
+   || case "${_tz:-UTC}" in *..*) true;; *) false;; esac; then
   [ -n "${WAVE_TZ:-}" ] && die "WAVE_TZ is not a plain time zone name: '$WAVE_TZ'"
   say "ignoring unrecognised host time zone '${_tz}'; using UTC"; _tz="UTC"
 fi
 
 INNER="$PORT"; [ "$MODE" = "edge" ] && INNER=8080
 TMP="$(mktemp)"
+# the temp file holds the admin password: a failure below (disk full, the
+# install step) must not leave it behind in /tmp
+trap 'rm -f "$TMP"' EXIT
 {
   echo "WAVE_MODE=$MODE"
   echo "WAVE_PUBLIC_PORT=$PORT"
@@ -630,6 +699,7 @@ TMP="$(mktemp)"
   [ -n "$_bind" ] && echo "WAVE_BIND=$_bind"
   [ -n "$_caddy" ] && echo "WAVE_VPS_CADDY=$_caddy"
   [ -n "$_caddy_unv" ] && echo "WAVE_CADDY_UNVERIFIED=$_caddy_unv"
+  [ -n "$_fams_set" ] && echo "WAVE_SUB_FAMILIES=$_fams"
   [ -n "$DOMAIN" ] && echo "PANEL_DOMAIN=$DOMAIN"
   [ -n "$BRAND" ] && echo "WAVE_BRAND=$BRAND"
   [ -n "$CHANNEL" ] && echo "WAVE_CHANNEL=$CHANNEL"
@@ -645,9 +715,9 @@ TMP="$(mktemp)"
   # read it through $SUDO: .env is root-owned mode 600, so a non-root
   # operator's plain grep failed with permission denied, `|| true` swallowed
   # it, and every hand-added setting was lost on reinstall
-  $SUDO test -f "$DIR/.env" && $SUDO grep -vE '^(WAVE_TZ|WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|PANEL_DOMAIN|BUNDLE_KEY|WAVE_BIND|WAVE_VPS_CADDY|WAVE_CADDY_UNVERIFIED)=' "$DIR/.env" || true
+  $SUDO test -f "$DIR/.env" && $SUDO grep -vE '^(WAVE_TZ|WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|PANEL_DOMAIN|BUNDLE_KEY|WAVE_BIND|WAVE_VPS_CADDY|WAVE_CADDY_UNVERIFIED|WAVE_SUB_FAMILIES)=' "$DIR/.env" || true
 } > "$TMP"
-$SUDO install -m 600 "$TMP" "$DIR/.env"; rm -f "$TMP"
+$SUDO install -m 600 "$TMP" "$DIR/.env"; rm -f "$TMP"; trap - EXIT
 
 # HTTP/3: compose publishes the QUIC/UDP port only when it is actually wanted.
 # docker compose merges docker-compose.override.yml automatically.
@@ -666,7 +736,9 @@ services:
     ports:
       - "${WAVE_BIND:-0.0.0.0}:${WAVE_PUBLIC_PORT:-443}:7443/udp"
 YML
-  $SUDO install -m 644 "$_ovr" "$DIR/docker-compose.override.yml"; rm -f "$_ovr"
+  $SUDO install -m 644 "$_ovr" "$DIR/docker-compose.override.yml" \
+    || { rm -f "$_ovr"; die "could not write $DIR/docker-compose.override.yml"; }
+  rm -f "$_ovr"
   say "http3: QUIC/UDP mapping written to docker-compose.override.yml"
 elif $SUDO test -f "$DIR/docker-compose.override.yml" && $SUDO grep -q 'written by install.sh --http3' "$DIR/docker-compose.override.yml" 2>/dev/null; then
   $SUDO rm -f "$DIR/docker-compose.override.yml"
