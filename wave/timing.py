@@ -93,12 +93,21 @@ class Timing:
         # the install identity exports the per-deploy values (WAVE_API_LATENCY_MS /
         # WAVE_API_SIGMA / WAVE_API_BURST_EVERY); the older WAVE_API_JITTER_MS and
         # WAVE_API_BURSTY names still work as explicit overrides.
+        def _env(*names):
+            # a whitespace-only value is "not set" (deploy panels pass it for
+            # unset vars): " " is truthy, so it used to shadow the real
+            # WAVE_API_LATENCY_MS / WAVE_API_BURST_EVERY and then fail float()
+            for n in names:
+                v = os.environ.get(n)
+                if v and v.strip():
+                    return v
+            return None
         self.median = _f(median_ms if median_ms is not None else
-                         (os.environ.get("WAVE_API_JITTER_MS") or
-                          os.environ.get("WAVE_API_LATENCY_MS") or _DEFAULT_MEDIAN_MS),
+                         (_env("WAVE_API_JITTER_MS", "WAVE_API_LATENCY_MS")
+                          or _DEFAULT_MEDIAN_MS),
                          _DEFAULT_MEDIAN_MS, 0, 500) / 1000.0
         self.sigma = _f(sigma if sigma is not None else
-                        (os.environ.get("WAVE_API_SIGMA") or _DEFAULT_SIGMA),
+                        (_env("WAVE_API_SIGMA") or _DEFAULT_SIGMA),
                         _DEFAULT_SIGMA, 0.05, 1.0)
         try:
             _q = tuple(quiet) if quiet else _edge_or_persona_quiet()
@@ -112,8 +121,7 @@ class Timing:
         _lo, _hi = _f(_q[0], 2.0, 0.2, 20.0), _f(_q[1], 8.0, 0.2, 40.0)
         self.quiet = (min(_lo, _hi), max(_lo, _hi))
         self.burst_every = int(_f(burst_every if burst_every is not None else
-                                  (os.environ.get("WAVE_API_BURSTY") or
-                                   os.environ.get("WAVE_API_BURST_EVERY") or 6), 6, 0, 100))
+                                  (_env("WAVE_API_BURSTY", "WAVE_API_BURST_EVERY") or 6), 6, 0, 100))
         self._n = 0
         self._lock = threading.Lock()
         self._rnd = random.Random()
