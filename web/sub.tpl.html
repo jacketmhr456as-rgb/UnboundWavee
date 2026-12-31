@@ -429,11 +429,13 @@ function WaveModel(D, o) {
     b = Number(b); if (!isFinite(b) || b < 0) b = 0;
     var u = [["TB", 1099511627776], ["GB", GB], ["MB", 1048576], ["KB", 1024]];
     for (var i = 0; i < u.length; i++) if (b >= u[i][1]) {
-      var v = (b / u[i][1]).toFixed(b / u[i][1] >= 100 ? 0 : 2);
+      var uu = u[i], ratio = b / uu[1];
+      if (ratio >= 999.5 && i > 0) { uu = u[i - 1]; ratio = b / uu[1]; }   /* 999.6 KB reads 0.98 MB, not 1000 KB */
+      var v = ratio.toFixed(ratio >= 100 ? 0 : 2);
       if (v.indexOf(".") >= 0) v = v.replace(/0+$/, "").replace(/\.$/, "");
-      return { v: v, u: u[i][0], s: v + " " + u[i][0] };
+      return { v: v, u: uu[0], s: v + " " + uu[0] };
     }
-    return { v: "0", u: "MB", s: "0 MB" };
+    return b > 0 ? { v: String(Math.round(b)), u: "B", s: Math.round(b) + " B" } : { v: "0", u: "MB", s: "0 MB" };
   }
   function date(ts, withTime) {
     var d = new Date(ts); if (isNaN(d.getTime())) return "";
@@ -446,23 +448,24 @@ function WaveModel(D, o) {
         var b = link.slice(8).split("#")[0].replace(/-/g, "+").replace(/_/g, "/"); while (b.length % 4) b += "=";
         var j = JSON.parse(decodeURIComponent(escape(atob(b)))); if (j && j.ps) return String(j.ps);
       }
-      var h = link.indexOf("#"); if (h >= 0) { var r = decodeURIComponent(link.slice(h + 1).replace(/\+/g, " ")); if (r) return r; }
+      var h = link.indexOf("#"); if (h >= 0) { var rawR = link.slice(h + 1).replace(/\+/g, " "), r = rawR; try { r = decodeURIComponent(rawR); } catch (e2) {} if (r) return r; }
     } catch (e) {}
     return (link.split("://")[0] || "config").toUpperCase();
   }
   var m = { T: T, fa: fa, cfg: cfg, size: size, date: date };
-  m.status = key(D.status || "active"); if (!T.st[m.status]) m.status = "active";
+  m.status = key(D.status || "active"); if (!Object.prototype.hasOwnProperty.call(T.st, m.status)) m.status = "active";
   m.used = Math.max(0, Number(D.used) || 0); m.limit = Math.max(0, Number(D.limit) || 0); m.exp = Number(D.expire) || 0; if (!isFinite(m.exp) || m.exp < 0) m.exp = 0;
   m.pUsed = m.limit > 0 ? Math.min(100, m.used / m.limit * 100) : 0;
   m.left = m.limit > 0 ? Math.max(0, m.limit - m.used) : 0;
   m.hasTime = m.exp > 0;
   var ms = m.hasTime ? m.exp * 1000 - o.now : 0, days = Math.floor(ms / 86400000), hrs = Math.floor((ms % 86400000) / 3600000);
   m.untilTxt = m.hasTime ? (date(m.exp * 1000, false) || T.noexp) : (Number(D.hold) > 0 ? T.hold : T.noexp);
-  m.timeTxt = !m.hasTime ? (Number(D.hold) > 0 ? Math.round(Number(D.hold) / 86400) + " " + T.days : T.unlimited)
-            : ms <= 0 ? T.ended : days >= 1 ? days + " " + T.days + (days < 7 && hrs > 0 ? " · " + hrs + " " + T.hours : "") : Math.max(1, hrs) + " " + T.hours;
+  var dW = function (n) { return fa || n !== 1 ? T.days : "day"; }, hW = function (n) { return fa || n !== 1 ? T.hours : "hour"; };
+  m.timeTxt = !m.hasTime ? (Number(D.hold) > 0 ? (Number(D.hold) < 86400 ? Math.max(1, Math.round(Number(D.hold) / 3600)) + " " + hW(Math.max(1, Math.round(Number(D.hold) / 3600))) : Math.round(Number(D.hold) / 86400) + " " + dW(Math.round(Number(D.hold) / 86400))) : T.unlimited)
+            : ms <= 0 ? T.ended : days >= 1 ? days + " " + dW(days) + (days < 7 && hrs > 0 ? " · " + hrs + " " + hW(hrs) : "") : Math.max(1, hrs) + " " + hW(Math.max(1, hrs));
   m.pTime = !m.hasTime ? 0 : ms <= 0 ? 100 : Math.max(0, Math.min(100, 100 - ms / (30 * 86400000) * 100));
   m.near = m.status === "active" && ((m.limit > 0 && 100 - m.pUsed < 15) || (m.hasTime && ms > 0 && ms < 3 * 86400000));
-  m.resetTxt = T.resetMap[key(D.reset)] || T.resetMap.no_reset;
+  m.resetTxt = Object.prototype.hasOwnProperty.call(T.resetMap, key(D.reset)) ? T.resetMap[key(D.reset)] : T.resetMap.no_reset;
   m.onlineTxt = T.never; m.conn = "off";
   if (D.online) {
     var os = String(D.online).trim().replace(" ", "T").replace(/(\.\d{3})\d+/, "$1");
@@ -478,7 +481,7 @@ function WaveModel(D, o) {
   m.nets = m.links.map(function (l) {
     var n = "";
     try {
-      if (/^vmess:\/\//i.test(l)) { var b = l.slice(8).split("#")[0].replace(/-/g, "+").replace(/_/g, "/"); while (b.length % 4) b += "="; n = String((JSON.parse(atob(b)) || {}).net || ""); }
+      if (/^vmess:\/\//i.test(l)) { var b = l.slice(8).split("#")[0].replace(/-/g, "+").replace(/_/g, "/"); while (b.length % 4) b += "="; n = String((JSON.parse(decodeURIComponent(escape(atob(b)))) || {}).net || ""); }
       else { var q = (l.split("?")[1] || "").split("#")[0].match(/(?:^|&)type=([^&]*)/i); n = q ? decodeURIComponent(q[1]) : ""; }
     } catch (e) {}
     n = n.toLowerCase();
@@ -516,7 +519,7 @@ function WaveModel(D, o) {
     for (i = 0; i < m.routes.length; i++) if (m.routes[i] === "direct") return i;
     return m.links.length ? 0 : -1; })();
   var NAME = cfg.brand || "WAVE", E = encodeURIComponent, b64 = "";
-  try { b64 = btoa(m.sub); } catch (x) {}
+  try { b64 = btoa(m.sub); } catch (x) { try { b64 = btoa(unescape(encodeURIComponent(m.sub))); } catch (x2) {} }
   m.name = NAME;
   m.apps = {
     android: [
@@ -533,7 +536,7 @@ function WaveModel(D, o) {
       { n: "v2rayN", d: "", g: "https://github.com/2dust/v2rayN/releases/latest" },
       { n: "Clash Verge", d: "clash://install-config?url=" + E(m.sub) + "&name=" + E(NAME), g: "https://github.com/clash-verge-rev/clash-verge-rev/releases/latest" }]
   };
-  m.plats = (cfg.platforms || ["android", "ios", "windows"]).filter(function (p) { return m.apps[p]; });
+  m.plats = (Array.isArray(cfg.platforms) ? cfg.platforms : ["android", "ios", "windows"]).filter(function (p) { return Object.prototype.hasOwnProperty.call(m.apps, p); });
   if (!m.plats.length) m.plats = ["android"];
   return m;
 }
@@ -557,13 +560,13 @@ function WaveCfgList(m, op) {
   if (o.c) { var r = idx.map(function (i) { return aizRank(op, m.remarks[i]); });
     idx.sort(function (a, b) { var x = r[a] < 0 ? 999 : r[a], y = r[b] < 0 ? 999 : r[b]; return x - y || a - b; });
     if (idx.length && r[idx[0]] >= 0) top = idx[0]; }
-  var pick = o.c ? top : m.rec;
+  var pick = o.c && top >= 0 ? top : m.rec;
   if (!m.links.length) h += '<div class="empty">' + E(T.empty) + '</div>';
   idx.forEach(function (i, n) {
     var fit = !!o.c && aizRank(op, m.remarks[i]) >= 0;
     h += '<div class="row cfg' + (fit ? " fit" : "") + '"><span class="idx ltr">' + (n < 9 ? "0" : "") + (n + 1) + '</span><span class="grow"><b title="' + E(m.remarks[i]) + '">' + E(cfgName(m.remarks[i])) + '</b><small><span class="pr pr-' + E(m.protos[i].slice(0, 6) || "cfg") + ' ltr">' + E(m.protos[i].slice(0, 6) || "cfg") + (m.nets[i] ? " · " + E(m.nets[i]) : "") + '</span><span class="rtb rt-' + E(m.routes[i]) + '">' + E(T.rt[m.routes[i]] || T.rt.other) + '</span>' +
          (m.routes[i] === "direct" || m.routes[i] === "frag" ? '<span class="pgc ltr" data-pg="1">…</span>' : '') +
-         (i === pick ? '<span class="pick">' + E(o.c ? (m.fa ? "⭐ اول این رو بزن" : "⭐ Try first") : (m.fa ? "⭐ پیشنهاد UnboundWavee" : "⭐ WAVE pick")) + '</span>' :
+         (i === pick ? '<span class="pick">' + E(o.c && top >= 0 ? (m.fa ? "⭐ اول این رو بزن" : "⭐ Try first") : (m.fa ? "⭐ پیشنهاد UnboundWavee" : "⭐ WAVE pick")) + '</span>' :
           fit ? '<span class="fitb">' + E(m.fa ? "مناسب " + o.fa : "Good on " + o.en) + '</span>' : '') + '</small></span><span class="acts">' +
          '<button type="button" class="b ic" data-a="qr-cfg" data-i="' + i + '" aria-label="QR">' + I("qr") + '</button>' +
          '<button type="button" class="b ic pri" data-a="copy-cfg" data-i="' + i + '" aria-label="' + E(T.copy) + '">' + I("copy") + '</button></span></div>';
@@ -622,7 +625,7 @@ function WaveSigil(cls) {
 
 function WaveApps(m, tab, fa) {
   var T = m.T, E = WaveEsc, I = WaveIcon, h = "";
-  if (!m.apps[tab]) tab = m.plats[0];
+  if (!Object.prototype.hasOwnProperty.call(m.apps, tab)) tab = m.plats[0];
   m.apps[tab].forEach(function (a) {
     h += '<div class="row app"><span class="glyph ltr">' + E(a.n.charAt(0)) + '</span><span class="grow"><b><span class="ltr">' + E(a.n) + '</span></b><small>' + E(T.tabs[tab]) +
          (a.r ? '<span class="tag">' + E(T.rec) + '</span>' : "") + '</small></span><span class="acts">' +
@@ -769,7 +772,7 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
   /* ---------- data ---------- */
   var raw = $("wave-data").textContent, D = null, DEMO = false;
   try { D = JSON.parse(raw); } catch (e) { D = null; }
-  if (!D || typeof D !== "object" || raw.indexOf("{" + "{") >= 0) {
+  if (!D || typeof D !== "object" || Array.isArray(D)) {
     DEMO = true;
     var t0 = Math.floor(Date.now() / 1000);
     D = { username: "ali_wave", status: "active", used: 14.62 * 1073741824, limit: 50 * 1073741824, expire: t0 + 23 * 86400 + 5 * 3600 + 17 * 60,
@@ -927,19 +930,25 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
         }, function () { if (!fin) { fin = true; clearTimeout(to); done({ ok: false }); } });
     });
   }
-  var pingTry = 0, lastHealth = null;
+  var pingTry = 0, lastHealth = null, measuring = false, measureCbs = [];
   function measure(cb) {
     if (DEMO) { st.ping = 74; st.pings = [82, 77, 79, 74, 76, 73, 75, 74]; setPing(); drawSpark(); if (cb) cb(); return; }
+    if (measuring) { if (cb) measureCbs.push(cb); return; }
+    measuring = true;
     var best = Infinity, n = 0;
     var once = function () {
-      probe("/assets/ping", 4000).then(function (r) {
+      var got = function (r) {
         if (r.ok) { lastHealth = r; if (r.ms < best) best = r.ms; st.pings.push(Math.max(1, Math.round(r.ms))); if (st.pings.length > 24) st.pings.shift(); drawSpark(); }
         if (++n < 3) { setTimeout(once, 200); return; }
         st.ping = isFinite(best) ? Math.max(1, Math.round(best)) : -1; setPing();
         if (st.ping < 0 && pingTry < 3) { var w = 3000 * Math.pow(2, pingTry++); setTimeout(function () { measure(); }, w); }   /* self-heal: retry 3s, 6s, 12s */
         else if (st.ping > 0) pingTry = 0;
+        measuring = false;
+        var cbs = measureCbs; measureCbs = [];
         if (cb) cb();
-      });
+        cbs.forEach(function (f) { f(); });
+      };
+      probe("/assets/ping", 4000).then(got, function () { got({ ok: false }); });
     };
     once();
   }
@@ -1028,15 +1037,15 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
   /* ---------- download configs as a file ---------- */
   function download() {
     var list = M.links;
-    if (!list.length) { toast(tr("کانفیگی وجود ندارد", "No configs"), true); return; }
+    if (!list.length) { toast(tr("کانفیگی وجود ندارد", "No configs"), true); return false; }
     var name = (WAVE_CONFIG.brand + "-" + (D.username || "configs")).replace(/[^A-Za-z0-9_.-]+/g, "_") + ".txt";
     try {
       var blob = new Blob([list.join("\n") + "\n"], { type: "text/plain;charset=utf-8" });
       var url = URL.createObjectURL(blob), a = document.createElement("a");
       a.href = url; a.download = name; a.rel = "noopener"; document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-      toast(tr("فایل کانفیگ‌ها دانلود شد", "Configs file downloaded"));
-    } catch (e) { manual(list.join("\n")); }
+      toast(tr("فایل کانفیگ‌ها دانلود شد", "Configs file downloaded")); return true;
+    } catch (e) { manual(list.join("\n")); return false; }
   }
 
   /* ---------- sheet (QR / manual copy) with scroll lock ---------- */
@@ -1052,14 +1061,14 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
   function closeSheet() {
     if (!$("sheet").classList.contains("on")) return;
     $("sheet").classList.remove("on"); root.classList.remove("lock");
-    if (lastFocus && lastFocus.focus) { try { lastFocus.focus({ preventScroll: true }); } catch (e) {} }
+    if (lastFocus && lastFocus.focus && document.contains(lastFocus)) { try { lastFocus.focus({ preventScroll: true }); } catch (e) {} }
   }
   function qr(title, text) {
     openSheet(title, function (box) {
       var w = document.createElement("div"); w.className = "qr"; box.appendChild(w);
       var img = new Image(); img.alt = "QR"; img.decoding = "async";
       var retried = false;
-      img.onerror = function () {
+      img.onerror = function () { if (!w.isConnected) return;
         if (!retried) { retried = true; setTimeout(function () { img.src = "/assets/qr?r=1&d=" + encodeURIComponent(text); }, 600); return; }   /* self-heal: one retry */
         w.innerHTML = ""; var p = document.createElement("p"); p.textContent = tr("کد QR فقط روی سرور ساخته می‌شود", "QR is generated on the server"); w.appendChild(p); };
       img.src = "/assets/qr?d=" + encodeURIComponent(text);
@@ -1071,9 +1080,11 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
   function deeplink(href) {
     var left = false, onHide = function () { if (document.hidden) left = true; };
     document.addEventListener("visibilitychange", onHide);
-    window.addEventListener("blur", function b() { left = true; window.removeEventListener("blur", b); });
+    var onBlur = function () { left = true; };
+    window.addEventListener("blur", onBlur);
     setTimeout(function () {
       document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("blur", onBlur);
       if (!left) toast(tr("برنامه باز نشد؛ اول از «دریافت» نصبش کن", "App didn't open; install it via “Get” first"), true);
     }, 1800);
     window.location.href = href;
@@ -1090,9 +1101,9 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
       case "copy-all": e.preventDefault(); copy(M.links.join("\n"), b, tr(M.links.length + " کانفیگ کپی شد", M.links.length + " configs copied")); break;
       case "qr-sub": e.preventDefault(); qr(tr("لینک اشتراک", "Subscription link"), M.sub); break;
       case "qr-cfg": e.preventDefault(); if (M.links[i] != null) qr(M.remarks[i], M.links[i]); break;
-      case "download": e.preventDefault(); download(); flash(b); break;
+      case "download": e.preventDefault(); if (download()) flash(b); break;
       case "share": e.preventDefault();
-        if (navigator.share) navigator.share({ title: WAVE_CONFIG.brand, url: M.sub }).catch(function (err) { if (err && err.name !== "AbortError") copy(M.sub, b); });
+        if (navigator.share) { try { var shp = navigator.share({ title: WAVE_CONFIG.brand, url: M.sub }); if (shp && shp.catch) shp.catch(function (err) { if (err && err.name !== "AbortError") copy(M.sub, b); }); } catch (err2) { copy(M.sub, b); } }
         else copy(M.sub, b, tr("لینک اشتراک کپی شد", "Subscription link copied"));
         break;
       case "deep": e.preventDefault(); deeplink(b.getAttribute("href")); break;
@@ -1144,7 +1155,7 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
     var box = document.createElement("div"); box.className = "safe";
     var h1 = document.createElement("h1"); h1.textContent = WAVE_CONFIG.brand; box.appendChild(h1);
     var p = document.createElement("p"); p.textContent = tr("حالت ایمن: نمایش ساده فعال شد تا کانفیگ‌ها همیشه در دسترس باشند.", "Safe mode: a simple view is shown so your configs stay available."); box.appendChild(p);
-    var list = (D && D.links && D.links.length ? D.links : []).filter(function (x) { return typeof x === "string"; });
+    var list = (D && Array.isArray(D.links) ? D.links : []).filter(function (x) { return typeof x === "string"; });
     var sub = (M && M.sub) || location.href.split("#")[0];
     [sub].concat(list).forEach(function (txt, i) {
       var row = document.createElement("div"); row.className = "row";
@@ -1263,7 +1274,7 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
       CARE.busy = false; if (btn) btn.classList.remove("busy");
       botSet(list);
       if (show) { var bad = list.filter(function (c) { return c.s === "bad"; }).length; toast(bad ? tr("عیب‌یابی تمام شد", "Diagnosis finished") : tr("همه‌چیز سالم است", "Everything is healthy"), !!bad); if (!bad) flash(btn); }
-    });
+    }, function () { CARE.busy = false; if (btn) btn.classList.remove("busy"); });
   }
 
   /* smoothness watchdog: measure real frame rate once, switch to light mode on slow phones */
