@@ -19,15 +19,22 @@ WS_PATHS, HTTP_ONLY = {}, set()
 # watch exactly the inbounds that runtime_build.py wrote (WS / HTTPUpgrade get a real handshake test, XHTTP a port test)
 try:
     for ib in json.load(open("/var/lib/marzban/runtime.json"))["inbounds"]:
-        ss = ib.get("streamSettings", {}); net = ss.get("network")
+        ss = ib.get("streamSettings") or {}; net = ss.get("network")
         path = (ss.get("wsSettings") or ss.get("httpupgradeSettings") or ss.get("xhttpSettings") or ss.get("splithttpSettings") or {}).get("path")
         if ib.get("port") and path:
             PORTS[ib["tag"]] = ib["port"]; WS_PATHS[ib["tag"]] = path
             if net in ("xhttp", "splithttp", "httpupgrade"):
-                # HTTPUpgrade is not WebSocket: a WS handshake probe can fail on a
-                # healthy inbound and restart the core in a loop (panel hiccups,
-                # dropped configs). Port test only, like XHTTP.
+                # HTTPUpgrade/XHTTP are not WebSocket: a WS handshake probe can
+                # fail on a healthy inbound and restart the core in a loop.
+                # Port test only. (This used to sit in the pathless branch
+                # below, where it could never fire: these inbounds have paths,
+                # so they were WS-probed every deep cycle.)
                 HTTP_ONLY.add(ib["tag"])
+        elif ib.get("port"):
+            # pathless inbound (Reality): port-only watch, else a dead
+            # Reality port is invisible and never repaired
+            PORTS[ib["tag"]] = ib["port"]; WS_PATHS[ib["tag"]] = ""
+            HTTP_ONLY.add(ib["tag"])
 except Exception as e:
     print(f"[doctor] could not read xray config: {e}", flush=True)
     PORTS.update({"wave-inbound": 2004, "vless": 2001, "vmess": 2002, "trojan": 2003})
@@ -85,10 +92,18 @@ def ws_ok(path):
     """Real end-to-end test: WebSocket handshake through nginx -> Xray. 101 = config path is alive."""
     try:
         s = socket.create_connection(("127.0.0.1", 8080), timeout=10)
-        s.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                   "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
-        line = s.recv(64).decode(errors="ignore"); s.close()
-        return " 101 " in line
+        try:
+            s.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            line = b""
+            while b"\r\n" not in line and len(line) < 256:   # one recv may split the status line
+                chunk = s.recv(256)
+                if not chunk:
+                    break
+                line += chunk
+            return b" 101 " in line.split(b"\r\n", 1)[0]
+        finally:
+            s.close()
     except OSError:
         return False
 
@@ -377,7 +392,7 @@ def watch():
     global last_ram_fix
     time.sleep(60)  # let everything boot first
     log(f"online, watching nginx / panel / {len(WS_PATHS)} inbounds: {', '.join(WS_PATHS)}")
-    panel_fail = xray_fail = 0
+    panel_fail = xray_fail = deep_fail = 0
     loop = 0
     last_backup = 0
     while True:
@@ -388,7 +403,7 @@ def watch():
                 last_backup = time.time()
             except Exception as e:
                 log(f"backup failed: {e}")
-                last_backup = time.time() - BK_EVERY + min(3600, BK_EVERY // 2)   # retry within the cadence
+                last_backup = time.time() - BK_EVERY + min(3600, BK_EVERY // 2) if BK_EVERY <= 7200 else time.time() - BK_EVERY + 3600   # retry in ~1h, not ~23h
         # nginx
         if not up(PORTS["nginx"]):
             log("nginx down -> restarting nginx")
@@ -398,7 +413,8 @@ def watch():
                 pass
             time.sleep(1)
             try:
-                subprocess.call(["nginx"], timeout=15)
+                if subprocess.call(["nginx"], timeout=15) != 0:
+                    raise RuntimeError("nginx exited non-zero")
             except Exception as e:
                 log(f"nginx restart failed: {e}; backing off")
                 time.sleep(NGINX_BACKOFF)   # broken config must not spin the watchdog
@@ -416,21 +432,30 @@ def watch():
             if panel_fail >= PANEL_FAIL_LIMIT:
                 log("panel frozen -> restarting container")
                 try:
-                    os.kill(int(open("/run/wave/marzban.pid").read().strip()), signal.SIGKILL)
+                    _pid = int(open("/run/wave/marzban.pid").read().strip())
+                    _cmd = open(f"/proc/{_pid}/cmdline", "rb").read().split(b"\0")
+                    if b"main.py" not in _cmd and not any(b"marzban" in c for c in _cmd):
+                        raise RuntimeError(f"pid {_pid} is not the panel (stale pid file) -> not killing it")
+                    os.kill(_pid, signal.SIGKILL)
                 except Exception as e:
                     log(f"could not stop panel: {e}")
                 panel_fail = 0
         # xray inbounds: port check every 15s, real WebSocket handshake every 60s (keeps Xray logs clean)
         loop += 1
         deep = loop % DEEP_EVERY == 1
-        down = [n for n in WS_PATHS if not up(PORTS[n]) or (deep and n not in HTTP_ONLY and not ws_ok(WS_PATHS[n]))]
-        if down and panel_fail == 0:
-            xray_fail += 1
-            if xray_fail >= 2:
-                fix_xray(f"xray inbounds down {down}")
-                xray_fail = 0
-        else:
-            xray_fail = 0
+        port_down = [n for n in WS_PATHS if not up(PORTS[n])]
+        hs_down = [n for n in WS_PATHS if n not in HTTP_ONLY and WS_PATHS[n] and not ws_ok(WS_PATHS[n])] if deep else []
+        down = sorted(set(port_down) | set(hs_down))
+        # separate counters: port checks run every loop, handshakes every
+        # DEEP_EVERY loops -- one shared counter was reset by the port-only
+        # loops between deep checks, so a handshake-only failure NEVER
+        # reached the restart threshold
+        if deep:
+            deep_fail = deep_fail + 1 if hs_down else 0
+        xray_fail = xray_fail + 1 if port_down else 0
+        if panel_fail == 0 and (xray_fail >= 2 or deep_fail >= 2):
+            fix_xray(f"xray inbounds down {down}")
+            xray_fail = deep_fail = 0
         # RAM: restart Xray gently before memory runs out (at most once every 15 min)
         try:
             used, limit = memory()
