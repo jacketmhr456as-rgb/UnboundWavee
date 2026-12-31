@@ -10,8 +10,12 @@ proxy_read_timeout 1d;
 proxy_send_timeout 1d;
 proxy_socket_keepalive on;
 # hide backend identity on upgraded connections
+# (the full set: defining any proxy_hide_header here drops the server-level set)
+proxy_hide_header Server;
+proxy_hide_header Via;
 proxy_hide_header X-Powered-By;
 proxy_hide_header X-Backend-Server;
+proxy_hide_header X-Runtime;
 proxy_intercept_errors on;      # a bad request on a config path gets the website's own error page
 proxy_buffering off;
 proxy_request_buffering off;
