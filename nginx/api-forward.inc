@@ -2,7 +2,7 @@ proxy_http_version 1.1;
 proxy_set_header Host $host;
 proxy_set_header Connection "";
 proxy_set_header X-Forwarded-Proto https;
-proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-For $wave_client_ip;
 # browser-like request context forwarded to the panel (a real web app sends these)
 proxy_set_header Accept-Language $http_accept_language;
 proxy_set_header Accept $http_accept;
