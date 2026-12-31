@@ -33,6 +33,7 @@ from wave import healing as _healing  # noqa: E402
 from wave import adminshape as _adminshape  # noqa: E402
 from wave import edge as _edge  # noqa: E402
 from wave import tlsfp as _tlsfp  # noqa: E402
+from wave import beacon as _beacon  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -101,6 +102,9 @@ def fresh():
         # per-deploy web-edge fingerprint: the security header set (HSTS max-age,
         # CSP directives, Permissions-Policy features, X-Frame-Options) and the
         # VPS TLS policy. Same shape every restart, new for every deploy.
+        # the page-view beacon the site carries (wave/beacon.py): its path is
+        # drawn per deploy like every other route
+        "beacon": _beacon.fresh(),
         # per-deploy TLS handshake shape (wave/tlsfp.py): cipher order, curves,
         # session tickets, OCSP stapling and the version window
         "tlsfp": _tlsfp.fresh(),
@@ -196,6 +200,12 @@ def _valid_edge(c):
                 and 0.5 <= e["quiet"][0] <= e["quiet"][1] <= 40
                 and _int_in(e.get("burst_every"), 3, 12)
                 and _int_in(e.get("latency_ms"), 20, 150))
+
+
+def _valid_beacon(c):
+    b = c.get("beacon") if isinstance(c.get("beacon"), dict) else {}
+    return bool(re.fullmatch(r"/api/v[12]/[a-z]{3,12}", str(b.get("path", "")))
+                and _int_in(b.get("max_body"), 128, 65536))
 
 
 def _valid_tlsfp(c):
@@ -332,6 +342,9 @@ if not _valid_edge(cfg):
     # an install from before the edge profile: derive it from its own persona, so
     # the values are coherent with the site it already shows
     cfg["edge"] = _edge.fresh(traffic_of(PERSONAS[cfg.get("site", 0) % SITES]))
+    changed = True
+if not _valid_beacon(cfg):
+    cfg["beacon"] = _beacon.fresh()
     changed = True
 if not _valid_tlsfp(cfg):
     cfg["tlsfp"] = _tlsfp.fresh()
@@ -484,6 +497,7 @@ env = {
     "WAVE_TLS_TICKETS": "1" if (cfg.get("tlsfp") or {}).get("session_tickets", True) else "0",
     "WAVE_TLS_OCSP": "1" if (cfg.get("tlsfp") or {}).get("ocsp_staple", True) else "0",
     "WAVE_TLS_TAG": (cfg.get("tlsfp") or {}).get("tag", ""),
+    "WAVE_BEACON_PATH": (cfg.get("beacon") or {}).get("path", "/api/v1/events"),
     "WAVE_API_LATENCY_MS": str((cfg.get("web") or {}).get("timing", {}).get("median_ms", 55)),
     "WAVE_API_SIGMA": str((cfg.get("web") or {}).get("timing", {}).get("sigma", 0.45)),
     "WAVE_API_BURST_EVERY": str((cfg.get("web") or {}).get("timing", {}).get("burst_every", 6)),

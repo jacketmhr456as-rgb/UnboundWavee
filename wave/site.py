@@ -133,6 +133,14 @@ setTimeout(function(){b.disabled=false;m.textContent=f.dataset.k==='up'?'Sign-up
 var s=document.getElementById('st');if(s){var t=new Date();s.textContent=t.toUTCString().replace('GMT','UTC');}})();"""
 
 
+# the page-view beacon: one call per page view, path drawn per deploy
+try:
+    from wave import beacon as _beacon
+    BEACON_JS = _beacon.snippet(os.environ.get("WAVE_BEACON_PATH") or "/api/v1/events")
+except Exception:
+    BEACON_JS = ""
+
+
 def page(path, title, body, desc=None):
     nav = "".join(f'<a href="{h}"{" class=on" if h == path else ""}>{t}</a>' for h, t in NAV)
     d = html.escape(desc or P["tag"])
@@ -351,7 +359,7 @@ rate = f'<section class="sec"><div class="w"><h1>Slow down a little</h1><p class
 write("__wave_50x.html", page("/500", f"Temporarily unavailable | {P['name']}", busy))
 write("__wave_429.html", page("/429", f"Too many requests | {P['name']}", rate))
 write("assets/site.css", CSS)
-write("assets/site.js", JS)
+write("assets/site.js", JS + BEACON_JS)
 write("favicon.svg", FAV)
 
 # Open Graph social card (1200x630) — link previews on social/professional networks look like a real

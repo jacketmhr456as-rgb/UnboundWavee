@@ -329,8 +329,10 @@ rep["__KEEPALIVE__"] = str(_num("WAVE_KEEPALIVE", _t.get("keepalive"), 180, 1, 3
 # admin/console shape from the install's identity (wave/adminshape.py): cookie
 # name, SameSite, max-age and the login rate limit differ per deploy
 _ck = os.environ.get("WAVE_COOKIE_NAME") or "wave_k"
+_bp = (os.environ.get("WAVE_BEACON_PATH") or "/api/v1/events").strip()
 rep["__CKNAME__"] = _ck if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", _ck) else "wave_k"
 rep["__COOKIE_MAP__"] = "cookie_" + rep["__CKNAME__"]
+rep["__BEACON__"] = _bp if re.fullmatch(r"/[A-Za-z0-9/_-]{3,120}", _bp) else "/api/v1/events"
 _ss = os.environ.get("WAVE_COOKIE_SAME_SITE") or "Strict"
 rep["__CKSS__"] = _ss if _ss in ("Strict", "Lax", "None") else "Strict"
 rep["__CKAGE__"] = str(_num("WAVE_COOKIE_MAX_AGE", None, 43200, 3600, 604800))

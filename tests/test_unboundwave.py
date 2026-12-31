@@ -104,6 +104,65 @@ class TestAdminPathShape(unittest.TestCase):
         self.assertFalse(_panel_collides({"panel": "/office/abc123"}, eps, "/d/sub"))
 
 
+class TestPageBeacon(unittest.TestCase):
+    """A product site reports page views — without turning the site into a collector."""
+
+    def test_beacon_path_is_drawn_per_deploy(self):
+        from wave import beacon
+        self.assertTrue(len({beacon.path() for _ in range(20)}) > 2)
+        self.assertRegex(beacon.path(), r"^/api/v[12]/[a-z]+$")
+        self.assertEqual(beacon.path("s1"), beacon.path("s1"))
+
+    def test_snippet_sends_no_identifier(self):
+        from wave import beacon
+        js = beacon.snippet("/api/v1/events")
+        for bad in ("cookie", "localStorage", "sessionStorage", "userAgent", "canvas", "visitorId"):
+            self.assertNotIn(bad, js, f"the beacon must not read {bad}")
+        self.assertIn("location.pathname", js)
+        self.assertIn("Date.now()", js)
+
+    def test_route_stores_nothing_and_proxies_nowhere(self):
+        import render_nginx
+        conf = render_nginx.render()
+        i = conf.index("location = /api/v1/events")
+        block = conf[i:conf.index("\n  }", i)]
+        self.assertIn("return 204;", block)
+        self.assertNotIn("proxy_pass", block, "the beacon must not reach any upstream")
+
+    def test_route_rejects_get_and_stores_no_body(self):
+        import render_nginx
+        conf = render_nginx.render()
+        i = conf.index("location = /api/v1/events")
+        block = conf[i:conf.index("\n  }", i)]
+        self.assertIn("return 405", block)
+        self.assertIn("client_max_body_size 2k", block)
+
+    def test_generated_site_carries_the_beacon(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            r = run([PY, os.path.join("wave", "site.py"), d, "0", "example.com"], cwd=ROOT,
+                    env=dict(os.environ, WAVE_BEACON_PATH="/api/v1/signals"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            js = open(os.path.join(d, "assets", "site.js"), encoding="utf-8").read()
+            self.assertIn("/api/v1/signals", js)
+            self.assertIn("sendBeacon", js)
+
+    def test_identity_stores_and_exports_the_path(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertEqual(exports["WAVE_BEACON_PATH"], cfg["beacon"]["path"])
+
+
 class TestIdentityStability(unittest.TestCase):
     """A restart must never rewrite the identity: every path, cookie and shape
     a user was handed depends on it staying byte-identical."""
