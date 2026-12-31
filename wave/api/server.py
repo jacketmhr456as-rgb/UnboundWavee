@@ -237,10 +237,10 @@ class H(BaseHTTPRequestHandler):
                 return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
         hdr = {}
         for k, v in self.headers.items():
-            lk = k.lower()
-            if lk in HOP or lk == "accept-encoding" or lk in _INTERNAL_HDRS or lk.startswith("proxy-"):
+            hk = k.lower()   # NOT lk: that is the login-lock keys, shadowing it broke lockout
+            if hk in HOP or hk == "accept-encoding" or hk in _INTERNAL_HDRS or hk.startswith("proxy-"):
                 continue
-            if lk == "cookie":
+            if hk == "cookie":
                 v = _strip_gate_cookie(v)
                 if not v:
                     continue
@@ -332,11 +332,11 @@ class H(BaseHTTPRequestHandler):
             upstream = socket.create_connection(("127.0.0.1", 8000), timeout=10)
             lines = [f"GET {self.path} HTTP/1.1"]
             for k, v in self.headers.items():
-                lk = k.lower()
-                if lk in ("content-length", "transfer-encoding", "keep-alive", "te", "trailer",
-                          "content-encoding") or lk in _INTERNAL_HDRS or lk.startswith("proxy-"):
+                hk = k.lower()
+                if hk in ("content-length", "transfer-encoding", "keep-alive", "te", "trailer",
+                          "content-encoding") or hk in _INTERNAL_HDRS or hk.startswith("proxy-"):
                     continue
-                if lk == "cookie":
+                if hk == "cookie":
                     v = _strip_gate_cookie(v)
                     if not v:
                         continue
@@ -485,9 +485,17 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, data)
             if method == "GET" and p.endswith("/me"):
                 c = self.caller(False)
-                return c and self.send(*rs_me(c))
+                if not c:
+                    return
+                try:
+                    return self.send(*rs_me(c))
+                except StoreBroken:
+                    return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
             if "/resellers" in p:
-                return self.resellers(method, p)
+                try:
+                    return self.resellers(method, p)
+                except StoreBroken:
+                    return self.send(503, {"detail": "اطلاعات نمایندگی موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
             return self.send(404, "not_found")
         except Exception as e:
             print(f"[wave-api] error: {e}", flush=True)
@@ -597,7 +605,7 @@ def _is_health(request):
         return False
     parts = data.split(b"\r\n", 1)[0].split()
     return len(parts) >= 2 and parts[0] == b"GET" and \
-        parts[1].split(b"?")[0].rstrip(b"/").endswith((b"/healthz", b"/health"))
+        parts[1].split(b"?")[0].rstrip(b"/") in (b"/wave-api/healthz", b"/wave-api/health", b"/healthz", b"/health")
 
 
 class BoundedServer(ThreadingHTTPServer):
