@@ -28,15 +28,18 @@ if len(sys.argv) > 3:
     raise SystemExit("usage: python3 tools/bundle.py [runtime_dir] [out_dir]")
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BUNDLE_SRC", os.path.join(_ROOT, "runtime"))
 OUT = sys.argv[2] if len(sys.argv) > 2 else _ROOT
+if not OUT:
+    raise SystemExit("bundle output directory is empty")
 if os.path.isfile(OUT):
     raise SystemExit(f"bundle output is a file, not a directory: {OUT}")
 
 if not os.path.isdir(SRC):
     raise SystemExit(f"bundle source directory not found: {SRC}")
-# drift guard: a new runtime file that is not listed would silently not ship
+# drift guard: a new runtime file that is not listed would silently not ship.
+# Every entry counts, not just regular files/directories: a broken symlink or
+# a FIFO with a runtime name used to slip past the guard unnoticed.
 _extra = sorted(f for f in os.listdir(SRC)
-                if f not in FILES and not f.startswith(("_", "."))
-                and (os.path.isfile(os.path.join(SRC, f)) or os.path.isdir(os.path.join(SRC, f))))
+                if f not in FILES and not f.startswith(("_", ".")))
 if _extra:
     raise SystemExit(f"runtime files not in bundle FILES (add them or rename with _ prefix): {_extra}")
 _missing = [f for f in FILES if not os.path.isfile(os.path.join(SRC, f))]
@@ -46,6 +49,23 @@ blob = {}
 for _f in FILES:
     with open(os.path.join(SRC, _f), encoding="utf-8") as _fh:
         blob[_f] = _fh.read()
+# A bundle.key that exists but is empty/unreadable is a configured key that
+# lost its value: key_from() would silently fall through to the public
+# default and ship a bundle anyone can open, while the operator believes
+# their key is in force. hydrate.py refuses the same shape at load time;
+# refuse it here too, at build time. (No key file at all is the documented
+# public-key build and stays allowed.)
+if not os.environ.get("BUNDLE_KEY"):
+    for _p in ("bundle.key", os.path.join(_ROOT, "bundle.key")):
+        if os.path.lexists(_p):
+            try:
+                with open(_p, encoding="utf-8") as _fh:
+                    _k = _fh.read().strip()
+            except (OSError, UnicodeError) as _e:
+                raise SystemExit(f"bundle key file {_p} is not readable: {_e}")
+            if not _k:
+                raise SystemExit(f"bundle key file {_p} is empty")
+            break
 raw = gzip.compress(json.dumps(blob, ensure_ascii=False).encode("utf-8"), 9, mtime=0)
 body = encrypt(raw, key_from())
 enc = base64.b64encode(body).decode("ascii")
