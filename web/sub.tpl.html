@@ -571,7 +571,12 @@ function WaveCfgList(m, op) {
   return h;
 }
 function WaveOps(m, op) {
-  var E = WaveEsc, h = '<div class="ops" role="radiogroup" aria-label="' + E(m.fa ? "اپراتور شما" : "Your operator") + '"><span class="opl">' + E(m.fa ? "اپراتورت:" : "Operator:") + '</span>';
+  var E = WaveEsc;
+  // config names are numbered now; if no remark matches the operator table
+  // the picker would reorder nothing while claiming it did: hide it
+  var _anyFit = m.remarks.some(function (r) { return AIZ_OPS.some(function (o) { return o.c && aizRank(o.k, r) >= 0; }); });
+  if (!_anyFit) return "";
+  var h = '<div class="ops" role="radiogroup" aria-label="' + E(m.fa ? "اپراتور شما" : "Your operator") + '"><span class="opl">' + E(m.fa ? "اپراتورت:" : "Operator:") + '</span>';
   AIZ_OPS.forEach(function (o) { h += '<button type="button" role="radio" aria-checked="' + (o.k === op) + '" class="' + (o.k === op ? "on" : "") + '" data-a="op" data-v="' + o.k + '">' + E(m.fa ? o.fa : o.en) + '</button>'; });
   return h + '</div>';
 }
@@ -1149,7 +1154,7 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
       row.appendChild(bt); box.appendChild(row);
     });
     var ch = document.createElement("a"); ch.className = "b full pri"; ch.href = WAVE_CONFIG.channel; ch.target = "_blank"; ch.rel = "noopener noreferrer"; ch.textContent = tr("عضویت در کانال", "Join our channel");
-    ch.style.marginTop = "10px"; if (WAVE_CONFIG.channel) box.appendChild(ch);
+    ch.style.marginTop = "10px"; if (/^https:\/\//i.test(WAVE_CONFIG.channel || "")) box.appendChild(ch);   /* same https-only rule as the portal */
     app.appendChild(box);
   }
   function boot(animate) {
