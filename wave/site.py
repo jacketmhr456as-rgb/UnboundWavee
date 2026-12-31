@@ -149,6 +149,8 @@ def page(path, title, body, desc=None):
 <meta name="robots" content="index, follow"><meta name="color-scheme" content="dark light">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/favicon.svg"><link rel="manifest" href="/site.webmanifest">
 <link rel="stylesheet" href="/assets/site.css"><meta name="theme-color" content="{P['color']}">
+<link rel="alternate" type="application/rss+xml" title="{N} — Engineering" href="/blog/feed.xml">
+<script type="application/ld+json">{{"@context":"https://schema.org","@type":"WebSite","name":"{N}","url":"{site}/"}}</script>
 </head><body><header><div class="w"><a class="logo" href="/"><i style="border-radius:{'8px' if THEME == 'aurora' else '2px' if THEME == 'minimal' else '0' if THEME == 'editorial' else '6px'}"></i>{N}</a><nav>{nav}<a href="/login/">Sign in</a></nav></div></header>
 <main>{body}</main>
 <footer><div class="w"><span>&copy; <span id="y">{YEAR}</span> {N}, Inc.</span><span><a href="/status/">Status</a> &middot; <a href="/privacy/">Privacy</a> &middot; <a href="/terms/">Terms</a></span></div></footer>
@@ -389,11 +391,87 @@ os.makedirs(OUT, exist_ok=True)
 with open(os.path.join(OUT, "favicon.ico"), "wb") as fh:
     fh.write(ico())
 os.utime(os.path.join(OUT, "favicon.ico"), (_stamp("favicon.ico"),) * 2)
-write("robots.txt", "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /login/\nDisallow: /signup/\n" + (f"Sitemap: https://{DOMAIN}/sitemap.xml\n" if DOMAIN else ""))
+write("robots.txt",
+      "User-agent: *\n"
+      "Allow: /\n"
+      "Disallow: /api/\n"
+      "Disallow: /login/\n"
+      "Disallow: /signup/\n"
+      "Disallow: /assets/qr\n"
+      + (f"\nSitemap: https://{DOMAIN}/sitemap.xml\n"
+         f"User-agent: GPTBot\nDisallow: /\n" if DOMAIN else ""))
 if DOMAIN:
-    urls = "".join(f"<url><loc>https://{DOMAIN}{h}</loc></url>" for h, _ in NAV + [("/status/", ""), ("/login/", ""), ("/signup/", ""), ("/faq/", ""), ("/contact/", ""), ("/team/", ""), ("/privacy/", ""), ("/terms/", "")])
-    write("sitemap.xml", f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n')
+    # a real sitemap carries lastmod and a priority, and lists the blog posts and
+    # the feed — a bare list of URLs is what a template ships
+    pages = [(h, 1.0 if h == "/" else 0.8) for h, _ in NAV]
+    pages += [(h, 0.5) for h in ("/status/", "/faq/", "/contact/", "/team/", "/privacy/", "/terms/")]
+    pages += [(f"/blog/{slug(a)}/", 0.6) for a, _ in P["posts"]]
+    urls = "".join(
+        f"<url><loc>https://{DOMAIN}{h}</loc>"
+        f"<lastmod>{time.strftime('%Y-%m-%d', time.gmtime(_stamp(h.lstrip('/') + 'index.html')))}</lastmod>"
+        f"<priority>{pr:.1f}</priority></url>"
+        for h, pr in pages)
+    write("sitemap.xml",
+          f'<?xml version="1.0" encoding="UTF-8"?>'
+          f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n')
     write(".well-known/security.txt", f"Contact: mailto:security@{DOMAIN}\nExpires: {int(YEAR) + 1}-12-31T23:59:59Z\nPreferred-Languages: en\n")
+
+# ---- structured data + a real feed: the two things a hand-written template
+#      almost never ships, and the two a crawler uses to tell a product site
+#      from a shell. Both are generated from the persona, so they never repeat
+#      across installs.
+_HOME = f"https://{DOMAIN}/" if DOMAIN else "/"
+_ORG = {
+    "@context": "https://schema.org",
+    "@type": "Organization",
+    "name": P["name"],
+    "url": _HOME,
+    "logo": _HOME + "assets/og.svg",
+    "foundingDate": str(FOUNDED),
+    "address": {"@type": "PostalAddress", "addressLocality": CITY},
+    "sameAs": [],
+}
+write("assets/organization.jsonld", json.dumps(_ORG, ensure_ascii=False, indent=1))
+_WEBSITE = {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": P["name"],
+    "url": _HOME,
+    "description": P["tag"],
+    "publisher": {"@type": "Organization", "name": P["name"]},
+}
+write("assets/website.jsonld", json.dumps(_WEBSITE, ensure_ascii=False, indent=1))
+
+# an RSS feed is a strong "this is a real site" signal: it carries dates, GUIDs
+# and a stable channel description, none of which a placeholder page bothers with
+def _rfc822(stamp):
+    return time.strftime("%a, %d %b %Y %H:%M:%S +0000", time.gmtime(stamp))
+
+_items = []
+for (a, b), d in zip(P["posts"], PDATES):
+    published = int(_stamp(f"blog/{slug(a)}/index.html"))
+    _items.append(
+        "    <item>\n"
+        f"      <title>{html.escape(a)}</title>\n"
+        f"      <link>{_HOME}blog/{slug(a)}/</link>\n"
+        f"      <guid isPermaLink=\"true\">{_HOME}blog/{slug(a)}/</guid>\n"
+        f"      <pubDate>{_rfc822(published)}</pubDate>\n"
+        f"      <description>{html.escape(b)}</description>\n"
+        "    </item>")
+_feed = ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+         "<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n"
+         "  <channel>\n"
+         f"    <title>{html.escape(P['name'])} — Engineering</title>\n"
+         f"    <link>{_HOME}blog/</link>\n"
+         f"    <description>{html.escape(P['tag'])}</description>\n"
+         "    <language>en</language>\n"
+         f"    <lastBuildDate>{_rfc822(max(int(_stamp(f'blog/{slug(a)}/index.html')) for a, _ in P['posts']))}</lastBuildDate>\n"
+         f"    <atom:link href=\"{_HOME}blog/feed.xml\" rel=\"self\" type=\"application/rss+xml\" />\n"
+         + "\n".join(_items) + "\n"
+         "  </channel>\n"
+         "</rss>\n")
+write("blog/feed.xml", _feed)
+
 write("site.webmanifest", json.dumps({"name": P["name"], "short_name": P["name"], "icons": [{"src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any"}],
                                        "theme_color": P["color"], "background_color": "#0b0d12", "display": "standalone"}))
 print(f"[site] website ready: {P['name']} ({P['kind']})")

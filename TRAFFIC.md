@@ -46,6 +46,15 @@ everything is derived from it:
 
 ## The site content (per deploy)
 
+A generated page carries the signals a real product ships and a template does
+not: a **blog feed** (`/blog/feed.xml`, valid RSS with GUIDs and pubDates), a
+**sitemap** with `lastmod` and `priority` that includes the posts, **JSON-LD**
+(`Organization` and `WebSite`, linked from every page head), a
+`rel="alternate"` feed link, and a `robots.txt` that names the sitemap while
+keeping the login, the console and the subscription helpers out. All of it is
+derived from the persona, so it never repeats across installs.
+
+
 The site generator (`wave/site.py`) is seeded by the persona index, the domain
 **and the install's path shape**, so two deployments of the same persona still
 differ in theme, city, founding year, team size, version number and — per block

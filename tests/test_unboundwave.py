@@ -748,6 +748,62 @@ class TestSite(unittest.TestCase):
                     self.assertIn(p["name"], fh.read())
 
 
+class TestSiteRealism(unittest.TestCase):
+    """The signals a crawler uses to tell a product site from a shell."""
+
+    def _site(self):
+        import tempfile
+        from wave.personas import PERSONAS
+        d = tempfile.mkdtemp()
+        r = run([PY, os.path.join("wave", "site.py"), d, "0", "example.com"], cwd=ROOT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return d
+
+    def test_blog_feed_is_valid_rss(self):
+        import xml.etree.ElementTree as ET
+        d = self._site()
+        raw = open(os.path.join(d, "blog", "feed.xml"), encoding="utf-8").read()
+        root = ET.fromstring(raw)
+        self.assertEqual(root.tag, "rss")
+        items = root.findall("./channel/item")
+        self.assertGreaterEqual(len(items), 2)
+        for it in items:
+            self.assertTrue(it.findtext("title"))
+            self.assertTrue(it.findtext("link"))
+            self.assertTrue(it.findtext("guid"))
+            self.assertTrue(it.findtext("pubDate"))
+
+    def test_pages_reference_the_feed_and_carry_json_ld(self):
+        import json as _json
+        d = self._site()
+        page = open(os.path.join(d, "index.html"), encoding="utf-8").read()
+        self.assertIn('rel="alternate"', page)
+        self.assertIn("application/rss+xml", page)
+        self.assertIn("application/ld+json", page)
+        blob = page.split('application/ld+json">', 1)[1].split("</script>", 1)[0]
+        self.assertEqual(_json.loads(blob)["@type"], "WebSite")
+
+    def test_structured_data_files_exist(self):
+        import json as _json
+        d = self._site()
+        for name, typ in (("organization.jsonld", "Organization"), ("website.jsonld", "WebSite")):
+            blob = _json.load(open(os.path.join(d, "assets", name), encoding="utf-8"))
+            self.assertEqual(blob["@type"], typ)
+
+    def test_sitemap_has_lastmod_and_priority(self):
+        d = self._site()
+        raw = open(os.path.join(d, "sitemap.xml"), encoding="utf-8").read()
+        self.assertIn("<lastmod>", raw)
+        self.assertIn("<priority>", raw)
+        self.assertIn("/blog/", raw)
+
+    def test_robots_names_the_sitemap_and_blocks_the_console(self):
+        d = self._site()
+        raw = open(os.path.join(d, "robots.txt"), encoding="utf-8").read()
+        self.assertIn("Sitemap: https://example.com/sitemap.xml", raw)
+        self.assertIn("Disallow: /login/", raw)
+
+
 class TestBundle(unittest.TestCase):
     def test_bundle_hydrate_roundtrip_matches_sources(self):
         with tempfile.TemporaryDirectory() as out, tempfile.TemporaryDirectory() as rest:
