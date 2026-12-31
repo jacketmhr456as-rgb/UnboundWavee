@@ -68,6 +68,13 @@ while [ $# -gt 0 ]; do
     *) die "unknown option: $1";;
   esac
 done
+# a relative --dir works from this shell and then breaks every later command
+# run from another directory (and uninstall refuses relative paths outright):
+# pin it to an absolute path now, and strip trailing slashes so the uninstall
+# guard sees /opt, not /opt//, for a top-level directory
+case "$DIR" in /*) ;; *) DIR="$PWD/$DIR";; esac
+while case "$DIR" in */) true;; *) false;; esac; do DIR="${DIR%/}"; done
+[ -n "$DIR" ] || DIR="/"
 case "$MODE" in vps|edge) ;; *) die "--mode must be vps or edge";; esac
 # grep is line-based: a value like "good.com\nWAVE_ADMIN_PASS=x" passes a
 # ^...$ pattern on its first line and then injects a second .env setting.
@@ -77,6 +84,7 @@ for _v in "$PANEL_PATH" "$ADMIN_USER" "$CHANNEL" "$REALITY_SNI" "$DOMAIN" "$BRAN
 done
 [ -n "$PORT" ] || { [ "$MODE" = "vps" ] && PORT=443 || PORT=8080; }
 case "$PORT" in ''|*[!0-9]*) die "--port must be a number";; esac
+PORT=$((10#$PORT))   # 0443 is port 443, not a different port for ss/compose/ufw to disagree on
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "--port out of range"
 # edge without --domain is checked after platform-domain auto-detection below
 if [ -n "$PANEL_PATH" ]; then
@@ -118,6 +126,11 @@ cn() { $SUDO docker ps -a --format '{{.Names}}' 2>/dev/null | grep -Ex 'unboundw
 
 show_info() {
   local url c; c="$(cn)"
+  # no container (or a stopped one) used to print "not ready yet" plus a login
+  # hint and exit 0, which reads like a slow boot instead of no install at all
+  [ -n "$c" ] || die "no unboundwave container found (not installed, or Docker is not running)"
+  [ "$($SUDO docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = "true" ] \
+    || die "the unboundwave container is stopped; see: bash install.sh logs"
   url="$($SUDO docker exec "${c:-unboundwave}" cat /var/lib/marzban/wave_panel.txt 2>/dev/null || true)"
   [ -n "$url" ] || url="$($SUDO docker logs "${c:-unboundwave}" 2>&1 | grep -o 'panel:  https\?://[^ ]*' | tail -1 | sed 's/panel:  //' || true)"   # no panel line yet: grep exits 1 and pipefail killed info silently
   echo
@@ -175,7 +188,19 @@ for name in WS + ("x", "s"):
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=4) as s:
             s.sendall(req.encode())
-            line = s.recv(128).decode(errors="ignore")
+            # one recv() may return a partial status line ("HTTP/1.1 " with the
+            # 101 in the next segment); read until the line ends or it times out
+            buf = b""
+            try:
+                while b"\n" not in buf and len(buf) < 256:
+                    chunk = s.recv(128)
+                    if not chunk:
+                        break
+                    buf += chunk
+            except OSError:
+                if not buf:
+                    raise
+            line = buf.decode(errors="ignore")
         ok = (want in line) if want else (" 404 " not in line and " 502 " not in line
                                            and " 503 " not in line and line.startswith("HTTP/"))
     except OSError:
@@ -220,13 +245,22 @@ PY
     esac
     [ -d "$DIR" ] && [ -f "$DIR/docker-compose.yml" ] \
       || die "refusing to remove '$DIR': it does not look like an UnboundWavee install (no docker-compose.yml)"
-    read -r -p "Remove UnboundWavee and ALL its data (users, configs)? type YES: " a
+    read -r -p "Remove UnboundWavee and ALL its data (users, configs)? type YES: " a || true
     [ "$a" = "YES" ] || die "cancelled"
-    dc down -v || true; $SUDO rm -rf -- "$DIR"; say "removed"; exit 0;;
+    # if compose cannot stop/remove the stack (daemon down, broken .env), the
+    # container and volume survive: deleting the install directory anyway would
+    # orphan them and the next install would collide with the old data
+    dc down -v || die "could not stop/remove the stack; nothing was deleted (is Docker running?)"
+    $SUDO rm -rf -- "$DIR"; say "removed"; exit 0;;
   backup)   # pull the newest verified backup set OFF the server (volume loss is then survivable)
     c="$(cn)"; [ -n "$c" ] || die "no container running"
     out="${ARG:-./unboundwave-backup-$(date -u +%Y%m%d-%H%M%S).tar.gz}"
     [ -d "$(dirname "$out")" ] || die "output directory does not exist: $(dirname "$out")"
+    # stream into a temp file in the same directory and rename at the end:
+    # writing straight to "$out" truncated a pre-existing backup at that path,
+    # and the failure path then deleted it — a failed backup destroyed the
+    # previous good one
+    _btmp="$(mktemp "$(dirname "$out")/.unboundwave-backup.XXXXXX")" || die "could not create a temp file next to $out"
     # a set covers the database, the install identity, the reseller register, the
     # Reality key and the admin file — everything a full restore needs
     $SUDO docker exec "$c" sh -c '
@@ -253,17 +287,19 @@ $s
       done
       [ -n "$d" ] || { echo "no fresh backup set was produced" >&2; exit 3; }
       tar -C "$d" -czf - .
-    ' > "$out" \
-      || { rm -f "$out"; die "could not produce a fresh backup set (is the volume mounted and writable?)"; }
+    ' > "$_btmp" \
+      || { rm -f "$_btmp"; die "could not produce a fresh backup set (is the volume mounted and writable?)"; }
     # the archive holds the database and the Reality key: owner-only, always
-    chmod 600 "$out" || { rm -f "$out"; die "could not restrict permissions on $out"; }
+    chmod 600 "$_btmp" || { rm -f "$_btmp"; die "could not restrict permissions on $out"; }
+    mv -f "$_btmp" "$out" || { rm -f "$_btmp"; die "could not move the backup into place at $out"; }
+    chmod 600 "$out" || die "could not restrict permissions on $out"
     say "backup saved to $out ($(wc -c < "$out") bytes)"
     say "keep it off this server: scp it somewhere else, or copy it to your laptop"
     exit 0;;
   restore)  # put a backup set back into the volume (stops the stack, restores, starts it)
     src="${ARG:-}"; [ -n "$src" ] && [ -f "$src" ] || die "usage: bash install.sh restore /path/to/backup.tar.gz"
     c="$(cn)"; [ -n "$c" ] || die "no container running"
-    read -r -p "Restore $src over the current data? type YES: " a
+    read -r -p "Restore $src over the current data? type YES: " a || true
     [ "$a" = "YES" ] || die "cancelled"
 
     # ---- the archive is UNTRUSTED. Validate it before anything touches the volume:
@@ -275,7 +311,12 @@ $s
     #     writes, so a truncated or edited set is refused instead of restored
     sh="$(mktemp -d "${TMPDIR:-/tmp}/unboundwave-restore.XXXXXX")" || die "could not create scratch dir"
     mkdir -p "$sh/set"
-    trap 'rm -rf "$sh"' EXIT INT TERM
+    # INT/TERM must EXIT, not just clean up: a trap handler without exit lets
+    # bash carry on with the next command after SIGTERM, so an interrupted
+    # restore deleted its scratch dir and then restored from the empty path
+    # docker recreated — wiping the optional state files and reporting success
+    trap 'rm -rf "$sh"' EXIT
+    trap 'rm -rf "$sh"; exit 130' INT TERM
     if ! tar -tzf "$src" > "$sh/list.txt" 2>"$sh/list.err"; then
       die "not a readable tar.gz: $(head -1 "$sh/list.err")"
     fi
@@ -349,12 +390,42 @@ PY
 
     say "taking a safety copy of the current state first"
     # fresh set first: the newest pre-existing set can be a day old, and
-    # restoring over it would lose everything since
-    $SUDO docker exec "$c" sh -c 'rt="${WAVE_RUNTIME_DIR:-/opt/wave/_gen}"; [ -f "$rt/watchdog.py" ] || rt=/opt; python3 "$rt/watchdog.py" --backup-now' >/dev/null 2>&1 || true
-    if ! $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] && tar -C "$d" -czf - .' > "${src}.pre-restore.tar.gz" 2>/dev/null || ! [ -s "${src}.pre-restore.tar.gz" ]; then
-      say "WARNING: no safety copy was produced (the volume may have no backup set yet)"
+    # restoring over it would lose everything since. The old shape swallowed
+    # a failed --backup-now and then tarred the newest OLD set as the safety
+    # copy without a word. Now only a set created by this run counts as fresh;
+    # falling back to an old set is announced, and the copy lands via a temp
+    # file so a failed tar cannot truncate the previous safety copy.
+    _stmp="$(mktemp "$(dirname "$src")/.unboundwave-pre-restore.XXXXXX" 2>/dev/null || true)"
+    _fresh=""
+    if [ -n "$_stmp" ] && $SUDO docker exec "$c" sh -c '
+      set -e
+      rt="${WAVE_RUNTIME_DIR:-/opt/wave/_gen}"; [ -f "$rt/watchdog.py" ] || rt=/opt
+      before=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null || true)
+      python3 "$rt/watchdog.py" --backup-now >/dev/null 2>&1
+      d=""
+      for s in /var/lib/marzban/wave_backups/set-*; do
+        [ -d "$s" ] || continue
+        case "
+$before
+" in *"
+$s
+"*) ;; *) d="$s" ;; esac
+      done
+      [ -n "$d" ] || exit 3
+      tar -C "$d" -czf - .
+    ' > "$_stmp" 2>/dev/null && [ -s "$_stmp" ]; then
+      _fresh=1
+    elif [ -n "$_stmp" ] && $SUDO docker exec "$c" sh -c 'd=$(ls -d /var/lib/marzban/wave_backups/set-* 2>/dev/null | sort | tail -1); [ -n "$d" ] && tar -C "$d" -czf - .' > "$_stmp" 2>/dev/null && [ -s "$_stmp" ]; then
+      say "WARNING: could not take a fresh safety copy; ${src}.pre-restore.tar.gz holds the newest EXISTING set, which may be old"
     else
-      chmod 600 "${src}.pre-restore.tar.gz" 2>/dev/null || true
+      say "WARNING: no safety copy was produced (the volume may have no backup set yet)"
+      [ -n "$_stmp" ] && rm -f "$_stmp"; _stmp=""
+    fi
+    if [ -n "$_stmp" ]; then
+      [ -n "$_fresh" ] && say "safety copy: ${src}.pre-restore.tar.gz (fresh set)"
+      chmod 600 "$_stmp" 2>/dev/null || true
+      mv -f "$_stmp" "${src}.pre-restore.tar.gz" 2>/dev/null \
+        || { rm -f "$_stmp"; say "WARNING: safety copy could not be moved next to $src"; }
     fi
 
     dc stop >/dev/null 2>&1 || true
@@ -368,6 +439,16 @@ PY
     $SUDO docker run --rm -v "$vol:/data" \
         -v "$sh/set:/staged:ro" "${WAVE_HELPER_IMAGE_ALPINE:-alpine:3.20}" sh -c '
           set -e
+          # two phases: stage EVERY file first, then swap. The old single
+          # loop swapped file by file, so a failure halfway (disk full)
+          # left a mixed old/new state while claiming nothing had changed.
+          trap "rm -f /data/.*.restore" EXIT
+          for f in db.sqlite3 wave_identity.json wave_identity.json.bak wave_resellers.json \
+                   wave_reality.json wave_admin.txt manifest.json; do
+            [ -f "/staged/$f" ] || continue
+            cp "/staged/$f" "/data/.$f.restore"
+            chmod 600 "/data/.$f.restore" 2>/dev/null || true
+          done
           for f in db.sqlite3 wave_identity.json wave_identity.json.bak wave_resellers.json \
                    wave_reality.json wave_admin.txt manifest.json; do
             if [ ! -f "/staged/$f" ]; then
@@ -376,11 +457,13 @@ PY
               case "$f" in db.sqlite3|wave_identity.json|manifest.json) ;; *) rm -f "/data/$f" ;; esac
               continue
             fi
-            cp "/staged/$f" "/data/.$f.restore"
-            chmod 600 "/data/.$f.restore" 2>/dev/null || true
             mv -f "/data/.$f.restore" "/data/$f"
           done
-        ' || { dc up -d >/dev/null 2>&1 || true; die "restore failed while writing the volume; the previous files are unchanged"; }
+          # a leftover WAL/journal from the REPLACED database would be
+          # replayed into the restored one on next open, resurrecting (or
+          # corrupting) transactions the restore was meant to undo
+          rm -f /data/db.sqlite3-wal /data/db.sqlite3-shm /data/db.sqlite3-journal
+        ' || { dc up -d >/dev/null 2>&1 || true; die "restore failed while writing the volume (check the safety copy before starting the stack)"; }
     dc up -d >/dev/null
     say "restored and verified; run: bash install.sh info"
     exit 0;;
@@ -443,7 +526,7 @@ if ! command -v docker >/dev/null 2>&1; then
   #   WAVE_DOCKER_SHA256=<hash> bash install.sh
   say "installing Docker (official convenience script)"
   _dk="$(mktemp)"
-  curl -fsSL -o "$_dk" https://get.docker.com || die "could not download the Docker install script"
+  curl -fsSL -o "$_dk" https://get.docker.com || { rm -f "$_dk"; die "could not download the Docker install script"; }
   # Running a remote script as root is the single most dangerous step of an
   # install, so the hash is checked whenever we can compute one. When sha256sum is
   # missing this used to skip the check entirely and run the script anyway, which
@@ -452,7 +535,7 @@ if ! command -v docker >/dev/null 2>&1; then
     rm -f "$_dk"
     if [ "${WAVE_DOCKER_TRUST:-}" = "1" ]; then
       say "WARNING: sha256sum is unavailable; running the Docker script unverified (WAVE_DOCKER_TRUST=1)"
-      curl -fsSL -o "$_dk" https://get.docker.com || die "could not download the Docker install script"
+      curl -fsSL -o "$_dk" https://get.docker.com || { rm -f "$_dk"; die "could not download the Docker install script"; }
     else
       die "sha256sum is missing, so the Docker install script cannot be verified.
   Install coreutils (or busybox with sha256sum) and re-run, or set
@@ -463,18 +546,19 @@ if ! command -v docker >/dev/null 2>&1; then
     say "docker script sha256: $_sum"
     if [ -n "${WAVE_DOCKER_SHA256:-}" ]; then
       echo "${WAVE_DOCKER_SHA256}  $_dk" | sha256sum -c - >/dev/null 2>&1 \
-        || die "Docker install script does not match WAVE_DOCKER_SHA256 -> refusing to run it"
+        || { rm -f "$_dk"; die "Docker install script does not match WAVE_DOCKER_SHA256 -> refusing to run it"; }
       say "docker script matches WAVE_DOCKER_SHA256"
     elif [ "${WAVE_DOCKER_TRUST:-}" = "1" ]; then
       say "running the Docker script unverified (WAVE_DOCKER_TRUST=1), sha256=$_sum"
     else
+      rm -f "$_dk"
       die "refusing to run an unpinned remote script as root.
   The script's sha256 is $_sum
   Re-run with:  WAVE_DOCKER_SHA256=$_sum bash install.sh ...
   or, if you inspected it yourself:  WAVE_DOCKER_TRUST=1 bash install.sh ..."
     fi
   fi
-  $SUDO sh "$_dk" || die "Docker install failed; install Docker yourself and re-run"
+  $SUDO sh "$_dk" || { rm -f "$_dk"; die "Docker install failed; install Docker yourself and re-run"; }
   rm -f "$_dk"
 fi
 # every later step drives the stack through `docker compose`; a host with
@@ -489,9 +573,48 @@ if command -v ss >/dev/null 2>&1 && $SUDO ss -ltnH "sport = :$PORT" | grep -q . 
 fi
 
 if [ -d "$DIR/.git" ]; then
-  say "updating $DIR"; $SUDO git -C "$DIR" fetch -q origin "$BRANCH" && $SUDO git -C "$DIR" checkout -q -f FETCH_HEAD
+  # `fetch && checkout` as a bare statement swallows a fetch failure under
+  # `set -e` (a failing non-final command in an && list is exempt), so a
+  # network error silently rebuilt the OLD checkout and reported success
+  say "updating $DIR"
+  $SUDO git -C "$DIR" fetch -q origin "$BRANCH" || die "could not fetch $BRANCH (network?); the existing install was left untouched"
+  $SUDO git -C "$DIR" checkout -q -f FETCH_HEAD || die "could not check out $BRANCH in $DIR"
 else
-  say "downloading UnboundWavee to $DIR"; $SUDO git clone -q --depth 1 -b "$BRANCH" "$REPO" "$DIR"
+  say "downloading UnboundWavee to $DIR"; $SUDO git clone -q --depth 1 -b "$BRANCH" "$REPO" "$DIR" || die "could not clone $REPO ($BRANCH) into $DIR"
+fi
+
+# Settings that must survive a later `restart`/`update` run WITHOUT this
+# shell's environment. BUNDLE_KEY is the sharp one: the build encrypts the
+# bundle with the shell value and the first `up` passes it through, but a
+# restart without it left hydrate with only the public key and the stack
+# crash-looped. WAVE_BIND is the quiet one: losing it rebinds 0.0.0.0.
+# The caddy build flags decide what an update rebuild contains.
+# Source order: this shell, else the existing .env (written back verbatim).
+_env_get() { $SUDO grep -E "^$1=" "$DIR/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r' || true; }
+_persist() { _pv="${!1:-}"; [ -n "$_pv" ] || _pv="$(_env_get "$1")"; }
+_persist BUNDLE_KEY; _bk="$_pv"
+if [ -n "${BUNDLE_KEY:-}" ]; then
+  printf '%s' "$BUNDLE_KEY" | grep -Eq '^[A-Za-z0-9._~+/=-]{1,256}$' \
+    || die "BUNDLE_KEY: letters, digits and . _ ~ + / = - only (it is written to $DIR/.env so restarts keep it)"
+fi
+_persist WAVE_BIND; _bind="$_pv"
+if [ -n "${WAVE_BIND:-}" ]; then
+  printf '%s' "$WAVE_BIND" | grep -Eq '^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)$' \
+    || die "WAVE_BIND: an IP address or host name (bracket an IPv6 address: [::1])"
+fi
+_persist WAVE_VPS_CADDY; _caddy="$_pv"
+case "${WAVE_VPS_CADDY:-}" in ''|0|1) ;; *) die "WAVE_VPS_CADDY must be 0 or 1";; esac
+_persist WAVE_CADDY_UNVERIFIED; _caddy_unv="$_pv"
+case "${WAVE_CADDY_UNVERIFIED:-}" in ''|0|1) ;; *) die "WAVE_CADDY_UNVERIFIED must be 0 or 1";; esac
+# timezone: an explicit WAVE_TZ > the host's own zone > UTC. It lands in .env,
+# so it gets the same no-injection treatment as every other .env value: a
+# newline in WAVE_TZ used to inject extra settings verbatim.
+_tz="${WAVE_TZ:-}"
+if [ -z "$_tz" ] && [ -f /etc/timezone ]; then _tz="$(tr -d '[:space:]' < /etc/timezone)"; fi
+if [ -z "$_tz" ] && [ -L /etc/localtime ]; then _tz="$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')"; fi
+if ! printf '%s' "${_tz:-UTC}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_+,./:-]*$'; then
+  [ -n "${WAVE_TZ:-}" ] && die "WAVE_TZ is not a plain time zone name: '$WAVE_TZ'"
+  say "ignoring unrecognised host time zone '${_tz}'; using UTC"; _tz="UTC"
 fi
 
 INNER="$PORT"; [ "$MODE" = "edge" ] && INNER=8080
@@ -502,12 +625,11 @@ TMP="$(mktemp)"
   echo "WAVE_INNER_PORT=$INNER"
   # the container reports the server's own timezone and locale, so a log line
   # or a Date header never stands out from the machine around it
-  # precedence: an explicit WAVE_TZ > the host's own zone > UTC.
-  # /etc/timezone is Debian-only; the symlink target of /etc/localtime covers the rest
-  _tz="${WAVE_TZ:-}"
-  if [ -z "$_tz" ] && [ -f /etc/timezone ]; then _tz="$(tr -d '[:space:]' < /etc/timezone)"; fi
-  if [ -z "$_tz" ] && [ -L /etc/localtime ]; then _tz="$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')"; fi
   echo "WAVE_TZ=${_tz:-UTC}"
+  [ -n "$_bk" ] && echo "BUNDLE_KEY=$_bk"
+  [ -n "$_bind" ] && echo "WAVE_BIND=$_bind"
+  [ -n "$_caddy" ] && echo "WAVE_VPS_CADDY=$_caddy"
+  [ -n "$_caddy_unv" ] && echo "WAVE_CADDY_UNVERIFIED=$_caddy_unv"
   [ -n "$DOMAIN" ] && echo "PANEL_DOMAIN=$DOMAIN"
   [ -n "$BRAND" ] && echo "WAVE_BRAND=$BRAND"
   [ -n "$CHANNEL" ] && echo "WAVE_CHANNEL=$CHANNEL"
@@ -520,13 +642,22 @@ TMP="$(mktemp)"
   # The pattern needs its closing paren and "=" anchor: without them grep
   # errored, `|| true` swallowed it, and every hand-added setting was lost
   # on reinstall; PANEL_DOMAIN was missing, so it was duplicated instead.
-  [ -f "$DIR/.env" ] && grep -vE '^(WAVE_TZ|WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|PANEL_DOMAIN)=' "$DIR/.env" || true
+  # read it through $SUDO: .env is root-owned mode 600, so a non-root
+  # operator's plain grep failed with permission denied, `|| true` swallowed
+  # it, and every hand-added setting was lost on reinstall
+  $SUDO test -f "$DIR/.env" && $SUDO grep -vE '^(WAVE_TZ|WAVE_MODE|WAVE_PUBLIC_PORT|WAVE_INNER_PORT|WAVE_BRAND|WAVE_CHANNEL|WAVE_REALITY_SNI|WAVE_PANEL_PATH|WAVE_ADMIN_USER|WAVE_ADMIN_PASS|WAVE_HTTP3|PANEL_DOMAIN|BUNDLE_KEY|WAVE_BIND|WAVE_VPS_CADDY|WAVE_CADDY_UNVERIFIED)=' "$DIR/.env" || true
 } > "$TMP"
 $SUDO install -m 600 "$TMP" "$DIR/.env"; rm -f "$TMP"
 
 # HTTP/3: compose publishes the QUIC/UDP port only when it is actually wanted.
 # docker compose merges docker-compose.override.yml automatically.
 if [ -n "$HTTP3" ]; then
+  # docker-compose.override.yml is also where an operator keeps their own
+  # compose tweaks: never silently overwrite one that is not ours
+  if $SUDO test -f "$DIR/docker-compose.override.yml" \
+     && ! $SUDO grep -q 'written by install.sh --http3' "$DIR/docker-compose.override.yml" 2>/dev/null; then
+    die "$DIR/docker-compose.override.yml exists and was not written by install.sh; merge the QUIC/UDP port mapping into it yourself, or move it aside and re-run"
+  fi
   _ovr="$(mktemp)"
   cat > "$_ovr" <<'YML'
 # HTTP/3 (QUIC): written by install.sh --http3 — docker compose merges this automatically
@@ -537,19 +668,27 @@ services:
 YML
   $SUDO install -m 644 "$_ovr" "$DIR/docker-compose.override.yml"; rm -f "$_ovr"
   say "http3: QUIC/UDP mapping written to docker-compose.override.yml"
-elif [ -f "$DIR/docker-compose.override.yml" ] && grep -q 'written by install.sh --http3' "$DIR/docker-compose.override.yml" 2>/dev/null; then
+elif $SUDO test -f "$DIR/docker-compose.override.yml" && $SUDO grep -q 'written by install.sh --http3' "$DIR/docker-compose.override.yml" 2>/dev/null; then
   $SUDO rm -f "$DIR/docker-compose.override.yml"
   say "http3: stale QUIC/UDP override removed (reinstall without --http3)"
 fi
 
 # open the port in the server's own firewall when one is active (cloud firewalls are set in the provider's panel)
 if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Status: active"; then
-  $SUDO ufw allow "$PORT"/tcp >/dev/null && say "ufw: port $PORT opened"
-  [ -n "$HTTP3" ] && $SUDO ufw allow "$PORT"/udp >/dev/null && say "ufw: port $PORT/udp opened (HTTP/3)"
+  if $SUDO ufw allow "$PORT"/tcp >/dev/null; then say "ufw: port $PORT opened"
+  else say "WARNING: ufw is active but port $PORT/tcp could not be opened; open it yourself"; fi
+  if [ -n "$HTTP3" ]; then
+    if $SUDO ufw allow "$PORT"/udp >/dev/null; then say "ufw: port $PORT/udp opened (HTTP/3)"
+    else say "WARNING: ufw is active but port $PORT/udp could not be opened; open it yourself"; fi
+  fi
 fi
 if command -v firewall-cmd >/dev/null 2>&1 && $SUDO firewall-cmd -q --state 2>/dev/null; then
-  $SUDO firewall-cmd -q --permanent --add-port="$PORT"/tcp && $SUDO firewall-cmd -q --reload && say "firewalld: port $PORT opened"
-  [ -n "$HTTP3" ] && $SUDO firewall-cmd -q --permanent --add-port="$PORT"/udp && $SUDO firewall-cmd -q --reload && say "firewalld: port $PORT/udp opened (HTTP/3)"
+  if $SUDO firewall-cmd -q --permanent --add-port="$PORT"/tcp && $SUDO firewall-cmd -q --reload; then say "firewalld: port $PORT opened"
+  else say "WARNING: firewalld is active but port $PORT/tcp could not be opened; open it yourself"; fi
+  if [ -n "$HTTP3" ]; then
+    if $SUDO firewall-cmd -q --permanent --add-port="$PORT"/udp && $SUDO firewall-cmd -q --reload; then say "firewalld: port $PORT/udp opened (HTTP/3)"
+    else say "WARNING: firewalld is active but port $PORT/udp could not be opened; open it yourself"; fi
+  fi
 fi
 
 say "building and starting (first time takes a few minutes)"
@@ -561,7 +700,8 @@ for i in $(seq 1 90); do
   c="$(cn)"
   # healthz is the proof (200 only when the real panel responds); a stale
   # wave_panel.txt from a previous install must not end the wait early
-  if [ -n "$c" ] && $SUDO docker exec "$c" curl -fsS -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; then
+  # --max-time: without it one hung probe makes the 90-try bound meaningless
+  if [ -n "$c" ] && $SUDO docker exec "$c" curl -fsS --noproxy '*' --max-time 3 -o /dev/null http://127.0.0.1:8080/healthz 2>/dev/null; then
     _ready=1; break
   fi
   sleep 4
