@@ -64,16 +64,69 @@ def check(conf):
     """
     if not isinstance(conf, str) or not conf:
         return ["empty config"]
-    # a commented-out directive is not a directive: substring matching over
-    # the raw text counted "# add_header ..." as present, so a route whose
-    # whole header set was commented out passed the contract
-    conf = "\n".join(ln for ln in conf.splitlines()
-                     if not ln.lstrip().startswith("#"))
+
+    def _strip_comments(s):
+        # a commented-out directive is not a directive: substring matching
+        # over the raw text counted "# add_header ..." as present, so a
+        # route whose whole header set was commented out passed the
+        # contract. Inline comments count too ("proxy_pass ...; # add_header
+        # ..."), and a "#" inside a quoted string (a colour, a JSON body)
+        # is not a comment.
+        out, quote, i = [], "", 0
+        while i < len(s):
+            c = s[i]
+            if quote:
+                out.append(c)
+                if c == "\\" and i + 1 < len(s):
+                    out.append(s[i + 1])
+                    i += 1
+                elif c == quote:
+                    quote = ""
+            elif c in "\"'":
+                quote = c
+                out.append(c)
+            elif c == "#":
+                while i < len(s) and s[i] != "\n":
+                    i += 1
+                continue
+            else:
+                out.append(c)
+            i += 1
+        return "".join(out)
+
+    conf = _strip_comments(conf)
 
     def _norm(s):
         # presence must not depend on the template's exact spacing:
         # "add_header  X  \"y\"  always ;" is the same directive
-        return re.sub(r"\s+;", ";", re.sub(r"\s+", " ", s))
+        return re.sub(r"\s+;", ";", re.sub(r"\s+", " ", s)).strip()
+
+    def _statements(block):
+        # Whole directives only: substring matching also counted a contract
+        # line quoted inside a return body ('return 200 "proxy_hide_header
+        # Server;";') or glued onto another name ("xadd_header ...") as
+        # present. Split on ; { } outside quotes and compare statements.
+        stmts, cur, quote, i = set(), [], "", 0
+        while i < len(block):
+            c = block[i]
+            if quote:
+                cur.append(c)
+                if c == "\\" and i + 1 < len(block):
+                    cur.append(block[i + 1])
+                    i += 1
+                elif c == quote:
+                    quote = ""
+            elif c in "\"'":
+                quote = c
+                cur.append(c)
+            elif c in ";{}":
+                stmts.add(_norm("".join(cur)))
+                cur = []
+            else:
+                cur.append(c)
+            i += 1
+        stmts.add(_norm("".join(cur)))
+        return stmts
 
     problems = []
     found = 0
@@ -104,15 +157,15 @@ def check(conf):
                     end = i
                     break
             i += 1
-        block = _norm(conf[start:end])
-        if "proxy_pass http://realtime_" not in block:
+        stmts = _statements(conf[start:end])
+        if not any(s.startswith("proxy_pass http://realtime_") for s in stmts):
             continue
         found += 1
         for line in REALTIME_HEADERS:
-            if _norm(line) not in block:
+            if _norm(line).rstrip(";") not in stmts:
                 problems.append(f"{m.group(1)}: missing {line}")
         for line in REQUEST_CONTEXT:
-            if _norm(line) not in block:
+            if _norm(line).rstrip(";") not in stmts:
                 problems.append(f"{m.group(1)}: missing {line}")
         # ALL of HIDDEN_UPSTREAM, in the block itself: nginx inherits
         # proxy_hide_header from the server level only when the location
@@ -121,7 +174,7 @@ def check(conf):
         # location that hides Server/Via locally — those three leaked
         # while this check (Server/Via only) reported the contract fine
         for h in HIDDEN_UPSTREAM:
-            if f"proxy_hide_header {h};" not in block:
+            if f"proxy_hide_header {h}" not in stmts:
                 problems.append(f"{m.group(1)}: upstream {h} header can leak")
     if not found:
         # a config with no realtime route at all used to pass vacuously
