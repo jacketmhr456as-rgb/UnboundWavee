@@ -50,8 +50,10 @@ try:
 except Exception as e:
     print(f"[doctor] could not read xray config: {e}", flush=True)
     IN_PORTS.update({"wave-inbound": 2004, "vless": 2001, "vmess": 2002, "trojan": 2003})
-    _bp = "/var/lib/marzban/wave_path" if os.path.exists("/var/lib/marzban/wave_path") else None
-    _seg = open(_bp).read().strip() if _bp else "wave"
+    try:
+        _seg = open("/var/lib/marzban/wave_path").read().strip()
+    except Exception:
+        _seg = "wave"   # an unreadable fallback file must not kill the doctor (or --backup-now)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", _seg):
         _seg = "wave"
     _b = "/cdn/" + _seg
@@ -156,14 +158,25 @@ def sub_ok():
     except Exception:
         return False
 
+_heal_warned = set()
+def _heal_warn_once(key, msg):
+    # a broken golden copy would otherwise re-log (and re-write) every 15s
+    if key not in _heal_warned:
+        _heal_warned.add(key)
+        log(msg)
+
 def sub_heal():
     try:
         g = open(SUB_G, encoding="utf-8").read()
+        if 'id="wave-data"' not in g or "</html>" not in g:
+            _heal_warn_once("sub-golden", "subscription golden copy is itself broken -> not restoring from it")
+            return
+        _heal_warned.difference_update({"sub-golden", "sub-fail"})
         os.makedirs(os.path.dirname(SUB_T), exist_ok=True)
         _replace_file(SUB_T, g)
         log("subscription page was broken -> restored")
     except Exception as e:
-        log(f"subscription page restore failed: {e}")
+        _heal_warn_once("sub-fail", f"subscription page restore failed: {e}")
 
 DON_T, DON_G = "/opt/unboundwave/donate.html", "/opt/unboundwave/donate.golden.html"
 
@@ -177,10 +190,14 @@ def don_heal():
         pass
     try:
         g = open(DON_G, "rb").read()
+        if b"</html>" not in g or b"/donate/config.js" not in g:
+            _heal_warn_once("don-golden", "donation golden copy is itself broken -> not restoring from it")
+            return
+        _heal_warned.difference_update({"don-golden", "don-fail"})
         _replace_file(DON_T, g)
         log("donation page was broken -> restored")
     except Exception as e:
-        log(f"donation page restore failed: {e}")
+        _heal_warn_once("don-fail", f"donation page restore failed: {e}")
 
 BK_DIR = "/var/lib/marzban/wave_backups"
 # everything a full restore needs: users and admins, the reseller register, the
@@ -294,9 +311,13 @@ def daily_backup():
                 with open(os.path.join(d, "manifest.json"), encoding="utf-8") as fh:
                     _mf = _json.load(fh)
                 _files = _mf.get("files") if isinstance(_mf, dict) else None
+                # existence is not verification: a set whose db was truncated
+                # or corrupted after the manifest was written must not count
+                # as good and push a healthy set out of the rotation window
                 if isinstance(_files, dict) and "db.sqlite3" in _files and all(
                         isinstance(k, str) and "/" not in k and os.path.isfile(os.path.join(d, k))
-                        and not os.path.islink(os.path.join(d, k)) for k in _files):
+                        and not os.path.islink(os.path.join(d, k))
+                        and _sha(os.path.join(d, k)) == v for k, v in _files.items()):
                     complete.append(n)
             except Exception:
                 pass
