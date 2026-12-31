@@ -268,13 +268,19 @@ def slug(t):
 
 # sort by timestamp, not by the formatted string: "%B %d, %Y" sorted
 # alphabetically by month name (October before December before April)
-PDATES = [time.strftime("%B %d, %Y", time.gmtime(ts)) for ts in
-          sorted((time.time() - R.randint(9, 400) * 86400 for _ in P["posts"]), reverse=True)]
+# from the same fixed stamps as the files/feed: time.time() here re-dated
+# the blog on every restart and disagreed with the feed's pubDate.
+# Each post keeps ITS OWN stamp: sorting the dates alone and zipping them
+# back onto the unsorted posts gave two posts each other's date, so the
+# blog/article date disagreed with that post's feed pubDate.
+POSTS = sorted(((a, b, _stamp(f"blog/{slug(a)}/index.html")) for a, b in P["posts"]),
+               key=lambda x: x[2], reverse=True)
+PDATES = [time.strftime("%B %d, %Y", time.gmtime(ts)) for _, _, ts in POSTS]
 BODY = ["When we started {n}, the hard part was never the happy path. It was the long tail: flaky mobile networks, laptops that sleep mid-transfer, and proxies that cut idle connections without warning.",
         "Our first version opened a new connection for every operation. It worked in the office and fell apart on hotel Wi-Fi. We moved to one long-lived connection per session, with heartbeats every 25 seconds and resumable state on the server.",
         "The second change was chunking. Large payloads are now split into pieces of 64 to 512 KB, sent in parallel over HTTP/2, and confirmed one by one, so an interrupted transfer resumes from the last confirmed piece instead of starting again.",
         "The result: median latency fell, retries dropped by more than half, and support tickets about stuck transfers almost disappeared. We are publishing the numbers on our status page and will keep doing so."]
-posts = "".join(f'<div class="card"><h3><a href="/blog/{slug(a)}/">{html.escape(a)}</a></h3><p>{html.escape(b)}</p><p class="mut">{d}</p></div>' for (a, b), d in zip(P["posts"], PDATES))
+posts = "".join(f'<div class="card"><h3><a href="/blog/{slug(a)}/">{html.escape(a)}</a></h3><p>{html.escape(b)}</p><p class="mut">{d}</p></div>' for (a, b, _ts), d in zip(POSTS, PDATES))
 blog = f'<section class="sec"><div class="w"><h1>Engineering blog</h1><p class="mut">{BLOG_LEAD.format(n=N)}</p><div class="grid">{posts}</div></div></section>'
 about = f"""<section class="sec"><div class="w"><h1>About {N}</h1><p>{ABOUT_LEAD.format(y=FOUNDED, c=CITY, t=TEAM)}</p>
 <h3 id="privacy">Privacy</h3><p>{ABOUT_PRIV}</p>
@@ -296,7 +302,11 @@ signup = f"""<section class="sec"><div class="w form"><h1>Create your account</h
 <div class="err" id="er"></div><button class="btn f" type="submit">Get started</button></form></div></section>"""
 CH = [("Faster reconnects on mobile networks", "Sessions now resume in under a second after a network change."), ("HTTP/2 chunked uploads", "Large transfers are split and sent in parallel."),
       ("New regions", "Two more edge locations in Europe."), ("Dark mode", "The dashboard follows your system theme."), ("Audit log export", "Download a CSV of every workspace event.")]
-chg = "".join(f'<div class="card"><h3>v{VER.rsplit(".", 2)[0]}.{max(0, int(VER.split(".")[1]) - i)}.0 &middot; {html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for i, (a, b) in enumerate(CH))
+# step back through minor versions, borrowing from the major: clamping the
+# minor at 0 printed the same "v4.0.0" heading three times whenever VER's
+# minor was smaller than the number of changelog entries
+_ver_total = int(VER.split(".")[0]) * 20 + int(VER.split(".")[1])
+chg = "".join(f'<div class="card"><h3>v{(_ver_total - i) // 20}.{(_ver_total - i) % 20}.0 &middot; {html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for i, (a, b) in enumerate(CH))
 changelog = f'<section class="sec"><div class="w"><h1>Changelog</h1><p class="mut">What is new in {N}. Current release: v{VER}.</p>{chg}</div></section>'''
 
 FAQS = [("What is included?", "Every plan includes the full API, realtime connections and one integration key per workspace."),
@@ -335,7 +345,7 @@ team = f"""<section class="sec"><div class="w"><h1>Team</h1>
     ("Operations", "Deploys, monitoring, incident response and the status page.")])}</div></div></section>"""
 
 
-for (a, b), d in zip(P["posts"], PDATES):
+for (a, b, _ts), d in zip(POSTS, PDATES):
     art = "".join(f"<p>{html.escape(x.format(n=P['name']))}</p>" for x in BODY)
     write(f"blog/{slug(a)}/index.html", page("/blog/", f"{a} | {P['name']}", f'<section class="sec"><div class="w"><article><p class="mut">{d}</p><h1>{html.escape(a)}</h1><p class="mut">{html.escape(b)}</p>{art}</article><p><a href="/blog/">&larr; All posts</a></p></div></section>', b))
 write("login/index.html", page("/login/", f"Sign in | {P['name']}", login))
@@ -456,7 +466,7 @@ def _rfc822(stamp):
     return time.strftime("%a, %d %b %Y %H:%M:%S +0000", time.gmtime(stamp))
 
 _items = []
-for (a, b), d in zip(P["posts"], PDATES):
+for (a, b, _ts), d in zip(POSTS, PDATES):
     published = int(_stamp(f"blog/{slug(a)}/index.html"))
     _items.append(
         "    <item>\n"
