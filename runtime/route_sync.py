@@ -10,11 +10,11 @@ API = "http://127.0.0.1:8000"
 LOCKED_TAG = (os.environ.get("WAVE_TAG") or "").strip() or json.load(open(os.environ.get("RT", "/opt") + "/anchor.json"))["tag"]
 LOCKED_REMARK = "UnboundWavee"   # every config name: UnboundWavee 1, UnboundWavee 2, ...
 OLD_REMARKS = tuple(r for r in ("Wave", "WAVE", "Unbound Wave") if r != LOCKED_REMARK)   # older names -> renamed automatically
-DOMAIN = os.environ.get("PANEL_DOMAIN") or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")
+DOMAIN = (os.environ.get("PANEL_DOMAIN") or os.environ.get("RAILWAY_PUBLIC_DOMAIN", "")).strip()
 def _list(name, default=""):
     return [x.strip() for x in os.environ.get(name, default).replace(" ", ",").split(",") if x.strip()]
 
-RELAY_IPS = _list("WAVE_RELAY_IP")                  # optional relay server(s)
+RELAY_IPS = list(dict.fromkeys(_list("WAVE_RELAY_IP")))   # optional relay server(s), duplicates dropped (identical configs)
 try:
     RELAY_PORT = int(os.environ.get("WAVE_RELAY_PORT", "443") or 443)
     assert 1 <= RELAY_PORT <= 65535
@@ -42,20 +42,28 @@ REALITY_TAG = "VLESS REALITY"
 TCP_DOMAIN = os.environ.get("RAILWAY_TCP_PROXY_DOMAIN", "").strip()
 try:
     TCP_PORT = int(os.environ.get("RAILWAY_TCP_PROXY_PORT") or 0)
+    if not 1 <= TCP_PORT <= 65535:
+        raise ValueError(TCP_PORT)
 except ValueError:
-    TCP_PORT = 0
+    TCP_PORT = 0                   # an out-of-range port would make the panel reject every host write
 # 🖥 VPS mode: everything (TLS configs, Reality, panel) shares ONE public port; certificate may be self-signed
 VPS = os.environ.get("WAVE_MODE") == "vps"
 try:
     PUB_PORT = int(os.environ.get("WAVE_PUBLIC_PORT") or 443)
-except ValueError:
-    PUB_PORT = 443
+    assert 1 <= PUB_PORT <= 65535
+except Exception:
+    print("[guard] WARNING: WAVE_PUBLIC_PORT is not a valid port -> using 443", flush=True); PUB_PORT = 443
 SELF_SIGNED = VPS and os.environ.get("WAVE_TLS_SELF") == "1"
 # no trusted certificate (VPS port other than 443): new Xray clients refuse such TLS, so only Reality is published
 if VPS:
     TCP_DOMAIN = (os.environ.get("WAVE_PUBLIC_IP") or os.environ.get("PANEL_DOMAIN") or "").strip()
     TCP_PORT = PUB_PORT
-REALITY_SNI = (os.environ.get("WAVE_REALITY_SNI") or "www.speedtest.net").strip()
+REALITY_SNI = (os.environ.get("WAVE_REALITY_SNI") or "www.speedtest.net").strip().lower()
+if not _re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", REALITY_SNI):
+    # runtime_build.py falls back the same way; if the two disagreed, every
+    # Reality share link would carry an SNI the inbound does not accept
+    print(f"[guard] WARNING: WAVE_REALITY_SNI={REALITY_SNI!r} is not a hostname -> using www.speedtest.net", flush=True)
+    REALITY_SNI = "www.speedtest.net"
 # on a web edge Reality is off by default (see runtime_build.py); VPS mode keeps it on
 if TCP_DOMAIN and TCP_PORT and os.environ.get("WAVE_REALITY", "1" if VPS else "0") != "0":
     PATHS[REALITY_TAG] = ""
@@ -114,8 +122,12 @@ HAS_RAILWAY_DOMAIN = bool(DOMAIN)
 
 _NOS = {}
 def name(route, tag):
-    # numbered names: UnboundWavee 1, UnboundWavee 2, ... one number per route (routes never repeat across inbounds)
-    key = (route, tag)   # relay/mirror labels repeat across inbounds
+    # numbered names: UnboundWavee 1, UnboundWavee 2, ... one number per route.
+    # Only relay/mirror labels repeat across inbounds, so only they are keyed by
+    # tag: a method that moves to a fallback transport (its inbound missing in
+    # one round, present in the next) keeps its number instead of consuming a
+    # fresh one and leaving a gap in the published 1..N sequence.
+    key = (route, tag) if route.startswith((R_RELAY, "🌐 Mirror")) else route
     if key not in _NOS:
         _NOS[key] = len(_NOS) + 1
     return f"{LOCKED_REMARK} {_NOS[key]}"
@@ -144,11 +156,17 @@ def base(path, address=None, sni=None, port=443, frag="", alpn="http/1.1", remar
     # heartbeat/padding are WebSocket fields. On XHTTP hosts xPaddingBytes would
     # override the inbound's own padding window with the WS one and the server
     # refuses padding outside its range; on HTTPUpgrade/Reality they are invalid.
-    if tag is None or tag in ("VLESS WS", "VMESS WS", "TROJAN WS") or tag == LOCKED_TAG:
-        if _TT.get("ws_heartbeat") and not NO_TRANSPORT_FIELDS:
-            h["heartbeatPeriod"] = _TT["ws_heartbeat"]
-        if _TT.get("ws_padding") and not NO_TRANSPORT_FIELDS:
-            h["xPaddingBytes"] = _TT["ws_padding"]
+    # An unknown/absent tag gets neither (fail closed, not "probably WS"), and
+    # the transport values are validated before they reach a share link: a
+    # malformed padding window would otherwise be handed to every client.
+    if tag in ("VLESS WS", "VMESS WS", "TROJAN WS") or tag == LOCKED_TAG:
+        _hb = _TT.get("ws_heartbeat")
+        if isinstance(_hb, int) and not isinstance(_hb, bool) and 1 <= _hb <= 3600 and not NO_TRANSPORT_FIELDS:
+            h["heartbeatPeriod"] = _hb
+        _pad = str(_TT.get("ws_padding") or "")
+        _m = _re.fullmatch(r"(\d{1,5})-(\d{1,5})", _pad)
+        if _m and 0 < int(_m.group(1)) < int(_m.group(2)) <= 10000 and not NO_TRANSPORT_FIELDS:
+            h["xPaddingBytes"] = _pad
     return h
 
 def reality_hosts():
@@ -156,16 +174,24 @@ def reality_hosts():
     for label, fp in (("🛰 Primary", "chrome"), ("🌑 Secondary", "firefox")):
         h = {"remark": name(label, REALITY_TAG), "address": TCP_DOMAIN, "port": TCP_PORT, "sni": REALITY_SNI, "host": "",
              "path": "", "security": "inbound_default", "alpn": "", "fingerprint": "chrome" if SAFE_FP else fp,
-             "allowinsecure": False, "is_disabled": False, "mux_enable": bool(label in MUX and MUX_ON), "fragment_setting": None}
+             "allowinsecure": False, "is_disabled": False, "mux_enable": bool(label in MUX and MUX_ON and not SAFE_PLAIN), "fragment_setting": None}
         out.append(h)
     return out
 
 def wanted(tag):
-    w = _wanted(tag)
-    if SELF_SIGNED and tag != REALITY_TAG and w:
+    if SELF_SIGNED and tag != REALITY_TAG:
+        # Build the full route list only to take its first entry, then roll the
+        # numbering back: the unpublished routes must not consume numbers, or
+        # the published placeholders read 1, 3, 5, 6, 8, ... instead of 1..N.
+        saved = dict(_NOS)
+        w = _wanted(tag)
+        _NOS.clear(); _NOS.update(saved)
+        if not w:
+            return w
         h = dict(w[0]); h["is_disabled"] = True       # one switched-off host: no broken TLS link in any subscription
+        h["remark"] = name(f"__disabled__:{tag}", tag)
         return [h]
-    return w
+    return _wanted(tag)
 
 def _wanted(tag):
     """All routes for one inbound, best first (MCI / Irancell / TCI / Rightel each have a winner)."""
@@ -304,15 +330,19 @@ def same(cur, want):
     # core fields must match; extra fields only if this Marzban version has them (no endless re-writes).
     # Stale transport fields in cur that want omits (XHTTP/HTTPUpgrade/Reality) ARE drift:
     # left alone, a pre-fix host keeps the invalid padding forever.
-    if any(cur.get(k) is not None and k not in want for k in ("heartbeatPeriod", "xPaddingBytes")):
-        return False
+    if any(cur.get(k) not in (None, 0, "") and k not in want for k in ("heartbeatPeriod", "xPaddingBytes")):
+        return False   # 0/"" is a panel-normalised "unset", not drift to rewrite every round
     return all(cur.get(k) == v for k, v in want.items() if k in CORE or k in cur)
 
 def is_default(h):
-    return (not h) or "{SERVER_IP}" in str(h.get("address", ""))
+    # a malformed (non-dict) entry counts as default so sync() rewrites it
+    # clean instead of crashing the whole guard round on h.get
+    return (not h) or not isinstance(h, dict) or "{SERVER_IP}" in str(h.get("address", ""))
 
 def ours(tag, lst):
     """Still managed by us: every host has our name (numbered or an old auto name) and our path."""
+    if not isinstance(lst, list) or not all(isinstance(h, dict) for h in lst):
+        return False
     p = {(PATHS.get(tag) or "").split("?")[0], OLD_PATHS.get(tag, "")} - {""}
     pre = tuple(r + " ✦ " for r in (LOCKED_REMARK,) + OLD_REMARKS)
     num = _re.compile(r"^(?:{0}) ?\d{{1,3}}$".format("|".join(_re.escape(x) for x in (LOCKED_REMARK,) + OLD_REMARKS)))
@@ -341,7 +371,7 @@ def req(method, path, data=None, token=None, form=False):
 
 def sync(hosts, tag):
     want = wanted(tag)
-    cur = hosts.get(tag) or []
+    cur = hosts.get(tag) if isinstance(hosts.get(tag), list) else []
     if not want:
         # Nothing may be advertised for this inbound (its family was excluded,
         # or Reality was switched off): the stale hosts must actually leave
@@ -353,9 +383,9 @@ def sync(hosts, tag):
             hosts[tag] = []
             return True
         return False
-    if len(cur) == len(want) and all(same(c, w) for c, w in zip(cur, want)):
+    if len(cur) == len(want) and all(isinstance(c, dict) and same(c, w) for c, w in zip(cur, want)):
         return False
-    tmpl = cur[0] if cur else {}
+    tmpl = cur[0] if cur and isinstance(cur[0], dict) else {}
     new = []
     for w in want:
         h = dict(tmpl); h.update(w)
@@ -381,15 +411,20 @@ while True:
         AVAILABLE = {t for t in hosts if t in PATHS}
         changed = False
         changed_tags = set()
-        if DOMAIN:
-            for tag, lst in hosts.items():
-                if tag == LOCKED_TAG or is_default(lst[0] if lst else None) and all(is_default(h) for h in lst) or ours(tag, lst):
-                    if sync(hosts, tag):
-                        changed = True
-                        changed_tags.add(tag)
-                        print(f"[guard] {'locked inbound restored' if tag == LOCKED_TAG else 'routes updated for ' + tag}", flush=True)
-            if LOCKED_TAG not in hosts:
-                print("[guard] locked inbound not loaded yet", flush=True)
+        for tag, lst in hosts.items():
+            # Reality routes need no web domain (TCP proxy / VPS port): sync
+            # them even before a domain exists, or their stale/default hosts
+            # stay in the subscription. TLS routes still wait for the domain.
+            if not DOMAIN and tag != REALITY_TAG:
+                continue
+            lst = lst if isinstance(lst, list) else []
+            if tag == LOCKED_TAG or is_default(lst[0] if lst else None) and all(is_default(h) for h in lst) or ours(tag, lst):
+                if sync(hosts, tag):
+                    changed = True
+                    changed_tags.add(tag)
+                    print(f"[guard] {'locked inbound restored' if tag == LOCKED_TAG else 'routes updated for ' + tag}", flush=True)
+        if DOMAIN and LOCKED_TAG not in hosts:
+            print("[guard] locked inbound not loaded yet", flush=True)
         if changed:
             try:
                 # re-read: an operator edit in the panel since our GET must not
@@ -430,7 +465,11 @@ while True:
                         for tag in list(hosts):
                             if tag == LOCKED_TAG or ours(tag, hosts[tag]):
                                 for h in hosts[tag]:
-                                    h["alpn"] = "http/1.1"
+                                    # Reality hosts carry alpn "" by design; stamping
+                                    # http/1.1 here made same() see drift next round
+                                    # and rewrite (and re-reject) them every 20s
+                                    if tag != REALITY_TAG:
+                                        h["alpn"] = "http/1.1"
                                     if "mux_enable" in h: h["mux_enable"] = False
                         req("PUT", "/api/hosts", hosts, token=tok)
                 else:
