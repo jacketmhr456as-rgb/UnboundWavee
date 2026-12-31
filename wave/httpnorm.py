@@ -64,30 +64,68 @@ def check(conf):
     """
     if not isinstance(conf, str) or not conf:
         return ["empty config"]
+    # a commented-out directive is not a directive: substring matching over
+    # the raw text counted "# add_header ..." as present, so a route whose
+    # whole header set was commented out passed the contract
+    conf = "\n".join(ln for ln in conf.splitlines()
+                     if not ln.lstrip().startswith("#"))
+
+    def _norm(s):
+        # presence must not depend on the template's exact spacing:
+        # "add_header  X  \"y\"  always ;" is the same directive
+        return re.sub(r"\s+;", ";", re.sub(r"\s+", " ", s))
+
     problems = []
-    # every XHTTP-family location must carry the full header set
-    for m in re.finditer(r"location \^~ (/[^ ]+) \{", conf):
+    found = 0
+    # every XHTTP-family location must carry the full header set. The
+    # modifier/spacing are flexible: pinning the pattern to exactly
+    # "location ^~ /path {" meant a reformatted (or exact-match) realtime
+    # route was silently not checked at all.
+    for m in re.finditer(r"location\s+(?:\^~|=|~|~\*)?\s*([^\s{]+)\s*\{", conf):
         start = m.start()
         # brace-match the location block: searching for a closing-brace line
-        # cut the block at the first nested block and reported headers missing
-        depth, end = 0, len(conf)
-        for i in range(conf.index("{", start), len(conf)):
-            depth += (conf[i] == "{") - (conf[i] == "}")
-            if depth == 0:
-                end = i
-                break
-        block = conf[start:end]
+        # cut the block at the first nested block and reported headers missing.
+        # Braces inside quoted strings (a JSON return body, a regex) are not
+        # block braces and must not move the depth either.
+        depth, end, quote = 0, len(conf), ""
+        i = conf.index("{", start)
+        while i < len(conf):
+            c = conf[i]
+            if quote:
+                if c == "\\":
+                    i += 1
+                elif c == quote:
+                    quote = ""
+            elif c in "\"'":
+                quote = c
+            elif c in "{}":
+                depth += 1 if c == "{" else -1
+                if depth == 0:
+                    end = i
+                    break
+            i += 1
+        block = _norm(conf[start:end])
         if "proxy_pass http://realtime_" not in block:
             continue
+        found += 1
         for line in REALTIME_HEADERS:
-            if line not in block:
+            if _norm(line) not in block:
                 problems.append(f"{m.group(1)}: missing {line}")
         for line in REQUEST_CONTEXT:
-            if line not in block:
+            if _norm(line) not in block:
                 problems.append(f"{m.group(1)}: missing {line}")
-        for h in ("Server", "Via"):
+        # ALL of HIDDEN_UPSTREAM, in the block itself: nginx inherits
+        # proxy_hide_header from the server level only when the location
+        # defines none of its own, so the server-level X-Powered-By /
+        # X-Backend-Server / X-Runtime lines do NOT cover a realtime
+        # location that hides Server/Via locally — those three leaked
+        # while this check (Server/Via only) reported the contract fine
+        for h in HIDDEN_UPSTREAM:
             if f"proxy_hide_header {h};" not in block:
                 problems.append(f"{m.group(1)}: upstream {h} header can leak")
+    if not found:
+        # a config with no realtime route at all used to pass vacuously
+        problems.append("no realtime location found")
     return problems
 
 
