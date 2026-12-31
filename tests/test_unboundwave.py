@@ -66,6 +66,40 @@ class TestPersonas(unittest.TestCase):
         self.assertIn("interval", t["tcp_keepalive"])
 
 
+class TestIdentityStability(unittest.TestCase):
+    """A restart must never rewrite the identity: every path, cookie and shape
+    a user was handed depends on it staying byte-identical."""
+
+    def test_identity_is_byte_identical_across_boots(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            f = os.path.join(d, "wave_identity.json")
+            hashes = []
+            for _ in range(3):
+                p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                with open(f, "rb") as fh:
+                    hashes.append(hashlib.sha256(fh.read()).hexdigest())
+            self.assertEqual(hashes[0], hashes[1], "identity changed on the 2nd boot")
+            self.assertEqual(hashes[1], hashes[2], "identity changed on the 3rd boot")
+
+    def test_every_optional_section_passes_its_own_validator_after_birth(self):
+        """A section that its validator rejects is rewritten every boot."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            for name, fn in (("edge", "_valid_edge"), ("tlsfp", "_valid_tlsfp"),
+                             ("transport", "_valid_transport"), ("web", "_valid_web"),
+                             ("healing", "_valid_healing"), ("admin", "_valid_admin")):
+                validator = getattr(__import__("wave.identity", fromlist=[fn]), fn)
+                self.assertTrue(validator(cfg), f"{name} fails {fn} right after creation")
+
+
 class TestEdgeProfile(unittest.TestCase):
     """One coherent behaviour family for this deploy."""
 
