@@ -434,15 +434,34 @@ os.makedirs(OUT, exist_ok=True)
 with open(os.path.join(OUT, "favicon.ico"), "wb") as fh:
     fh.write(ico())
 os.utime(os.path.join(OUT, "favicon.ico"), (_stamp("favicon.ico"),) * 2)
+# robots.txt: the policy a real site publishes (wave/crawlshape.py). The
+# disallow list never names a config path — a robots file is public, and pointing
+# a scanner at the console would defeat the point.
+# The values come from the install identity (wave_identity.json -> WAVE_ROBOTS_*,
+# WAVE_CHANGEFREQ, WAVE_SECURITY_DAYS), not from a fresh draw: the site must say
+# the same thing on every restart, and a second random draw here would contradict
+# what identity.py stored.
+def _cenv(name, default):
+    v = (os.environ.get(name) or "").strip()
+    return v if v else default
+
+
+_CS = {
+    "robots_allow_all": _cenv("WAVE_ROBOTS_ALLOW", "1") == "1",
+    "robots_disallow_common": _cenv("WAVE_ROBOTS_DISALLOW", "1") == "1",
+    "robots_named_bots": _cenv("WAVE_ROBOTS_BOTS", "0") == "1",
+    "changefreq": _cenv("WAVE_CHANGEFREQ", "weekly"),
+    "security_valid_days": int(_cenv("WAVE_SECURITY_DAYS", "365") or 365),
+    "well_known": True,
+}
+try:
+    from wave import crawlshape as _crawl
+except Exception:
+    _crawl = None
 write("robots.txt",
-      "User-agent: *\n"
-      "Allow: /\n"
-      "Disallow: /api/\n"
-      "Disallow: /login/\n"
-      "Disallow: /signup/\n"
-      "Disallow: /assets/qr\n"
-      + (f"\nSitemap: https://{DOMAIN}/sitemap.xml\n"
-         f"User-agent: GPTBot\nDisallow: /\n" if DOMAIN else ""))
+      _crawl.robots_txt(_CS, DOMAIN, ["/api/", "/login/", "/signup/", "/assets/qr"])
+      if _crawl else
+      "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /login/\nDisallow: /signup/\nDisallow: /assets/qr\n")
 if DOMAIN:
     # a real sitemap carries lastmod and a priority, and lists the blog posts and
     # the feed — a bare list of URLs is what a template ships
@@ -452,12 +471,21 @@ if DOMAIN:
     urls = "".join(
         f"<url><loc>https://{DOMAIN}{h}</loc>"
         f"<lastmod>{time.strftime('%Y-%m-%d', time.gmtime(_stamp(h.lstrip('/') + 'index.html')))}</lastmod>"
+        f"<changefreq>{_CS.get('changefreq', 'weekly')}</changefreq>"
         f"<priority>{pr:.1f}</priority></url>"
         for h, pr in pages)
     write("sitemap.xml",
           f'<?xml version="1.0" encoding="UTF-8"?>'
           f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n')
-    write(".well-known/security.txt", f"Contact: mailto:security@{DOMAIN}\nExpires: {int(YEAR) + 1}-12-31T23:59:59Z\nPreferred-Languages: en\n")
+    # security.txt: a contact and an Expires that really is in the future, which
+    # is the one thing a crawler checks about it
+    _days = int(_CS.get("security_valid_days") or 365)
+    _seen = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + _days * 86400))
+    write(".well-known/security.txt",
+          f"Contact: mailto:security@{DOMAIN}\n"
+          f"Expires: {_seen}\n"
+          f"Preferred-Languages: en\n"
+          f"Canonical: https://{DOMAIN}/.well-known/security.txt\n")
 else:
     # regenerating without a domain left the previous domain's sitemap and
     # security.txt in place, still naming (and pointing at) that domain
