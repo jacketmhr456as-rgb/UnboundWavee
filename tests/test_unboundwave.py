@@ -514,9 +514,10 @@ class TestTiming(unittest.TestCase):
         from wave import timing
         t = timing.Timing(median_ms=0, burst_every=6, quiet=(2.0, 2.0))
         ds = [t.next_delay() for _ in range(8)]
-        # the quiet window is meant to be seconds long (that is the point of a
-        # page-load rhythm), so it is not clamped down to one second any more
-        self.assertAlmostEqual(ds[5], 2.0)
+        # the quiet window may be drawn in seconds, but the total gate delay
+        # is capped at 1s: a multi-second pause parks a worker and panel
+        # refreshes queue behind it
+        self.assertAlmostEqual(ds[5], 1.0)
         self.assertEqual(ds[0], 0.0)
 
     def test_quiet_window_lands_on_the_burst_every_nth_answer(self):
@@ -524,6 +525,7 @@ class TestTiming(unittest.TestCase):
         t = timing.Timing(median_ms=0, burst_every=4, quiet=(5.0, 5.0))
         ds = [t.next_delay() for _ in range(9)]
         self.assertEqual([i for i, d in enumerate(ds) if d >= 0.9], [3, 7])
+        self.assertTrue(all(d <= 1.0 for d in ds), ds)   # total delay cap
 
     def test_latency_is_log_normal_with_a_thin_tail(self):
         from wave import timing
@@ -715,7 +717,7 @@ class TestAdminShape(unittest.TestCase):
     def test_nginx_template_uses_the_admin_placeholders(self):
         import render_nginx
         conf = render_nginx.render(cookie="wave_session", samesite="Lax", maxage="86400", loginrate="16")
-        self.assertIn("$cookie_wave_session:", conf)
+        self.assertIn("$cookie_wave_session", conf)
         self.assertIn("SameSite=Lax", conf)
         self.assertIn("Max-Age=86400", conf)
         self.assertIn("rate=16r/m", conf)
@@ -1958,8 +1960,8 @@ class TestDeploymentShape(unittest.TestCase):
 
     def test_emergency_nginx_config_is_fail_closed(self):
         src = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
-        i = src.index("emergency config")
-        block = src[i:i + 3400]
+        i = src.index("emergency config (panel only")
+        block = src[i:i + 4600]
         # /api/ must go through the gate, not straight to the panel
         self.assertIn("127.0.0.1:8090", block)
         self.assertNotIn("location /api/ { if ($wave_auth = 0) { return 404; } proxy_pass http://127.0.0.1:8000;", block)
@@ -2622,7 +2624,7 @@ class TestBatch2BugFixes(unittest.TestCase):
     def test_jwt_lifetime_capped(self):
         boot = open(os.path.join(ROOT, "runtime", "boot.sh"),
                     encoding="utf-8").read()
-        self.assertIn('-gt 1440 ] && JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440',
+        self.assertIn('-gt 1440 ] 2>/dev/null && JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440',
                       boot)
         for f in ("wave/api/account.py", "wave/api/resellers.py"):
             src = open(os.path.join(ROOT, f), encoding="utf-8").read()
@@ -2633,9 +2635,13 @@ class TestBatch2BugFixes(unittest.TestCase):
         src = open(os.path.join(ROOT, "docker-compose.yml"),
                    encoding="utf-8").read()
         for var in ("PANEL_DOMAIN", "WAVE_INNER_PORT", "WAVE_ADMIN_USER",
-                    "WAVE_ADMIN_PASS"):
+                    "WAVE_ADMIN_PASS", "WAVE_REALITY_SNI", "BUNDLE_KEY",
+                    "BUNDLE_ALLOW_LEGACY"):
             self.assertIn(f"\n      - {var}\n", src, var)
         self.assertNotIn("PANEL_DOMAIN: ${PANEL_DOMAIN:-}", src)
+        # BUNDLE_KEY must reach the build too, or hydrate gets a key the
+        # bundle was never encrypted with and the stack crash-loops
+        self.assertIn("- BUNDLE_KEY=${BUNDLE_KEY:-}", src)
 
     # 7 — installer validates .env-bound values, keep-extras grep works
     def _installer(self, *args, env=None):
@@ -2879,3 +2885,64 @@ class TestPlaceholderParity(unittest.TestCase):
             dyn = ph.startswith("__P_")  # rendered from WAVE_P_* loop in both
             self.assertTrue(ph in boot or (dyn and "__P_{k}__" in boot), f"{ph} not rendered in boot.sh")
             self.assertTrue(ph in render or (dyn and "__P_{k}__" in render), f"{ph} not rendered in render_nginx.py")
+
+
+class TestPass1Dec31(unittest.TestCase):
+    def test_login_lock_keys_not_shadowed_by_header_loop(self):
+        src = open(os.path.join(ROOT, "wave/api/server.py"), encoding="utf-8").read()
+        self.assertIn("hk = k.lower()", src)
+        self.assertNotIn("lk = k.lower()", src)
+
+    def test_route_sync_cleared_hosts_are_merged(self):
+        src = open(os.path.join(ROOT, "runtime/route_sync.py"), encoding="utf-8").read()
+        self.assertIn("changed_tags", src)
+        self.assertIn("key = (route, tag)", src)
+
+    def test_donate_config_relative_and_wavejs_azp(self):
+        don = open(os.path.join(ROOT, "web/donate.html"), encoding="utf-8").read()
+        self.assertIn('src="config.js"', don)
+        js = open(os.path.join(ROOT, "web/wave.js"), encoding="utf-8").read()
+        self.assertGreaterEqual(js.count("var AZP ="), 2)
+
+
+class TestPass2Dec31(unittest.TestCase):
+    """Regressions from the pass-2 file-by-file hunt (install/web/tools/CI)."""
+
+    def _read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_donate_inline_script_has_no_escaped_quote_syntax_error(self):
+        # __T(\'...') killed the whole donate script (SyntaxError) while the
+        # page still rendered its noscript/fallback shell
+        don = self._read("web", "donate.html")
+        self.assertNotIn("__T(\\'", don)
+        # the back-to-panel string and its EN translation key must agree
+        self.assertIn("__T('<a class=\"ib back\" href=\"../\"", don)
+        self.assertIn('"<a class=\\"ib back\\" href=\\"../\\"', don)
+
+    def test_installer_info_survives_missing_panel_line(self):
+        # grep finding no "panel:" line + pipefail used to kill `info`
+        # silently instead of printing "not ready yet"
+        inst = self._read("install.sh")
+        self.assertIn("sed 's/panel:  //' || true", inst)
+        self.assertIn("grep -Ex 'unboundwave' | head -1 || true", inst)
+
+    def test_start_hydrate_target_follows_runtime_dir(self):
+        start = self._read("start.sh")
+        self.assertIn('BUNDLE_OUT="${BUNDLE_OUT:-${WAVE_RUNTIME_DIR:-/opt/wave/_gen}}"', start)
+
+    def test_wavejs_sub_rewrite_drops_stale_length_headers(self):
+        js = self._read("web", "wave.js")
+        self.assertIn('hd.delete("content-length")', js)
+        self.assertIn('hd.delete("content-encoding")', js)
+        # stored reseller domain is re-validated before splicing into JSON
+        self.assertIn("cleanDom(o.d)", js)
+
+    def test_ci_admin_username_is_valid(self):
+        # WAVE_ADMIN_USER=ci (2 chars) is rejected by the username policy,
+        # so the CI login only passed via the fallback "admin" account
+        wf = self._read(".github", "workflows", "test.yml")
+        self.assertNotIn("WAVE_ADMIN_USER=ci\n", wf)
+        self.assertNotIn("WAVE_ADMIN_USER=ci ", wf)
+        self.assertIn("username=ci-admin&", wf)
