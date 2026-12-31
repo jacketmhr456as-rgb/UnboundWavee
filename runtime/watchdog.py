@@ -12,7 +12,11 @@
 import os, re, signal, socket, subprocess, sys, time, json, urllib.request, urllib.parse
 
 API = "http://127.0.0.1:8000"
-DASH = (os.environ.get("DASHBOARD_PATH") or "/dashboard/").rstrip("/") + "/"
+# normalise to /name/ : a value without the leading slash ("dashboard") built
+# the URL http://127.0.0.1:8000dashboard/, so the panel looked frozen forever
+# and the watchdog kill-looped a healthy panel
+_dash = (os.environ.get("DASHBOARD_PATH") or "/dashboard/").strip().strip("/")
+DASH = f"/{_dash}/" if _dash else "/dashboard/"
 TG_TOKEN, TG_CHAT = os.environ.get("DOCTOR_TG_TOKEN"), os.environ.get("DOCTOR_TG_CHAT")
 PORTS = {"nginx": 8080, "panel": 8000}
 # inbound ports live in their own map: an inbound tag that happens to be
@@ -47,6 +51,10 @@ try:
             # (Reality) are port-only too, else a dead Reality port is
             # invisible and never repaired.
             HTTP_ONLY.add(tag)
+    if not IN_PORTS:
+        # a parseable config with no usable inbounds watched NOTHING and
+        # reported ok forever; the fallback ports at least get checked
+        raise ValueError("xray config has no usable inbounds")
 except Exception as e:
     print(f"[doctor] could not read xray config: {e}", flush=True)
     IN_PORTS.update({"wave-inbound": 2004, "vless": 2001, "vmess": 2002, "trojan": 2003})
@@ -113,7 +121,11 @@ def ws_ok(path):
             s.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
             line = b""
+            _deadline = time.monotonic() + 10
             while b"\r\n" not in line and len(line) < 256:   # one recv may split the status line
+                # overall deadline, not per-recv: a slow drip (1 byte every
+                # 9s) otherwise blocked the whole watchdog for ~40 minutes
+                s.settimeout(max(0.1, _deadline - time.monotonic()))
                 chunk = s.recv(256)
                 if not chunk:
                     break
@@ -428,11 +440,10 @@ def write_status(parts):
           "auto_fixes": STATUS["fixes"], "last_fix": STATUS["last_fix"]}
     try:
         os.makedirs("/run/wave", exist_ok=True)
-        tmp = "/run/wave/status.json.tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(st, fh, ensure_ascii=False, indent=1)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, "/run/wave/status.json")
+        # _replace_file, not open(tmp, "w"): a pre-planted status.json.tmp
+        # symlink would be written through (same hardening as the templates)
+        _replace_file("/run/wave/status.json", json.dumps(st, ensure_ascii=False, indent=1))
+        os.chmod("/run/wave/status.json", 0o644)
     except Exception:
         pass
     # 📊 the operator metrics file, written with the same cadence. Deliberately
@@ -449,12 +460,8 @@ def write_status(parts):
              "restarts": STATUS["fixes"],
              "connections_tested": len(WS_PATHS),
              "last_check": st["time"]}
-        tmp = "/run/wave/metrics.json.tmp"
-        with open(tmp, "w") as f:
-            json.dump(m, f, ensure_ascii=False, indent=1)
-            f.flush(); os.fsync(f.fileno())
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, "/run/wave/metrics.json")
+        _replace_file("/run/wave/metrics.json", json.dumps(m, ensure_ascii=False, indent=1))
+        os.chmod("/run/wave/metrics.json", 0o644)
     except Exception:
         pass
 
@@ -530,7 +537,11 @@ def watch():
         loop += 1
         deep = loop % DEEP_EVERY == 1
         port_down = [n for n in WS_PATHS if not up(IN_PORTS[n])]
-        hs_down = [n for n in WS_PATHS if n not in HTTP_ONLY and WS_PATHS[n] and not ws_ok(WS_PATHS[n])] if deep else []
+        # handshakes go THROUGH nginx: when nginx itself is down every one
+        # fails, and counting that against Xray restarted a healthy core
+        # (repeatedly, while nginx was still being repaired above)
+        hs_down = [n for n in WS_PATHS if n not in HTTP_ONLY and WS_PATHS[n] and not ws_ok(WS_PATHS[n])] \
+            if deep and up(PORTS["nginx"]) else []
         down = sorted(set(port_down) | set(hs_down))
         # separate counters: port checks run every loop, handshakes every
         # DEEP_EVERY loops -- one shared counter was reset by the port-only
