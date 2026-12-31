@@ -15,15 +15,16 @@ set -e
 #      be copied back in before anything reads them. Without this the very first
 #      `nginx -t` fails on a missing mime.types.
 if [ -d /etc/nginx.base ] && [ -d /etc/nginx ]; then
-  # `cp -a` is idempotent; -n keeps a file the current boot already replaced.
+  # `cp -a` overwrites on purpose: on a plain `docker run` restart the old
+  # boot's generated includes must not survive into the new boot.
   # A failure is NOT swallowed: a half-restored nginx tree means the boot dies
   # later at `nginx -t` with a message that points at the wrong thing.
   cp -a /etc/nginx.base/. /etc/nginx/ \
     || { echo "[core] FATAL: could not restore /etc/nginx from /etc/nginx.base"; exit 1; }
 fi
 # /opt/unboundwave is a tmpfs (the site is built there at every start), so the
-# shipped web assets are copied back before anything reads them. -n keeps a file
-# the current boot has already rewritten.
+# shipped web assets are copied back before anything reads them, overwriting
+# the previous boot's branded copies (boot re-brands them every start).
 if [ -d /opt/unboundwave.base ] && [ -d /opt/unboundwave ]; then
   cp -a /opt/unboundwave.base/. /opt/unboundwave/ \
     || { echo "[core] FATAL: could not restore /opt/unboundwave from its pristine copy"; exit 1; }
@@ -35,7 +36,7 @@ mkdir -p /etc/nginx/conf.d /etc/nginx/runtime.d /run/wave /run/site \
 # ---- the runtime bundle is restored into a writable directory, never into the
 #      read-only image layers under /opt
 if [ -f /opt/bundle.dat ]; then
-  BUNDLE_OUT="${BUNDLE_OUT:-/opt/wave/_gen}"
+  BUNDLE_OUT="${BUNDLE_OUT:-${WAVE_RUNTIME_DIR:-/opt/wave/_gen}}"   # hydrate target and boot lookup must agree
   # create it here too, so a read-only rootfs (no tmpfs on this path) fails with a
   # message that says what to fix instead of the loader's ENOENT
   mkdir -p "$BUNDLE_OUT" 2>/dev/null || { echo "[core] FATAL: cannot create $BUNDLE_OUT (read-only rootfs without a tmpfs there?)"; exit 1; }
