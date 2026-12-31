@@ -569,7 +569,7 @@ function WaveCfgList(m, op) {
          (i === pick ? '<span class="pick">' + E(o.c && top >= 0 ? (m.fa ? "⭐ اول این رو بزن" : "⭐ Try first") : (m.fa ? "⭐ پیشنهاد UnboundWavee" : "⭐ WAVE pick")) + '</span>' :
           fit ? '<span class="fitb">' + E(m.fa ? "مناسب " + o.fa : "Good on " + o.en) + '</span>' : '') + '</small></span><span class="acts">' +
          '<button type="button" class="b ic" data-a="qr-cfg" data-i="' + i + '" aria-label="QR">' + I("qr") + '</button>' +
-         '<button type="button" class="b ic pri" data-a="copy-cfg" data-i="' + i + '" aria-label="' + E(T.copy) + '">' + I("copy") + '</button></span></div>';
+         '<button type="button" class="b ic pri" data-a="copy-cfg" data-i="' + i + '" data-n="' + (n + 1) + '" aria-label="' + E(T.copy) + '">' + I("copy") + '</button></span></div>';
   });
   return h;
 }
@@ -777,11 +777,11 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
     var t0 = Math.floor(Date.now() / 1000);
     D = { username: "ali_wave", status: "active", used: 14.62 * 1073741824, limit: 50 * 1073741824, expire: t0 + 23 * 86400 + 5 * 3600 + 17 * 60,
       reset: "month", online: new Date(Date.now() - 40000).toISOString(), hold: 0, sub: "/sub/demo",
-      links: ["vless://demo@5.6.7.8:443?type=ws&security=tls&sni=" + location.hostname + "#" + encodeURIComponent("UnboundWavee ✦ 🚀 Turbo Iran · WAVE Core"),
-        "vless://demo@104.16.1.1:443?type=ws&security=tls&sni=cf.example.com#" + encodeURIComponent("UnboundWavee ✦ 🌩 Cloud Storm 443 · XHTTP"),
-        "vless://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls#" + encodeURIComponent("UnboundWavee ✦ 🇳🇱 Amsterdam Rocket · WAVE Core"),
-        "vless://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls&fragment=10-20%2C10-20%2Ctlshello#" + encodeURIComponent("UnboundWavee ✦ 👻 Ghost Anti-Filter · WAVE Core"),
-        "trojan://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls#" + encodeURIComponent("UnboundWavee ✦ 🔱 Trident · Trojan")] };
+      links: ["vless://demo@5.6.7.8:443?type=ws&security=tls&sni=" + location.hostname + "#" + encodeURIComponent("UnboundWavee 1"),
+        "vless://demo@104.16.1.1:443?type=ws&security=tls&sni=cf.example.com#" + encodeURIComponent("UnboundWavee 2"),
+        "vless://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls#" + encodeURIComponent("UnboundWavee 3"),
+        "vless://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls&fragment=10-20%2C10-20%2Ctlshello#" + encodeURIComponent("UnboundWavee 4"),
+        "trojan://demo@" + (location.hostname || "panel.example.com") + ":443?type=ws&security=tls#" + encodeURIComponent("UnboundWavee 5")] };
   }
   var S = { get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
   var ua = navigator.userAgent || "";
@@ -1096,7 +1096,7 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
     var a = b.getAttribute("data-a"), i = parseInt(b.getAttribute("data-i"), 10);
     switch (a) {
       case "copy-sub": e.preventDefault(); copy(M.sub, b, tr("لینک اشتراک کپی شد", "Subscription link copied")); break;
-      case "copy-cfg": e.preventDefault(); if (M.links[i] != null) copy(M.links[i], b, tr("کانفیگ " + (i + 1) + " کپی شد", "Config " + (i + 1) + " copied")); break;
+      case "copy-cfg": e.preventDefault(); if (M.links[i] != null) copy(M.links[i], b, tr("کانفیگ " + (parseInt(b.getAttribute("data-n"), 10) || i + 1) + " کپی شد", "Config " + (parseInt(b.getAttribute("data-n"), 10) || i + 1) + " copied")); break;
       case "copy-test": e.preventDefault(); copy("http://connectivitycheck.gstatic.com/generate_204", b, tr("آدرس تست کپی شد", "Test address copied")); break;
       case "copy-all": e.preventDefault(); copy(M.links.join("\n"), b, tr(M.links.length + " کانفیگ کپی شد", M.links.length + " configs copied")); break;
       case "qr-sub": e.preventDefault(); qr(tr("لینک اشتراک", "Subscription link"), M.sub); break;
