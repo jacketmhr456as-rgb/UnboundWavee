@@ -17,15 +17,19 @@ import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
-for _p in (_ROOT, "/opt"):          # /opt in the container (wave package lives there)
-    if _p not in sys.path:
+for _p in ("/opt", _ROOT):          # _ROOT first: a stray /opt/wave on the build
+    if _p not in sys.path:          # host must not shadow this repo's crypto
         sys.path.insert(0, _p)
 
 from wave.crypto import encrypt, key_from  # noqa: E402
 
 FILES = ["runtime.json", "anchor.json", "runtime_build.py", "route_sync.py", "watchdog.py", "boot.sh", "nginx.tpl"]
+if len(sys.argv) > 3:
+    raise SystemExit("usage: python3 tools/bundle.py [runtime_dir] [out_dir]")
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BUNDLE_SRC", os.path.join(_ROOT, "runtime"))
 OUT = sys.argv[2] if len(sys.argv) > 2 else _ROOT
+if os.path.isfile(OUT):
+    raise SystemExit(f"bundle output is a file, not a directory: {OUT}")
 
 if not os.path.isdir(SRC):
     raise SystemExit(f"bundle source directory not found: {SRC}")
