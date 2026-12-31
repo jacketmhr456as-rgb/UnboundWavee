@@ -35,7 +35,11 @@ try:
     IDX = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 except ValueError:
     IDX = 0
-DOMAIN = (sys.argv[3] if len(sys.argv) > 3 else "").strip().lower()
+# normalize like pick() does: P was already IDX % len, but the seed/mtime
+# below used the raw index, so index 12 and index 0 (the same persona)
+# generated two different sites for one install identity
+IDX %= len(PERSONAS)
+DOMAIN = (sys.argv[3] if len(sys.argv) > 3 else "").strip().lower().removesuffix(".")
 if DOMAIN and (len(DOMAIN) > 253 or any(len(lbl) > 63 for lbl in DOMAIN.split("."))
                or not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", DOMAIN)):
     DOMAIN = ""      # interpolated into HTML/robots/sitemap: a non-hostname is dropped, never escaped-around
@@ -276,6 +280,20 @@ def slug(t):
 POSTS = sorted(((a, b, _stamp(f"blog/{slug(a)}/index.html")) for a, b in P["posts"]),
                key=lambda x: x[2], reverse=True)
 PDATES = [time.strftime("%B %d, %Y", time.gmtime(ts)) for _, _, ts in POSTS]
+# regenerating into an existing output dir (a persona override on restart)
+# left the previous persona's blog posts in place and reachable, describing
+# a different product than every other page; drop stale post dirs
+_blog_dir = os.path.join(OUT, "blog")
+if os.path.isdir(_blog_dir):
+    _live_slugs = {slug(a) for a, _, _ in POSTS}
+    for _entry in os.listdir(_blog_dir):
+        _stale = os.path.join(_blog_dir, _entry, "index.html")
+        if _entry not in _live_slugs and os.path.isfile(_stale):
+            try:
+                os.remove(_stale)
+                os.rmdir(os.path.join(_blog_dir, _entry))
+            except OSError:
+                pass
 BODY = ["When we started {n}, the hard part was never the happy path. It was the long tail: flaky mobile networks, laptops that sleep mid-transfer, and proxies that cut idle connections without warning.",
         "Our first version opened a new connection for every operation. It worked in the office and fell apart on hotel Wi-Fi. We moved to one long-lived connection per session, with heartbeats every 25 seconds and resumable state on the server.",
         "The second change was chunking. Large payloads are now split into pieces of 64 to 512 KB, sent in parallel over HTTP/2, and confirmed one by one, so an interrupted transfer resumes from the last confirmed piece instead of starting again.",
@@ -306,7 +324,9 @@ CH = [("Faster reconnects on mobile networks", "Sessions now resume in under a s
 # minor at 0 printed the same "v4.0.0" heading three times whenever VER's
 # minor was smaller than the number of changelog entries
 _ver_total = int(VER.split(".")[0]) * 20 + int(VER.split(".")[1])
-chg = "".join(f'<div class="card"><h3>v{(_ver_total - i) // 20}.{(_ver_total - i) % 20}.0 &middot; {html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for i, (a, b) in enumerate(CH))
+# the newest entry is the current release: it printed v<major>.<minor>.0
+# while the page header (and hero pill) said v<major>.<minor>.<patch>
+chg = "".join(f'<div class="card"><h3>v{VER if i == 0 else f"{(_ver_total - i) // 20}.{(_ver_total - i) % 20}.0"} &middot; {html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for i, (a, b) in enumerate(CH))
 changelog = f'<section class="sec"><div class="w"><h1>Changelog</h1><p class="mut">What is new in {N}. Current release: v{VER}.</p>{chg}</div></section>'''
 
 FAQS = [("What is included?", "Every plan includes the full API, realtime connections and one integration key per workspace."),
@@ -317,9 +337,14 @@ FAQS = [("What is included?", "Every plan includes the full API, realtime connec
 faq = f"""<section class="sec"><div class="w"><h1>FAQ</h1><p class="mut">Common questions about {N}.</p>
 {"".join(f'<div class="card"><h3>{html.escape(a)}</h3><p>{html.escape(b)}</p></div>' for a, b in FAQS)}</div></section>"""
 
+# the support card reused the general local-part at a support. subdomain,
+# producing support@support.<domain> (or hello@support.<domain>)
+_general = ABOUT_CONTACT.format(d=DOMAIN or 'example.com')
+if _general.startswith("support@"):
+    _general = "hello@" + _general[len("support@"):]
 contact = f"""<section class="sec"><div class="w"><h1>Contact</h1><p class="mut">{CONTACT_LEAD}</p>
-<div class="grid"><div class="card"><h3>General</h3><p>{ABOUT_CONTACT.format(d=DOMAIN or 'example.com')}</p></div>
-<div class="card"><h3>Support</h3><p>{ABOUT_CONTACT.format(d='support.' + (DOMAIN or 'example.com'))}</p></div>
+<div class="grid"><div class="card"><h3>General</h3><p>{_general}</p></div>
+<div class="card"><h3>Support</h3><p>support@{DOMAIN or 'example.com'}</p></div>
 <div class="card"><h3>Status</h3><p><a href="/status/">Live status page</a></p></div></div></div></section>"""
 
 TEAM_SIZES = [14, 18, 23, 27, 34, 41, 52]
@@ -433,6 +458,14 @@ if DOMAIN:
           f'<?xml version="1.0" encoding="UTF-8"?>'
           f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n')
     write(".well-known/security.txt", f"Contact: mailto:security@{DOMAIN}\nExpires: {int(YEAR) + 1}-12-31T23:59:59Z\nPreferred-Languages: en\n")
+else:
+    # regenerating without a domain left the previous domain's sitemap and
+    # security.txt in place, still naming (and pointing at) that domain
+    for _stale in ("sitemap.xml", os.path.join(".well-known", "security.txt")):
+        try:
+            os.remove(os.path.join(OUT, _stale))
+        except OSError:
+            pass
 
 # ---- structured data + a real feed: the two things a hand-written template
 #      almost never ships, and the two a crawler uses to tell a product site
@@ -472,7 +505,8 @@ for (a, b, _ts), d in zip(POSTS, PDATES):
         "    <item>\n"
         f"      <title>{html.escape(a)}</title>\n"
         f"      <link>{_HOME}blog/{slug(a)}/</link>\n"
-        f"      <guid isPermaLink=\"true\">{_HOME}blog/{slug(a)}/</guid>\n"
+        # without a domain the guid is a bare path, not a permalink
+        f"      <guid isPermaLink=\"{'true' if DOMAIN else 'false'}\">{_HOME}blog/{slug(a)}/</guid>\n"
         f"      <pubDate>{_rfc822(published)}</pubDate>\n"
         f"      <description>{html.escape(b)}</description>\n"
         "    </item>")
