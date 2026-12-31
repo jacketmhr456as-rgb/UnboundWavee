@@ -62,12 +62,21 @@ def check(conf):
     check. Deliberately narrow: it asserts the contract above, not the whole
     config.
     """
+    if not isinstance(conf, str) or not conf:
+        return ["empty config"]
     problems = []
     # every XHTTP-family location must carry the full header set
     for m in re.finditer(r"location \^~ (/[^ ]+) \{", conf):
         start = m.start()
-        end = conf.find("\n  }", start)
-        block = conf[start:end if end > 0 else len(conf)]
+        # brace-match the location block: searching for a closing-brace line
+        # cut the block at the first nested block and reported headers missing
+        depth, end = 0, len(conf)
+        for i in range(conf.index("{", start), len(conf)):
+            depth += (conf[i] == "{") - (conf[i] == "}")
+            if depth == 0:
+                end = i
+                break
+        block = conf[start:end]
         if "proxy_pass http://realtime_" not in block:
             continue
         for line in REALTIME_HEADERS:
