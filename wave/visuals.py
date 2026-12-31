@@ -69,8 +69,10 @@ def _attr(v):
 
 
 def _pick(kind, rng):
-    family = _FOR_KIND.get(kind) or ("grid", "orbit", "wave")
-    return rng.choice(family)
+    # a non-string kind (bad persona data) raised TypeError on the dict
+    # lookup if unhashable, taking the whole site build down over artwork
+    family = _FOR_KIND.get(kind) if isinstance(kind, str) else None
+    return rng.choice(family or ("grid", "orbit", "wave"))
 
 
 def feature_art(kind, color, accent, rng, variant=0):
