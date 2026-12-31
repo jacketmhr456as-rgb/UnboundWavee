@@ -46,6 +46,15 @@ everything is derived from it:
 
 ## The site content (per deploy)
 
+A generated page carries the signals a real product ships and a template does
+not: a **blog feed** (`/blog/feed.xml`, valid RSS with GUIDs and pubDates), a
+**sitemap** with `lastmod` and `priority` that includes the posts, **JSON-LD**
+(`Organization` and `WebSite`, linked from every page head), a
+`rel="alternate"` feed link, and a `robots.txt` that names the sitemap while
+keeping the login, the console and the subscription helpers out. All of it is
+derived from the persona, so it never repeats across installs.
+
+
 The site generator (`wave/site.py`) is seeded by the persona index, the domain
 **and the install's path shape**, so two deployments of the same persona still
 differ in theme, city, founding year, team size, version number and — per block
@@ -135,6 +144,17 @@ single line of source. The header values are plain strings rendered by
   WebSocket/HTTPUpgrade fingerprint; the shape is stored in `wave_identity.json`
   (`transport`) and read by `runtime_build.py` (server side) and `route_sync.py`
   (share-link side, `heartbeatPeriod` + `xPaddingBytes`).
+
+### XHTTP transport — one shape per endpoint
+- the two XHTTP endpoints of one install do **not** share a shape: the
+  burst endpoint (many short posts) keeps a narrower padding window and a higher
+  concurrency, the streaming endpoint keeps a wider window and a low concurrency,
+  and its reuse window is doubled
+- on a core that supports them (Xray 24.9+), each endpoint also carries its own
+  `scMaxEachPostBytes` and `scMinPostsIntervalMs`, so two probes comparing the
+  endpoints see two different APIs instead of one repeated value
+- every bound is computed defensively: a junk value returns unchanged, and a
+  collapsed window is widened back so it is never `lo == hi`
 
 ### XHTTP transport
 - real path segments (no `/e` suffix), so a log or an intermediary sees words that exist on any realtime API
