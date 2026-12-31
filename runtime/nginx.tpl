@@ -76,6 +76,7 @@ limit_req_status 429;
 # (only when this container really sits behind a trusted edge), never taken from a
 # header a visitor could set. The include is http-level (geo/set_real_ip_from live there).
 limit_conn_zone $wave_client_ip zone=wave_perip:10m;
+limit_conn_zone $server_name zone=wave_health:1m;
 include /etc/nginx/runtime.d/client-ip.inc;
 # relay: optional ceiling on simultaneous forwarded streams (idea from avaco-railway MAX_INFLIGHT); zone always declared
 limit_conn_zone $server_name zone=wave_relay_conn:1m;
@@ -156,9 +157,9 @@ server {
   location = /healthz {
     access_log off;
     # limit_conn cannot be "0" (nginx refuses to start); a health line does not
-    # need the visitor ceiling removed, it needs to not queue behind it, so it is
-    # given its own small allowance instead
-    limit_conn wave_perip 4;
+    # need the visitor ceiling removed, it needs to not queue behind it, so it
+    # counts against its own zone, not the visitor's per-IP total
+    limit_conn wave_health 16;
     limit_req zone=wave_helper burst=20 nodelay;
     limit_req_status 429;
     client_max_body_size 0;
@@ -199,7 +200,8 @@ server {
     proxy_pass http://127.0.0.1:8000;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For $wave_client_ip;
+    proxy_set_header X-Real-IP "";
     proxy_hide_header Server;
     proxy_intercept_errors on;      # a wrong or revoked token gets the website's 404, not the panel's JSON error
     add_header Cache-Control "no-store" always;
@@ -320,6 +322,8 @@ server {
     proxy_pass http://127.0.0.1:8000;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $wave_client_ip;
+    proxy_set_header X-Real-IP "";
     proxy_set_header Accept-Encoding "";
     proxy_hide_header Server;
     sub_filter_once on;
@@ -369,6 +373,8 @@ server {
     proxy_pass http://127.0.0.1:8000;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $wave_client_ip;
+    proxy_set_header X-Real-IP "";
     proxy_set_header Accept-Encoding "";
     proxy_set_header If-None-Match "";
     proxy_set_header If-Modified-Since "";
@@ -409,7 +415,7 @@ server {
     # not work, because Marzban serves its API at /api/ and not under the dashboard
     # path, and making it work would have let any reseller skip the gate entirely:
     # the same cookie is handed out by __PANEL__/agent/.)
-    error_page 502 504 = @gate_down; error_page 404 /__wave_404.html;
+    error_page 502 504 = @gate_down; error_page 404 /__wave_404.html; error_page 429 /__wave_429.html;
   }
   location = /api/user {
     if ($wave_auth = 0) { return 404; }
@@ -453,8 +459,11 @@ server {
     proxy_read_timeout 1h;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For $wave_client_ip;
+    proxy_set_header X-Real-IP "";
     proxy_set_header X-Wave-Remote $wave_client_ip;
+    proxy_set_header X-Wave-Real "";
+    proxy_set_header X-Wave-XFF "";
     proxy_hide_header Server;
     # fail closed: when the account service is down the request waits with the
     # website's own 503. Falling through to the panel here would let an
