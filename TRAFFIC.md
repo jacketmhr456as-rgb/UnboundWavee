@@ -44,6 +44,17 @@ restart, and is exported as `WAVE_EDGE_*` for the runtime helpers.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
+## The icon set (per deploy)
+
+`wave/iconshape.py` draws the mark family (eight product-shaped marks, independent
+of the theme, so two installs on the same theme still differ), the corner radius,
+whether the SVG uses a gradient, and a **real multi-size ICO**: 16, 32 and 48 px
+bodies, each drawn at its own size. The previous single-body ICO was the thing an
+icon checker reports as broken — a 16 px image stretched into a 48 px entry.
+
+The generated pages link both files and the web manifest lists them, which is
+what a browser and a crawler both read.
+
 ## Crawler credibility (per deploy)
 
 A search engine does not judge a site by its looks; it checks a short list that a
