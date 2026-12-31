@@ -22,6 +22,7 @@ Nothing in this module touches the server side; it only decides what the twelve
 share links say.
 """
 import hashlib
+import re
 import secrets
 
 # TLS fingerprint spellings Xray's uTLS accepts
@@ -45,7 +46,7 @@ def fingerprint_for(seed, index, transport=None):
     The XHTTP configs keep a modern browser spelling because that is what an
     HTTP/2-capable client looks like; WebSocket configs spread across the pool.
     """
-    if index == 0:
+    if not isinstance(index, int) or isinstance(index, bool) or index <= 0:
         return LOCKED_FP
     pool = ("chrome", "firefox", "safari", "ios") if "xhttp" in str(transport or "").lower() else FINGERPRINTS
     return pool[_u32(seed, "fp", index) % len(pool)]
@@ -53,6 +54,8 @@ def fingerprint_for(seed, index, transport=None):
 
 def fragment_for(seed, index):
     """A fragment profile: most configs carry none, a couple carry one."""
+    if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+        return ""
     return FRAGMENTS[_u32(seed, "fr", index) % len(FRAGMENTS)]
 
 
@@ -76,8 +79,12 @@ def valid(s):
     if not isinstance(s, dict):
         return False
     return bool(
-        isinstance(s.get("fingerprints"), list) and len(s["fingerprints"]) >= 4
-        and isinstance(s.get("fragments"), list) and len(s["fragments"]) == 3
-        and s.get("locked_fp") in FINGERPRINTS
+        isinstance(s.get("fingerprints"), list)
+        and set(s["fingerprints"]) == set(FINGERPRINTS)
+        and s.get("fragments") == list(FRAGMENTS)
+        and s.get("locked_fp") == LOCKED_FP
+        # the seed hint is the per-deploy draw route_sync reads; an empty or
+        # arbitrary one makes every install hand out the same spellings
         and isinstance(s.get("seed_hint"), str)
+        and re.fullmatch(r"[0-9a-f]{8,64}", s["seed_hint"])
     )
