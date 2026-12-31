@@ -80,6 +80,8 @@ class Timing:
 
     def __init__(self, median_ms=None, sigma=None, quiet=None, burst_every=None):
         def _f(v, fb, lo, hi):
+            if isinstance(v, bool):
+                return fb      # True is not a 1 ms median / burst_every=1
             try:
                 x = float(v)
             except (TypeError, ValueError):
