@@ -21,8 +21,11 @@ if [ -f /etc/nginx.base/nginx.conf ] && [ -d /etc/nginx ]; then
   # conf.d/*.conf from an old boot survived into the new one and nginx
   # loaded it. The mount point itself is kept; only its contents go.
   # A failure is NOT swallowed: a half-restored nginx tree means the boot dies
-  # later at `nginx -t` with a message that points at the wrong thing.
-  find /etc/nginx -mindepth 1 -delete 2>/dev/null
+  # later at `nginx -t` with a message that points at the wrong thing. The
+  # clear gets the same treatment: under `set -e` a failing find used to
+  # kill the boot with no message at all.
+  find /etc/nginx -mindepth 1 -delete 2>/dev/null \
+    || { echo "[core] FATAL: could not clear /etc/nginx before restoring it (read-only mount?)"; exit 1; }
   cp -a /etc/nginx.base/. /etc/nginx/ \
     || { echo "[core] FATAL: could not restore /etc/nginx from /etc/nginx.base"; exit 1; }
 fi
@@ -31,7 +34,8 @@ fi
 # clear-then-copy: stale branded/generated pages from a previous boot must
 # not survive a restart just because this boot does not overwrite them.
 if [ -d /opt/unboundwave.base ] && [ -n "$(ls -A /opt/unboundwave.base 2>/dev/null)" ] && [ -d /opt/unboundwave ]; then
-  find /opt/unboundwave -mindepth 1 -delete 2>/dev/null
+  find /opt/unboundwave -mindepth 1 -delete 2>/dev/null \
+    || { echo "[core] FATAL: could not clear /opt/unboundwave before restoring it (read-only mount?)"; exit 1; }
   cp -a /opt/unboundwave.base/. /opt/unboundwave/ \
     || { echo "[core] FATAL: could not restore /opt/unboundwave from its pristine copy"; exit 1; }
 fi
