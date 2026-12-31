@@ -5,6 +5,7 @@ ARG BASE_IMAGE=gozargah/marzban:v0.8.4@sha256:8e422c21997e5d2e3fa231eeff73c0a191
 # ---- build stage: fold runtime/ into the encrypted bundle (no committed artifact
 #      to drift — the bundle is always built from the sources in this repo) ----
 FROM ${BASE_IMAGE} AS builder
+ARG BUNDLE_KEY=""   # ARG reaches RUN as env; an ENV would persist the key in the builder image config
 COPY runtime/ /src/runtime/
 COPY wave/ /src/wave/
 COPY tools/bundle.py /src/tools/bundle.py
@@ -57,7 +58,6 @@ RUN sed -i 's/json\.dumps(extra)/json.dumps(extra, separators=(",", ":"))/g' /co
 # into the image would be shadowed by the mount anyway.
 RUN echo 'include /etc/nginx/runtime.d/edge-stream.conf;' >> /etc/nginx/nginx.conf \
  && mkdir -p /etc/nginx/conf.d /etc/nginx/runtime.d \
- && mkdir -p /etc/nginx/runtime.d \
  && touch /etc/nginx/runtime.d/edge-stream.conf /etc/nginx/runtime.d/client-ip.inc \
       /etc/nginx/conf.d/forward.inc /etc/nginx/conf.d/legacy-routes.inc /etc/nginx/conf.d/listen-extra.inc \
  && touch /etc/nginx/conf.d/site.inc
