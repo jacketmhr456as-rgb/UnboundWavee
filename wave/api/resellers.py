@@ -69,25 +69,12 @@ def rs_save(d):
     after the change was already committed, so a caller retrying (the gate
     retries a burn commit) applied the same charge/burn a second time."""
     body = json.dumps(d, ensure_ascii=False, indent=1)
+    # write_private: random O_EXCL tmp at 0600 from the first byte. The old
+    # predictable "<path>.tmp.<pid>.<tid>" name with O_TRUNC followed a
+    # pre-planted symlink in the data dir and wrote through it.
+    from wave.crypto import write_private
     for path in (RS_FILE + ".bak", RS_FILE):
-        tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
-        try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(body)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        write_private(path, body, 0o600)
     try:                                    # make the renames themselves durable
         dfd = os.open(os.path.dirname(RS_FILE) or ".", os.O_RDONLY)
         try:
@@ -169,8 +156,9 @@ def who(auth):
         return hit[1]
     try:
         r = urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin", headers={"Authorization": auth}), timeout=8)
-        a = json.loads(r.read())
-        res = {"username": a.get("username"), "is_sudo": bool(a.get("is_sudo"))} if a and a.get("username") else None
+        a = json.loads(r.read(65536))
+        res = {"username": a.get("username"), "is_sudo": bool(a.get("is_sudo"))} \
+            if isinstance(a, dict) and a.get("username") else None
         unknown = False
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
@@ -598,7 +586,10 @@ def rs_alerts():
             m = rs_meta(d, name)
             u = usage_of(db, a)
             charge = u["charge"] + m["burned"]
-            sent = d[name].setdefault("alerts", {})
+            sent = d[name].get("alerts")
+            if not isinstance(sent, dict):
+                sent = d[name]["alerts"] = {}
+                dirty = True
             cond = {
                 "expired": rs_state(m) == "expired",
                 "expire_soon": rs_state(m) == "active" and m["expire"] and 0 < m["expire"] - time.time() < 3 * 86400,
@@ -708,6 +699,12 @@ def size_txt(b):
     if b >= 1024 * GB:
         return gb(b / 1024) + " TB"
     return gb(b) + " GB"
+
+
+def _status_of(cur):
+    """User status as a plain word: the ORM may hand back "UserStatus.on_hold"
+    instead of "on_hold", and exact compares then missed held rows."""
+    return str(getattr(cur, "status", "") or "").rsplit(".", 1)[-1]
 
 
 def _uname(path):
@@ -957,7 +954,7 @@ def gate_check(method, path, auth, body, want_ws=False):
     # through and the panel itself answers 401.
     if path == "/api/core/config" and method != "GET":
         return 403, MSG["gated"]          # read-only for everyone, sudo included
-    if method == "GET" and _sensitive_read(path):
+    if method in ("GET", "HEAD") and _sensitive_read(path):
         try:
             r = reseller_of(auth)
         except Unknown:
@@ -966,6 +963,14 @@ def gate_check(method, path, auth, body, want_ws=False):
             return 403, MSG["gated"]
         return None
     if want_ws and method == "GET":
+        # a disabled/expired reseller's token may still be live until the
+        # watcher rotates it: the websocket exemption must not wave it through
+        try:
+            r = reseller_of(auth)
+        except Unknown:
+            return 503, MSG["unknown"]
+        if r and r[1] is not None and rs_state(r[1]) != "active":
+            return 403, MSG[rs_state(r[1])]
         return None
     if path == "/api/admin/token" and method == "POST":
         try:
@@ -1000,7 +1005,7 @@ def gate_check(method, path, auth, body, want_ws=False):
             return 503, MSG["unknown"]
     # a disabled or expired reseller cannot write anything, on any current or future route
     st = rs_state(m)
-    if st != "active" and method != "GET":
+    if st != "active" and method not in ("GET", "HEAD"):
         return 403, MSG[st]
     # Bulk and "next plan" shortcuts would hand out capacity without charging it;
     # any user creation or edit that reaches here (not one of the explicitly gated
@@ -1020,7 +1025,7 @@ def gate_check(method, path, auth, body, want_ws=False):
     # with new endpoints can never grant capacity without passing this gate.
     # DELETE of one own user IS modelled (its used traffic stays charged via
     # burn_before); bulk and /expired deletes stay refused above.
-    if method != "GET" and not (path == "/api/user" and method == "POST") and not (
+    if method not in ("GET", "HEAD") and not (path == "/api/user" and method == "POST") and not (
             re.match(r"^/api/user/[^/]+$", path) and method in ("PUT", "DELETE")) and not (
             re.match(r"^/api/user/[^/]+/(reset|revoke_sub|active-next)$", path) and method == "POST"):
         return 403, MSG["gated"]
@@ -1108,7 +1113,7 @@ def gate_check(method, path, auth, body, want_ws=False):
         # ---- status: only a status this account could legitimately hold
         st_ = data.get("status")
         if st_ not in (None, ""):
-            cur_status = str(getattr(cur, "status", "") or "") if cur is not None else ""
+            cur_status = _status_of(cur) if cur is not None else ""
             allowed = {cur_status, "active", "disabled", "limited", "expired", "on_hold"} - {""}
             if str(st_) not in allowed:
                 return 403, MSG["gated"]
@@ -1116,9 +1121,9 @@ def gate_check(method, path, auth, body, want_ws=False):
     if path == "/api/user" and method == "POST" and m["max_users"] and u["users"] >= m["max_users"]:
         return 403, MSG["max_users"].format(n=m["max_users"])
     status_flip = str(data.get("status") or "") in ("active", "on_hold") and cur is not None and \
-        str(getattr(cur, "status", "") or "") != str(data.get("status") or "")
+        _status_of(cur) != str(data.get("status") or "")
     # moving a held row's timeout also moves its reactivation: charge it too
-    if cur is not None and str(getattr(cur, "status", "") or "") == "on_hold" and "on_hold_timeout" in data:
+    if cur is not None and _status_of(cur) == "on_hold" and "on_hold_timeout" in data:
         status_flip = True
     # "on hold for N days" also hands out a fresh allowance later, so it is charged
     on_hold_set = bool(data.get("on_hold_expire_duration"))
@@ -1253,7 +1258,7 @@ def _expiry_of(data, current=None, cap=None):
     # becomes on_hold (clearing the timeout of a held row makes it indefinite)
     hold_relevant = secs > 0 or raw_to not in (None, "") \
         or str(data.get("status") or "") == "on_hold" \
-        or (current is not None and str(getattr(current, "status", "") or "") == "on_hold"
+        or (current is not None and _status_of(current) == "on_hold"
             and "on_hold_timeout" in data)
     if hold_relevant:
         # Marzban 0.8.4 keeps on_hold_timeout as a DATETIME (an ISO string), not a
@@ -1284,6 +1289,8 @@ def _expiry_of(data, current=None, cap=None):
             return on_hold_end            # explicit "no expire" plus a hold
         return on_hold_end
 
+    if has_expire and exp < 0:
+        return None          # a negative expiry is not a date inside the cap
     if has_expire:
         # an explicit 0 means "never expires": the most permissive answer there is,
         # so it is reported as unbounded (None) and the cap refuses it for a reseller
@@ -1326,7 +1333,7 @@ def burn_commit(b):
     with rs_lock:
         d = rs_load()
         if b[0] in d:
-            d[b[0]]["burned"] = int(d[b[0]].get("burned") or 0) + b[1]
+            d[b[0]]["burned"] = rs_meta(d, b[0])["burned"] + b[1]
             rs_save(d)
         else:
             print(f"[gate] burn for '{b[0]}' dropped: no register record", flush=True)
