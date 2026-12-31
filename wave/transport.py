@@ -36,13 +36,24 @@ def _u32(*parts):
     return int(hashlib.sha256("|".join(str(p) for p in parts).encode()).hexdigest()[:8], 16)
 
 
-def transport(seed=None):
-    """The per-deploy WS / HTTPUpgrade transport shape (plain dicts, Xray-ready)."""
+def transport(seed=None, edge=None):
+    """The per-deploy WS / HTTPUpgrade transport shape (plain dicts, Xray-ready).
+
+    When the install's edge profile is given, the pools are narrowed to it: a
+    light (chat-like) install cannot land on a bulk-sized heartbeat window, so
+    the transport never contradicts the site it belongs to.
+    """
     seed = seed if seed is not None else secrets.token_hex(16)
     hbeat = WS_HEARTBEATS[_u32(seed, "hbeat") % len(WS_HEARTBEATS)]
     idle, interval = WS_KEEPALIVES[_u32(seed, "ka") % len(WS_KEEPALIVES)]
     reuse_lo, reuse_hi = HTTPU_REUSE[_u32(seed, "reuse") % len(HTTPU_REUSE)]
     pad = WS_PADDING[_u32(seed, "pad") % len(WS_PADDING)]
+    if isinstance(edge, dict) and edge.get("heartbeat") and edge.get("padding"):
+        hbeat = int(edge["heartbeat"])
+        # the keep-alive pair is derived from the same heartbeat so the two agree
+        idle = max(15, min(120, int(hbeat * 1.5)))
+        interval = max(5, min(60, int(hbeat / 2)))
+        pad = str(edge["padding"])
     return {
         "ws_heartbeat": hbeat,
         "ws_keepalive": {"idle": idle, "interval": interval},
@@ -51,10 +62,10 @@ def transport(seed=None):
     }
 
 
-def fresh(seed=None):
-    """One dict holding the whole per-deploy transport fingerprint."""
+def fresh(seed=None, edge=None):
+    """One dict holding the whole per-deploy transport fingerprint (flat)."""
     seed = seed if seed is not None else secrets.token_hex(16)
-    return transport(seed)
+    return transport(seed, edge)
 
 
 if __name__ == "__main__":

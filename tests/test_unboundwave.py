@@ -66,6 +66,180 @@ class TestPersonas(unittest.TestCase):
         self.assertIn("interval", t["tcp_keepalive"])
 
 
+class TestEdgeProfile(unittest.TestCase):
+    """One coherent behaviour family for this deploy."""
+
+    def test_profile_is_complete(self):
+        from wave import edge
+        from wave.personas import PERSONAS, traffic_of
+        e = edge.profile(traffic_of(PERSONAS[0]), "seed-1")
+        self.assertIn(e["family"], edge.FAMILIES)
+        self.assertRegex(e["padding"], r"^\d{1,5}-\d{1,5}$")
+        self.assertTrue(10 <= e["heartbeat"] <= 120)
+        self.assertTrue(30 <= e["keepalive"] <= 1200)
+        self.assertEqual(len(e["quiet"]), 2)
+        self.assertLess(e["quiet"][0], e["quiet"][1])
+        self.assertTrue(3 <= e["burst_every"] <= 12)
+        self.assertTrue(20 <= e["latency_ms"] <= 150)
+
+    def test_family_never_contradicts_the_persona(self):
+        """A chat-like product never gets a bulk profile (and vice versa)."""
+        from wave import edge
+        from wave.personas import PERSONAS, traffic_of
+        order = {b: i for i, b in enumerate(("small", "medium", "large", "huge"))}
+        for p in PERSONAS:
+            t = traffic_of(p)
+            want = order[t["size_bias"]]
+            for k in range(25):
+                e = edge.profile(t, "s%d" % k)
+                got = edge.FAMILIES.index(e["family"])
+                if want == 0:
+                    self.assertEqual(got, 0, f"{p['id']}: chat product became {e['family']}")
+                elif want == 3:
+                    self.assertEqual(got, 3, f"{p['id']}: bulk product became {e['family']}")
+                else:
+                    self.assertLessEqual(abs(got - want), 1)
+
+    def test_padding_stays_inside_the_family_window(self):
+        from wave import edge
+        from wave.personas import PERSONAS, traffic_of
+        for p in PERSONAS:
+            t = traffic_of(p)
+            for k in range(10):
+                e = edge.profile(t, "p%d" % k)
+                lo, hi = (int(x) for x in e["padding"].split("-"))
+                flo, fhi = edge.FAMILY_RANGES[e["family"]]["padding"]
+                self.assertTrue(flo <= lo < hi <= fhi, (p["id"], e["family"], e["padding"]))
+
+    def test_profile_is_stable_for_one_seed(self):
+        from wave import edge
+        from wave.personas import PERSONAS, traffic_of
+        t = traffic_of(PERSONAS[3])
+        self.assertEqual(edge.profile(t, "same"), edge.profile(t, "same"))
+
+    def test_downstream_modules_follow_the_profile(self):
+        """transport and webprofile must not contradict the profile they were given."""
+        from wave import edge, transport, webprofile
+        from wave.personas import PERSONAS, traffic_of
+        for i in (1, 7):
+            e = edge.profile(traffic_of(PERSONAS[i]), "d1")
+            tr = transport.fresh(edge=e)
+            tp = webprofile.timing("d1", e)
+            self.assertEqual(tr["ws_padding"], e["padding"])
+            self.assertEqual(tr["ws_heartbeat"], e["heartbeat"])
+            self.assertEqual(tp["median_ms"], e["latency_ms"])
+            self.assertEqual(tp["burst_every"], e["burst_every"])
+            self.assertEqual(tp["quiet"], e["quiet"])
+
+    def test_identity_stores_and_exports_the_profile(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("edge", cfg)
+            self.assertIn(cfg["edge"]["family"], ("light", "medium", "heavy", "bulk"))
+            self.assertEqual(exports["WAVE_EDGE_PADDING"], cfg["edge"]["padding"])
+            self.assertEqual(exports["WAVE_WS_PADDING"], cfg["edge"]["padding"])
+            self.assertEqual(exports["WAVE_API_LATENCY_MS"], str(cfg["edge"]["latency_ms"]))
+
+
+class TestTlsFingerprint(unittest.TestCase):
+    """The handshake a probe actually sees."""
+
+    def test_fingerprint_is_complete(self):
+        from wave import tlsfp
+        f = tlsfp.fingerprint("seed-1")
+        suites = f["ciphers"].split(":")
+        self.assertGreaterEqual(len(suites), 4)
+        self.assertTrue(all(x in tlsfp.GO_CIPHERS for x in suites),
+                        "a suite Caddy would reject reached the profile")
+        # names like P-256 carry a hyphen in the stored form
+        self.assertTrue(all(re.fullmatch(r"[A-Za-z0-9-]+", c) for c in f["curves"].split(":")))
+        self.assertIsInstance(f["session_tickets"], bool)
+        self.assertIsInstance(f["ocsp_staple"], bool)
+        self.assertIn(f["tls_min"], ("tls1.2", "tls1.3"))
+        self.assertIn(f["tls_max"], ("tls1.2", "tls1.3"))
+        self.assertLessEqual(f["tls_min"], f["tls_max"])
+
+    def test_first_suite_varies_between_deployments(self):
+        """JA3 hashes the first offered suite: it must not be the same everywhere."""
+        from wave import tlsfp
+        firsts = {tlsfp.fingerprint()["ciphers"].split(":")[0] for _ in range(40)}
+        self.assertGreater(len(firsts), 2)
+
+    def test_fingerprint_varies_and_is_stable(self):
+        from wave import tlsfp
+        self.assertEqual(tlsfp.fingerprint("s"), tlsfp.fingerprint("s"))
+        shapes = {json.dumps(tlsfp.fingerprint(), sort_keys=True) for _ in range(20)}
+        self.assertGreater(len(shapes), 4)
+
+    def test_identity_stores_and_exports_the_fingerprint(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("tlsfp", cfg)
+            self.assertEqual(exports["WAVE_TLS_CIPHERS"], cfg["tlsfp"]["ciphers"])
+            self.assertEqual(exports["WAVE_TLS_CURVES"], cfg["tlsfp"]["curves"])
+            self.assertEqual(exports["WAVE_TLS_MAX"], cfg["tlsfp"]["tls_max"])
+
+    def test_boot_falls_back_to_caddy_defaults_on_a_bad_list(self):
+        """A junk cipher list must be dropped, not handed to Caddy (which would refuse)."""
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn("_CTLS=", boot)
+        # the guard that keeps an OpenSSL-style name out
+        self.assertIn("*TLS_ECDHE_*|TLS_RSA_*", boot)
+
+
+class TestHttpContract(unittest.TestCase):
+    """Every realtime route answers with the same browser-fetch header set."""
+
+    def test_rendered_config_satisfies_the_contract(self):
+        import render_nginx
+        from wave import httpnorm
+        conf = render_nginx.render()
+        self.assertEqual(httpnorm.check(conf), [], "the shipped template breaks its own contract")
+
+    def test_the_checker_catches_a_missing_header(self):
+        import render_nginx
+        from wave import httpnorm
+        conf = render_nginx.render()
+        broken = conf.replace('add_header Timing-Allow-Origin "$scheme://$host" always;', "")
+        self.assertTrue(httpnorm.check(broken))
+
+    def test_the_checker_catches_a_leaking_upstream_header(self):
+        import render_nginx
+        from wave import httpnorm
+        conf = render_nginx.render()
+        # the server-level block hides Via for every route, so removing the FIRST
+        # occurrence proves nothing; drop the one inside a realtime location
+        i = conf.index("location ^~ /api/v2/telemetry/batch/x")
+        j = conf.index("proxy_hide_header Via;", i)
+        broken = conf[:j] + conf[j + len("proxy_hide_header Via;"):]
+        self.assertTrue(httpnorm.check(broken))
+
+    def test_boot_runs_the_check(self):
+        boot = open(os.path.join(ROOT, "runtime", "boot.sh"), encoding="utf-8").read()
+        self.assertIn("httpnorm.check(", boot)
+        self.assertIn("httpnorm.describe()", boot)
+
+
 class TestLinkPath(unittest.TestCase):
     """The per-deploy URL shape: fresh, coherent, never a shared template."""
 
@@ -164,7 +338,10 @@ class TestWebProfile(unittest.TestCase):
             self.assertIn("web", cfg)
             self.assertEqual(exports["WAVE_HSTS"], cfg["web"]["headers"]["hsts"])
             self.assertEqual(exports["WAVE_XFO"], cfg["web"]["headers"]["xfo"])
-            self.assertEqual(exports["WAVE_TLS_MIN"], cfg["web"]["tls"]["min_version"])
+            # the TLS version window now comes from wave/tlsfp.py (the handshake
+            # shape), which wins over the older web/tls value when both exist
+            self.assertEqual(exports["WAVE_TLS_MIN"], cfg["tlsfp"]["tls_min"])
+            self.assertEqual(exports["WAVE_TLS_MAX"], cfg["tlsfp"]["tls_max"])
 
 
 class TestTiming(unittest.TestCase):
@@ -174,7 +351,9 @@ class TestTiming(unittest.TestCase):
         from wave import timing
         t = timing.Timing(median_ms=0, burst_every=6, quiet=(2.0, 2.0))
         ds = [t.next_delay() for _ in range(8)]
-        self.assertAlmostEqual(ds[5], 1.0)  # capped: never hold a worker over a second
+        # the quiet window is meant to be seconds long (that is the point of a
+        # page-load rhythm), so it is not clamped down to one second any more
+        self.assertAlmostEqual(ds[5], 2.0)
         self.assertEqual(ds[0], 0.0)
 
     def test_quiet_window_lands_on_the_burst_every_nth_answer(self):

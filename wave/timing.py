@@ -57,6 +57,24 @@ def _persona_burst():
     return _DEFAULT_QUIET
 
 
+def _edge_or_persona_quiet():
+    """The quiet window this install's edge profile chose.
+
+    identity.py exports WAVE_EDGE_QUIET_LO/HI, already narrowed to the
+    product's own family (a chat app pauses 1.5-6 s, a media product 4-16 s).
+    When they are absent the persona tuple is the fallback, so a helper that
+    runs without the identity still gets a sensible rhythm.
+    """
+    try:
+        lo = float(os.environ.get("WAVE_EDGE_QUIET_LO") or 0)
+        hi = float(os.environ.get("WAVE_EDGE_QUIET_HI") or 0)
+        if 0.2 <= lo < hi <= 40:
+            return lo, hi
+    except (TypeError, ValueError):
+        pass
+    return _persona_burst()
+
+
 class Timing:
     """One process-wide answer rhythm (thread-safe counter)."""
 
@@ -83,12 +101,15 @@ class Timing:
                         (os.environ.get("WAVE_API_SIGMA") or _DEFAULT_SIGMA),
                         _DEFAULT_SIGMA, 0.05, 1.0)
         try:
-            _q = tuple(quiet) if quiet else _persona_burst()
+            _q = tuple(quiet) if quiet else _edge_or_persona_quiet()
         except TypeError:
-            _q = _persona_burst()
+            _q = _edge_or_persona_quiet()
         if len(_q) < 2:             # a 1-tuple used to raise IndexError here
-            _q = _persona_burst()
-        _lo, _hi = _f(_q[0], 0.2, 0, 1.0), _f(_q[1], 0.8, 0, 1.0)
+            _q = _edge_or_persona_quiet()
+        # a quiet window is SECONDS (1.5-16 s for a real product). It used to be
+        # clamped to 0..1 s, so the "page load then pause" rhythm was in practice
+        # a few hundred milliseconds; the cap is the answer ceiling below.
+        _lo, _hi = _f(_q[0], 2.0, 0.2, 20.0), _f(_q[1], 8.0, 0.2, 40.0)
         self.quiet = (min(_lo, _hi), max(_lo, _hi))
         self.burst_every = int(_f(burst_every if burst_every is not None else
                                   (os.environ.get("WAVE_API_BURSTY") or
@@ -118,7 +139,9 @@ class Timing:
             # a burst ends every N answers: the reader is looking at the page
             if self.burst_every > 0 and n % self.burst_every == 0:
                 d += self._rnd.uniform(self.quiet[0], self.quiet[1])
-        return min(d, 1.0)   # never hold a gate worker longer than a second
+        # a quiet window is intentional and may run several seconds; the
+        # ceiling only stops a pathological value from parking a worker forever
+        return min(d, max(1.0, self.quiet[1]))
 
     def sleep(self):
         d = self.next_delay()

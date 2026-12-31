@@ -25,12 +25,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from wave.config import wave_env  # noqa: E402
 from wave.crypto import write_private  # noqa: E402
-from wave.personas import PERSONAS  # noqa: E402
+from wave.personas import PERSONAS, traffic_of  # noqa: E402
 from wave import linkpath  # noqa: E402
 from wave import webprofile  # noqa: E402
 from wave import transport as _transport  # noqa: E402
 from wave import healing as _healing  # noqa: E402
 from wave import adminshape as _adminshape  # noqa: E402
+from wave import edge as _edge  # noqa: E402
+from wave import tlsfp as _tlsfp  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -73,15 +75,25 @@ def fresh():
     # still override it.
     env_panel = (wave_env("PANEL_PATH_DEFAULT") or "").strip()
     panel = env_panel if (env_panel and PANEL_RE.match(env_panel)) else f"{secrets.choice(PANEL_PREFIXES)}/{h(16)}"
+    # The persona is picked first: its size_bias decides the behaviour family, and
+    # every per-deploy module below is narrowed by that family. Two installs of
+    # the same persona stay different, but none of them can contradict itself.
+    _site = secrets.randbelow(SITES)
+    _tp = traffic_of(PERSONAS[_site])
+    _ep = _edge.profile(_tp)
     cfg = {
         "version": 2,
         "panel": panel,
+        "edge": _ep,
         # per-deploy web-edge fingerprint: the security header set (HSTS max-age,
         # CSP directives, Permissions-Policy features, X-Frame-Options) and the
         # VPS TLS policy. Same shape every restart, new for every deploy.
-        "web": webprofile.fresh(),
+        # per-deploy TLS handshake shape (wave/tlsfp.py): cipher order, curves,
+        # session tickets, OCSP stapling and the version window
+        "tlsfp": _tlsfp.fresh(),
+        "web": webprofile.fresh(edge=_ep),
         # per-deploy WS / HTTPUpgrade transport shape (wave/transport.py)
-        "transport": _transport.fresh(),
+        "transport": _transport.fresh(edge=_ep),
         # per-deploy self-healing policy (wave/healing.py)
         "healing": _healing.fresh(),
         # per-deploy admin/console shape (wave/adminshape.py)
@@ -91,7 +103,7 @@ def fresh():
         # alone opens the console and a leaked one does not replay the other.
         "key": h(24),
         "sig": h(24),
-        "site": secrets.randbelow(SITES),
+        "site": _site,
     }
     if legacy:
         b = "/cdn/" + (legacy_id if 8 <= len(legacy_id) <= 64 else "wave")
@@ -131,6 +143,37 @@ def _nested(c, *keys):
             return {}
         cur = cur.get(k)
     return cur if isinstance(cur, dict) else {}
+
+
+def _valid_edge(c):
+    e = c.get("edge") if isinstance(c.get("edge"), dict) else {}
+    # an identity written by the double-nesting version is unwrapped below
+    if isinstance(e.get("edge"), dict):
+        e = e["edge"]
+    return bool(e.get("family") in _edge.FAMILIES
+                and re.fullmatch(r"\d{1,5}-\d{1,5}", str(e.get("padding", "")))
+                and _int_in(e.get("heartbeat"), 10, 120)
+                and _int_in(e.get("keepalive"), 30, 1200)
+                and isinstance(e.get("quiet"), list) and len(e["quiet"]) == 2
+                and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in e["quiet"])
+                and 0.5 <= e["quiet"][0] <= e["quiet"][1] <= 40
+                and _int_in(e.get("burst_every"), 3, 12)
+                and _int_in(e.get("latency_ms"), 20, 150))
+
+
+def _valid_tlsfp(c):
+    t = c.get("tlsfp") if isinstance(c.get("tlsfp"), dict) else {}
+    if not t:
+        return False
+    suites = str(t.get("ciphers", "")).split(":")
+    curves = str(t.get("curves", "")).split(":")
+    return bool(len(suites) >= 3 and all(re.fullmatch(r"[A-Za-z0-9_\-]+", x) for x in suites)
+                and len(curves) >= 2 and all(re.fullmatch(r"[A-Za-z0-9]+", x) for x in curves)
+                and isinstance(t.get("session_tickets"), bool)
+                and isinstance(t.get("ocsp_staple"), bool)
+                and t.get("tls_min") in ("tls1.2", "tls1.3")
+                and t.get("tls_max") in ("tls1.2", "tls1.3")
+                and t["tls_min"] <= t["tls_max"])
 
 
 def _valid_web(c):
@@ -247,14 +290,22 @@ changed = False
 # used to pass validation and then export shared defaults forever, and a
 # corrupt value (ws_keepalive idle "x;evil", reuse lo>hi, nginx_backoff
 # "evil") was exported verbatim into boot.sh / nginx / xray config.
+if not _valid_edge(cfg):
+    # an install from before the edge profile: derive it from its own persona, so
+    # the values are coherent with the site it already shows
+    cfg["edge"] = _edge.fresh(traffic_of(PERSONAS[cfg.get("site", 0) % SITES]))
+    changed = True
+if not _valid_tlsfp(cfg):
+    cfg["tlsfp"] = _tlsfp.fresh()
+    changed = True
 if not _valid_web(cfg):
-    cfg["web"] = webprofile.fresh()
+    cfg["web"] = webprofile.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
     changed = True
 if isinstance(cfg.get("transport"), dict) and isinstance(cfg["transport"].get("transport"), dict):
     cfg["transport"] = cfg["transport"]["transport"]
     changed = True
 if not _valid_transport(cfg):
-    cfg["transport"] = _transport.fresh()
+    cfg["transport"] = _transport.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
     changed = True
 if not _valid_healing(cfg):
     cfg["healing"] = _healing.fresh()
@@ -373,13 +424,28 @@ env = {
     "WAVE_SITE_NAME": persona["name"],
     "WAVE_LEGACY": "1" if cfg.get("legacy") else "0",
     "WAVE_PATH_SHAPE": cfg.get("shape", ""),
+    "WAVE_EDGE_FAMILY": str((cfg.get("edge") or {}).get("family") or ""),
+    "WAVE_EDGE_PADDING": str((cfg.get("edge") or {}).get("padding") or ""),
+    "WAVE_EDGE_HEARTBEAT": str((cfg.get("edge") or {}).get("heartbeat") or ""),
+    "WAVE_EDGE_KEEPALIVE": str((cfg.get("edge") or {}).get("keepalive") or ""),
+    "WAVE_EDGE_BURST_EVERY": str((cfg.get("edge") or {}).get("burst_every") or ""),
+    "WAVE_EDGE_LATENCY_MS": str((cfg.get("edge") or {}).get("latency_ms") or ""),
+    "WAVE_EDGE_QUIET_LO": str(((cfg.get("edge") or {}).get("quiet") or ["", ""])[0]),
+    "WAVE_EDGE_QUIET_HI": str(((cfg.get("edge") or {}).get("quiet") or ["", ""])[1]),
     "WAVE_HSTS": (cfg.get("web") or {}).get("headers", {}).get("hsts", "max-age=31536000; includeSubDomains"),
     "WAVE_CSP": (cfg.get("web") or {}).get("headers", {}).get("csp", ""),
     "WAVE_XFO": (cfg.get("web") or {}).get("headers", {}).get("xfo", "SAMEORIGIN"),
     "WAVE_PERMISSIONS": (cfg.get("web") or {}).get("headers", {}).get("permissions", ""),
     "WAVE_TLS_PROTOCOLS": (cfg.get("web") or {}).get("tls", {}).get("protocols", "h1 h2"),
     "WAVE_TLS_KEYTYPE": (cfg.get("web") or {}).get("tls", {}).get("key_type", "p256"),
-    "WAVE_TLS_MIN": (cfg.get("web") or {}).get("tls", {}).get("min_version", "tls1.2"),
+    "WAVE_TLS_MIN": (cfg.get("tlsfp") or {}).get("tls_min")
+                          or (cfg.get("web") or {}).get("tls", {}).get("min_version", "tls1.2"),
+    "WAVE_TLS_MAX": (cfg.get("tlsfp") or {}).get("tls_max", "tls1.3"),
+    "WAVE_TLS_CIPHERS": (cfg.get("tlsfp") or {}).get("ciphers", ""),
+    "WAVE_TLS_CURVES": (cfg.get("tlsfp") or {}).get("curves", ""),
+    "WAVE_TLS_TICKETS": "1" if (cfg.get("tlsfp") or {}).get("session_tickets", True) else "0",
+    "WAVE_TLS_OCSP": "1" if (cfg.get("tlsfp") or {}).get("ocsp_staple", True) else "0",
+    "WAVE_TLS_TAG": (cfg.get("tlsfp") or {}).get("tag", ""),
     "WAVE_API_LATENCY_MS": str((cfg.get("web") or {}).get("timing", {}).get("median_ms", 55)),
     "WAVE_API_SIGMA": str((cfg.get("web") or {}).get("timing", {}).get("sigma", 0.45)),
     "WAVE_API_BURST_EVERY": str((cfg.get("web") or {}).get("timing", {}).get("burst_every", 6)),

@@ -403,6 +403,18 @@ for k, v in rep.items():
 left = re.findall(r"__[A-Z_]+__", t)
 if left:
     raise SystemExit(f"[start] nginx template has unknown placeholders: {left}")
+# the realtime header contract (wave/httpnorm.py): every XHTTP route must answer
+# with the browser-fetch header set and must not let an upstream identity header
+# through. A route added later without those lines would otherwise ship silently.
+try:
+    from wave import httpnorm
+    _p = httpnorm.check(t)
+    if _p:
+        print("[start] WARNING: realtime header contract broken: " + "; ".join(_p[:4]), flush=True)
+    else:
+        print("[start] " + httpnorm.describe(), flush=True)
+except Exception as e:
+    print(f"[start] note: header contract check skipped ({e})", flush=True)
 open("/etc/nginx/conf.d/marzban.conf", "w", encoding="utf-8").write(t)
 PY
 # old WAVE v12 paths: only open on an upgraded legacy install (WAVE_OLD_PATHS=0 closes them)
@@ -544,10 +556,37 @@ NGX
   # differ, so the handshake a probe sees is not identical across deployments
   _TSELF="${_KEYTYPE}"
   if [ "${WAVE_TLS_MIN:-tls1.2}" = "tls1.3" ]; then _TMIN="tls1.3"; else _TMIN="tls1.2"; fi
+  _TMAX="${WAVE_TLS_MAX:-tls1.3}"; [ "$_TMAX" = "tls1.2" ] && [ "$_TMIN" = "tls1.3" ] && _TMIN="tls1.2"
+  # per-deploy handshake shape (wave/tlsfp.py): the cipher order, the curves and
+  # the session-ticket setting differ between installs. wave/tlsfp.py already
+  # emits Go's cipher names (the only ones Caddy accepts); a value that is not
+  # exactly one of those names would make Caddy refuse the whole config, so a
+  # malformed list is dropped and Caddy's own default stands.
+  _CTLS="${WAVE_TLS_CIPHERS:-}"
+  case "$_CTLS" in
+    *[!A-Za-z0-9_:]*) _CTLS="" ;;                     # junk -> default
+    *) ;;
+  esac
+  if [ -n "$_CTLS" ]; then
+    case "$_CTLS" in
+      *TLS_ECDHE_*|TLS_RSA_*) ;;                      # a Go cipher name -> keep
+      *) _CTLS="" ;;                                  # OpenSSL-style -> default
+    esac
+  fi
+  _CURVES="${WAVE_TLS_CURVES:-X25519:P-256}"
+  case "$_CURVES" in *[!A-Za-z0-9:-]*) _CURVES="X25519:P-256:P-384";; esac
+  # Go/Caddy spell the curves in lower case with underscores: X25519 -> x25519,
+  # P-256 -> p256, P-384 -> p384
+  _CURVES="$(printf '%s' "$_CURVES" | sed 's/X25519/x25519/g; s/P-256/p256/g; s/P-384/p384/g')"
+  _TICKETS=""
+  [ "${WAVE_TLS_TICKETS:-1}" = "0" ] && _TICKETS="
+      session_tickets disabled"
   if [ "$WAVE_TLS_SELF" = "1" ]; then
     TLS_LINE="tls internal {
       key_type ${_KEYTYPE}
-      protocols ${_TMIN} tls1.3
+      protocols ${_TMIN} ${_TMAX}
+      curves ${_CURVES}${_TICKETS}${_CTLS:+
+      cipher_suites ${_CTLS}}
     }"
   else
     TLS_LINE="tls {
@@ -555,7 +594,9 @@ NGX
         disable_http_challenge
       }
       key_type ${_KEYTYPE}
-      protocols ${_TMIN} tls1.3
+      protocols ${_TMIN} ${_TMAX}
+      curves ${_CURVES}${_TICKETS}${_CTLS:+
+      cipher_suites ${_CTLS}}
     }"
   fi
   # HTTP/3 (QUIC): off by default; WAVE_HTTP3=1 advertises h3 and lets Caddy bind
