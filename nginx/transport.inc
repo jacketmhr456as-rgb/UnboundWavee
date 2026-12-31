@@ -10,8 +10,10 @@ proxy_hide_header Server;
 proxy_hide_header X-Powered-By;
 proxy_hide_header X-Backend-Server;
 proxy_hide_header X-Runtime;
+proxy_hide_header Via;
 proxy_intercept_errors on;      # a probe to this path gets the website's own 404 page, not the core's empty 404
 client_max_body_size 0;
 client_body_buffer_size 256k;
+proxy_connect_timeout 5s;
 proxy_read_timeout 1d;
 proxy_send_timeout 1d;
