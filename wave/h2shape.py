@@ -57,7 +57,11 @@ def shape(seed=None, edge=None):
     """One per-deploy HTTP/2 and connection shape."""
     seed = seed if seed is not None else secrets.token_hex(16)
     fam = (edge or {}).get("family")
-    keepalive = int((edge or {}).get("keepalive") or 180)
+    try:
+        keepalive = int((edge or {}).get("keepalive") or 180)
+    except (TypeError, ValueError):
+        keepalive = 180
+    keepalive = max(30, min(3600, keepalive))
     # a bulk product keeps sockets far longer; a chat-like one drops them sooner
     if fam == "bulk":
         keepalive = max(keepalive, 600)
@@ -84,11 +88,16 @@ def valid(s):
     """A shape a running nginx accepts (used by the identity repair path)."""
     if not isinstance(s, dict):
         return False
-    return bool(isinstance(s.get("h2_streams"), int) and 16 <= s["h2_streams"] <= 1024
-                and isinstance(s.get("h2_initial_window"), int) and 65535 <= s["h2_initial_window"] <= 262144
-                and s.get("h2_frame") in (16384, 32768)
-                and isinstance(s.get("upstream_keepalive"), int) and 8 <= s["upstream_keepalive"] <= 512
-                and isinstance(s.get("keepalive_requests"), int) and 1000 <= s["keepalive_requests"] <= 1000000
-                and isinstance(s.get("keepalive_timeout"), int) and 30 <= s["keepalive_timeout"] <= 3600
-                and isinstance(s.get("header_buffers"), str)
-                and isinstance(s.get("header_order"), list) and len(s["header_order"]) == 6)
+    def _int(v, lo, hi):
+        return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+    return bool(_int(s.get("h2_streams"), 16, 1024)
+                and _int(s.get("h2_initial_window"), 65535, 262144)
+                and _int(s.get("h2_frame"), 16384, 32768) and s["h2_frame"] in (16384, 32768)
+                and _int(s.get("upstream_keepalive"), 8, 512)
+                and _int(s.get("keepalive_requests"), 1000, 1000000)
+                and _int(s.get("keepalive_timeout"), 30, 3600)
+                # header_buffers is templated into an nginx directive: only
+                # the drawn shapes may pass, not any string
+                and s.get("header_buffers") in HEADER_BUFFERS
+                and isinstance(s.get("header_order"), list)
+                and tuple(s["header_order"]) in HEADER_ORDERS)
