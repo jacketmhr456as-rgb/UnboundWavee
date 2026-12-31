@@ -129,13 +129,26 @@ def family_for(size_bias, seed=None):
 
 def clamp(family, field, value):
     """Clamp one numeric value into the family's allowed range."""
-    lo, hi = FAMILY_RANGES[family][field]
+    rng = FAMILY_RANGES.get(family, FAMILY_RANGES["medium"]).get(field)
+    if rng is None:
+        return value
+    lo, hi = rng
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return lo
+    if value != value or value in (float("inf"), float("-inf")):
+        return lo
     return max(lo, min(hi, value))
 
 
 def clamp_window(family, field, window):
     """Clamp a "lo-hi" string into the family's range, keeping a valid window."""
-    lo, hi = FAMILY_RANGES[family][field]
+    # same fallback as clamp(): an unknown family/field raised KeyError here
+    rng = FAMILY_RANGES.get(family, FAMILY_RANGES["medium"]).get(field)
+    if rng is None:
+        return str(window)
+    lo, hi = rng
     try:
         a, b = (int(x) for x in str(window).split("-")[:2])
     except Exception:
@@ -144,7 +157,9 @@ def clamp_window(family, field, window):
         a, b = b, a
     a, b = max(lo, min(hi, a)), max(lo, min(hi, b))
     if a >= b:
-        b = min(hi, a + 1)
+        # a window clamped entirely above the family range landed on hi-hi,
+        # which downstream (Xray padding) rejects as an empty window
+        a, b = hi - 1, hi
     return f"{a}-{b}"
 
 
@@ -157,12 +172,16 @@ def profile(persona, seed=None):
     """
     seed = seed if seed is not None else secrets.token_hex(16)
     r = _R(seed)
-    fam = family_for((persona or {}).get("size_bias", "medium"), seed)
-    t = (persona or {})
+    if not isinstance(persona, dict):
+        persona = {}        # a non-dict persona raised AttributeError on .get
+    fam = family_for(persona.get("size_bias", "medium"), seed)
+    t = persona
     padding = clamp_window(fam, "padding", t.get("padding") or "100-800")
-    quiet = t.get("burst") or (2.0, 8.0)
-    qlo = clamp(fam, "quiet", float(quiet[3])) if len(quiet) >= 5 else FAMILY_RANGES[fam]["quiet"][0]
-    qhi = clamp(fam, "quiet", float(quiet[4])) if len(quiet) >= 5 else FAMILY_RANGES[fam]["quiet"][1]
+    quiet = t.get("burst")
+    if not isinstance(quiet, (list, tuple)) or len(quiet) < 5:
+        quiet = (0, 0, 0, 2.0, 8.0)
+    qlo = clamp(fam, "quiet", quiet[3])
+    qhi = clamp(fam, "quiet", quiet[4])
     if qlo >= qhi:
         qlo, qhi = FAMILY_RANGES[fam]["quiet"]
     burst_every = clamp(fam, "burst_every", int(t.get("heartbeat") or 6) if False else FAMILY_RANGES[fam]["burst_every"][0])
