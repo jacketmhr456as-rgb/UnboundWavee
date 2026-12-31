@@ -484,6 +484,75 @@ class TestCacheShape(unittest.TestCase):
             self.assertEqual(exports["WAVE_FEED_TTL"], str(cfg["cacheshape"]["feed_ttl"]))
 
 
+class TestCrawlerCredibility(unittest.TestCase):
+    """What a search engine checks before it treats a site as real."""
+
+    def test_robots_is_valid_and_names_the_sitemap(self):
+        from wave import crawlshape
+        sh = crawlshape.shape("s1")
+        body = crawlshape.robots_txt(sh, "example.com", ["/login/"])
+        self.assertTrue(body.startswith("User-agent: *"))
+        self.assertIn("Sitemap: https://example.com/sitemap.xml", body)
+        # never point a scanner at the console or a config path
+        self.assertNotIn("/api/v2/", body)
+
+    def test_robots_policy_varies(self):
+        from wave import crawlshape
+        bodies = {crawlshape.robots_txt(crawlshape.shape(), "e.com", ["/login/"]) for _ in range(20)}
+        self.assertGreater(len(bodies), 1)
+
+    def test_shape_is_valid_and_stable(self):
+        from wave import crawlshape
+        self.assertTrue(crawlshape.valid(crawlshape.shape("s1")))
+        self.assertEqual(crawlshape.shape("s1"), crawlshape.shape("s1"))
+        bad = crawlshape.shape("s1")
+        bad["security_valid_days"] = 1
+        self.assertFalse(crawlshape.valid(bad))
+
+    def test_site_builder_reads_the_identity_values(self):
+        """A fresh draw inside site.py would contradict what identity stored."""
+        src = open(os.path.join(ROOT, "wave", "site.py"), encoding="utf-8").read()
+        self.assertIn("WAVE_CHANGEFREQ", src)
+        self.assertIn("WAVE_SECURITY_DAYS", src)
+        self.assertIn("WAVE_ROBOTS_", src)
+
+    def test_generated_files_carry_the_shape(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, WAVE_CHANGEFREQ="daily", WAVE_ROBOTS_BOTS="1",
+                       WAVE_SECURITY_DAYS="180")
+            r = run([PY, os.path.join("wave", "site.py"), d, "0", "example.com"], cwd=ROOT, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            sm = open(os.path.join(d, "sitemap.xml"), encoding="utf-8").read()
+            self.assertIn("<changefreq>daily</changefreq>", sm)
+            self.assertIn("<priority>", sm)
+            rb = open(os.path.join(d, "robots.txt"), encoding="utf-8").read()
+            self.assertIn("GPTBot", rb)
+            sec = open(os.path.join(d, ".well-known", "security.txt"), encoding="utf-8").read()
+            self.assertIn("Canonical: https://example.com/.well-known/security.txt", sec)
+            # the Expires must be in the future, which is what a crawler checks
+            import re as _re
+            import time as _t
+            exp = _re.search(r"Expires: (\S+)", sec).group(1)
+            self.assertGreater(exp, _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime()))
+
+    def test_identity_stores_and_exports_it(self):
+        import tempfile
+        import shlex
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as r:
+            env = dict(os.environ, WAVE_DATA_DIR=d, WAVE_RUN_DIR=r)
+            p = run([PY, os.path.join("wave", "identity.py")], cwd=ROOT, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            exports = {}
+            for line in p.stdout.splitlines():
+                if line.startswith("export "):
+                    k, _, v = line[7:].partition("=")
+                    exports[k] = shlex.split(v)[0] if v else ""
+            cfg = json.load(open(os.path.join(d, "wave_identity.json")))
+            self.assertIn("crawlshape", cfg)
+            self.assertEqual(exports["WAVE_CHANGEFREQ"], cfg["crawlshape"]["changefreq"])
+
+
 class TestIdentityStability(unittest.TestCase):
     """A restart must never rewrite the identity: every path, cookie and shape
     a user was handed depends on it staying byte-identical."""

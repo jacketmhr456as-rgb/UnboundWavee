@@ -39,6 +39,7 @@ from wave import h2shape as _h2shape  # noqa: E402
 from wave import lifecycle as _lifecycle  # noqa: E402
 from wave import txshape as _txshape  # noqa: E402
 from wave import cacheshape as _cacheshape  # noqa: E402
+from wave import crawlshape as _crawlshape  # noqa: E402
 
 D = wave_env("DATA_DIR", "/var/lib/marzban")
 F = D + "/wave_identity.json"
@@ -127,6 +128,8 @@ def fresh():
         # per-deploy web-edge fingerprint: the security header set (HSTS max-age,
         # CSP directives, Permissions-Policy features, X-Frame-Options) and the
         # VPS TLS policy. Same shape every restart, new for every deploy.
+        # crawler-facing posture: robots policy, changefreq, security.txt
+        "crawlshape": _crawlshape.fresh(edge=_ep),
         # cache and ETag realism for the site assets (wave/cacheshape.py)
         "cacheshape": _cacheshape.fresh(edge=_ep),
         # fingerprint / fragment variety the share-link builder may use
@@ -237,6 +240,10 @@ def _valid_edge(c):
                 and 0.5 <= e["quiet"][0] <= e["quiet"][1] <= 40
                 and _int_in(e.get("burst_every"), 3, 12)
                 and _int_in(e.get("latency_ms"), 20, 150))
+
+
+def _valid_crawlshape(c):
+    return _crawlshape.valid(c.get("crawlshape"))
 
 
 def _valid_cacheshape(c):
@@ -433,6 +440,9 @@ if not _valid_edge(cfg):
 # the subscription and the x/s endpoints are ^~ prefix locations, so a beacon
 # path equal to one of those coexists with it (exact match wins for the
 # beacon URI, the prefix still serves everything under it)
+if not _valid_crawlshape(cfg):
+    cfg["crawlshape"] = _crawlshape.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
+    changed = True
 if not _valid_cacheshape(cfg):
     cfg["cacheshape"] = _cacheshape.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
     changed = True
@@ -714,6 +724,11 @@ env = {
     "WAVE_TLS_OCSP": "1" if (cfg.get("tlsfp") or {}).get("ocsp_staple", True) else "0",
     "WAVE_TLS_TAG": (cfg.get("tlsfp") or {}).get("tag", ""),
     "WAVE_BEACON_PATH": (cfg.get("beacon") or {}).get("path", "/api/v1/events"),
+    "WAVE_ROBOTS_ALLOW": "1" if (cfg.get("crawlshape") or {}).get("robots_allow_all", True) else "0",
+    "WAVE_ROBOTS_DISALLOW": "1" if (cfg.get("crawlshape") or {}).get("robots_disallow_common", True) else "0",
+    "WAVE_ROBOTS_BOTS": "1" if (cfg.get("crawlshape") or {}).get("robots_named_bots", False) else "0",
+    "WAVE_CHANGEFREQ": (cfg.get("crawlshape") or {}).get("changefreq", "weekly"),
+    "WAVE_SECURITY_DAYS": str((cfg.get("crawlshape") or {}).get("security_valid_days", 365)),
     "WAVE_ASSET_CACHE": _cacheshape.asset_cache_header(cfg.get("cacheshape") or {}),
     "WAVE_FEED_TTL": str((cfg.get("cacheshape") or {}).get("feed_ttl", 86400)),
     "WAVE_ETAG": (cfg.get("cacheshape") or {}).get("etag", "on"),

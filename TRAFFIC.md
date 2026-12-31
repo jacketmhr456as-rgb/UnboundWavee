@@ -44,6 +44,23 @@ restart, and is exported as `WAVE_EDGE_*` for the runtime helpers.
 One persona is picked per install (`wave/identity.py`, kept in the volume), and
 everything is derived from it:
 
+## Crawler credibility (per deploy)
+
+A search engine does not judge a site by its looks; it checks a short list that a
+placeholder fails and a real product passes. `wave/crawlshape.py` draws the values
+behind that list, and `wave/site.py` writes them out:
+
+- the `robots.txt` policy (permissive / common disallows / minimal) and whether
+  the AI crawlers are named — the file never lists a config path, because it is
+  public and would point a scanner at the console
+- the `changefreq` every sitemap entry carries
+- how far in the future the `security.txt` `Expires` sits (a crawler checks that
+  it is in the future, so a hard-coded year eventually fails)
+
+The site builder reads the stored identity values rather than drawing its own —
+a second random draw would contradict what `identity.py` saved and change the
+files on every restart.
+
 ## Cache and ETag posture (per deploy)
 
 `wave/cacheshape.py` draws the values a cache-aware probe reads from the site's
