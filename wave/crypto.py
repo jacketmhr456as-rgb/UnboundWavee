@@ -31,6 +31,9 @@ def key_from(env_name="BUNDLE_KEY", key_file="bundle.key"):
     # whitespace from a copy-paste must not silently change the key
     k = (os.environ.get(env_name) or "").strip()
     if not k:
+        # a bytes/Path key_file: os.path.join(str, bytes) raised TypeError
+        # when the first location missed, instead of trying the second
+        key_file = os.fsdecode(os.fspath(key_file))
         for p in (key_file, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", key_file)):
             try:
                 with open(p, encoding="utf-8") as fh:
@@ -43,6 +46,9 @@ def key_from(env_name="BUNDLE_KEY", key_file="bundle.key"):
 
 
 def _xor(data, key, nonce):
+    # bytes-like key/nonce/data (bytearray/memoryview) must not change the
+    # result or raise on concatenation: bytearray key + bytes nonce did
+    data, key, nonce = bytes(data), bytes(key), bytes(nonce)
     out = bytearray(len(data))
     for i in range(0, len(data), 32):
         ks = hashlib.sha256(key + nonce + (i // 32).to_bytes(4, "big")).digest()
@@ -73,6 +79,12 @@ def decrypt(body, key, allow_legacy=None):
     """
     if allow_legacy is None:
         allow_legacy = os.environ.get("BUNDLE_ALLOW_LEGACY", "") == "1"
+    # a memoryview/bytearray body sliced/compares unlike bytes (a memoryview
+    # ENC2 bundle was refused as "not ENC2"); normalise bytes-like input,
+    # refuse anything else instead of returning it as legacy plaintext
+    if not isinstance(body, (bytes, bytearray, memoryview)):
+        raise ValueError("bundle body is not bytes")
+    body, key = bytes(body), bytes(key)
     if body[:4] == MAGIC:
         if len(body) < 4 + 16 + 32:
             raise ValueError("bundle is truncated (shorter than an ENC2 header + tag)")
@@ -104,7 +116,9 @@ def write_private(path, data, mode=0o600):
     """
     import os as _os
     import secrets as _secrets
-    p = str(path)
+    # str(b"/run/wave/x") is "b'/run/wave/x'" — a bytes path silently wrote
+    # the secret into a relative directory literally named "b'" instead
+    p = _os.fsdecode(_os.fspath(path))
     d = _os.path.dirname(p) or "."
     _os.makedirs(d, exist_ok=True)
     # A predictable "<path>.tmp" could be pre-created (a directory, or a symlink
