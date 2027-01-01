@@ -56,9 +56,15 @@ def _u32(*parts):
 def shape(seed=None, edge=None):
     """One per-deploy HTTP/2 and connection shape."""
     seed = seed if seed is not None else secrets.token_hex(16)
-    fam = (edge or {}).get("family")
+    if not isinstance(edge, dict):
+        edge = {}          # a non-dict edge raised AttributeError on .get
+    fam = edge.get("family")
+    _ka = edge.get("keepalive")
     try:
-        keepalive = int((edge or {}).get("keepalive") or 180)
+        # True is not the number 1 in a stored profile (cf. edge.clamp)
+        keepalive = 180 if isinstance(_ka, bool) else int(_ka or 180)
+    except OverflowError:
+        keepalive = 3600 if _ka > 0 else 30   # int(inf) raises OverflowError
     except (TypeError, ValueError):
         keepalive = 180
     keepalive = max(30, min(3600, keepalive))
