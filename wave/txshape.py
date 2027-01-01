@@ -62,11 +62,16 @@ def fragment_for(seed, index):
 def shape(seed=None):
     """The stored per-deploy form."""
     seed = seed if seed is not None else secrets.token_hex(16)
+    # the hint must satisfy valid() below: seed[:8] verbatim made a short,
+    # uppercase or non-string seed ("abc", 12345678) produce a stored form
+    # identity judged damaged and redrew, losing the per-deploy draw
+    hint = seed[:8] if isinstance(seed, str) and re.fullmatch(r"[0-9a-f]{8,}", seed) \
+        else hashlib.sha256(str(seed).encode()).hexdigest()[:8]
     return {
         "fingerprints": list(FINGERPRINTS),
         "fragments": list(FRAGMENTS),
         "locked_fp": LOCKED_FP,
-        "seed_hint": seed[:8],
+        "seed_hint": hint,
     }
 
 
@@ -79,8 +84,9 @@ def valid(s):
     if not isinstance(s, dict):
         return False
     return bool(
-        isinstance(s.get("fingerprints"), list)
-        and set(s["fingerprints"]) == set(FINGERPRINTS)
+        # exact list, not set equality: a duplicated spelling passed and
+        # skewed every later draw from the stored pool
+        s.get("fingerprints") == list(FINGERPRINTS)
         and s.get("fragments") == list(FRAGMENTS)
         and s.get("locked_fp") == LOCKED_FP
         # the seed hint is the per-deploy draw route_sync reads; an empty or
