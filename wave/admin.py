@@ -30,7 +30,10 @@ except UnicodeEncodeError:
 # "password: <pw>" on one line, so a newline in it corrupts that record
 # (and cannot be typed into the panel's single-line password field anyway)
 _PW_OK = bool(ENV_P) and not (len(ENV_P) < 8 or _pw_bytes > 72 or ENV_P.strip() != ENV_P
-                              or "\n" in ENV_P or "\r" in ENV_P)
+                              or "\n" in ENV_P or "\r" in ENV_P or "\x00" in ENV_P)
+# (the NUL check matches wave/api/account.py: bcrypt stops at NUL, so the
+# rest of such a password would not count — an env value cannot carry one
+# today, but the stated "one rule" must not drift if the source changes)
 if ENV_P and not _PW_OK:
     print("[admin] WARNING: the configured admin password does not meet the policy "
           "(8-72 characters, no leading/trailing spaces) -> a random one is used instead", flush=True)
