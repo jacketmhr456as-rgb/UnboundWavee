@@ -69,7 +69,24 @@ while [ $# -gt 0 ]; do
       # the documented `install.sh restore file.tgz` never actually ran.
       CMD="$1"; shift
       if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then ARG="$1"; shift; fi;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0;;
+    -h|--help)
+      # embedded, not re-read from $0: under the documented
+      # `bash <(curl ...)` form $0 is /dev/fd/63, already consumed by the
+      # time this runs, so `sed -n ... "$0"` printed nothing (or errored)
+      cat <<'EOF'
+UnboundWavee one-command installer for any Linux server with Docker (or where Docker can be installed).
+
+  bash <(curl -fsSL https://raw.githubusercontent.com/jacketmhr456as-rgb/UnboundWavee/main/install.sh)
+  bash install.sh --port 443                    # VPS mode, one open port (default)
+  bash install.sh --port 2096 --domain my.site  # another port / your own domain
+  bash install.sh --mode edge --port 8080 --domain x.example.com   # a platform already gives HTTPS in front of the port
+  bash install.sh ... --panel-path /my/long/secret/path --admin-user me --admin-pass 'strong pass'   # fixed, permanent login
+  bash install.sh --http3                       # also advertise HTTP/3 (QUIC) in VPS mode
+  bash install.sh info | logs | update | restart | uninstall
+  bash install.sh backup  [file.tgz]            # pull the newest verified set off the server
+  bash install.sh restore <file.tgz>            # put a set back (asks first, keeps a safety copy)
+EOF
+      exit 0;;
     *) die "unknown option: $1";;
   esac
 done
@@ -632,9 +649,23 @@ $SUDO docker compose version >/dev/null 2>&1 \
   || die "the Docker Compose plugin is missing: install docker-compose-plugin (or Docker Desktop) and re-run"
 command -v git >/dev/null 2>&1 || { say "installing git"; ($SUDO apt-get update -qq && $SUDO apt-get install -y -qq git) || ($SUDO dnf install -y git) || ($SUDO yum install -y git) || die "install git first"; }
 
-# the port must be free (an older UnboundWavee on it is fine)
-if command -v ss >/dev/null 2>&1 && $SUDO ss -ltnH "sport = :$PORT" | grep -q . && ! $SUDO docker ps --format '{{.Names}}' | grep -Eq '^unboundwave$'; then
-  die "port $PORT is already used on this server: $($SUDO ss -ltnpH "sport = :$PORT" | head -1)"
+# the port must be free (an older UnboundWavee ON THIS PORT is fine: compose
+# recreates it. A container merely named unboundwave publishing some other
+# port used to wave this check through, and the install then died inside
+# `docker compose up` with a raw bind error instead of this message.)
+_uw_publishes() {  # $1 = tcp|udp: does the running unboundwave publish $PORT/$1?
+  $SUDO docker inspect \
+    -f '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{$p}} {{.HostIp}}:{{.HostPort}}{{"\n"}}{{end}}{{end}}' \
+    unboundwave 2>/dev/null | grep -Eq "/$1 [^ ]*:$PORT\$"
+}
+if command -v ss >/dev/null 2>&1 && $SUDO ss -ltnH "sport = :$PORT" | grep -q . && ! _uw_publishes tcp; then
+  die "port $PORT/tcp is already used on this server: $($SUDO ss -ltnpH "sport = :$PORT" | head -1)"
+fi
+# --http3 also binds $PORT/udp (QUIC, via the compose override written
+# below): only the TCP listener was checked, so a UDP occupant surfaced as
+# a compose bind failure after .env and the override were already written
+if [ -n "$HTTP3" ] && command -v ss >/dev/null 2>&1 && $SUDO ss -lunH "sport = :$PORT" | grep -q . && ! _uw_publishes udp; then
+  die "port $PORT/udp is already used on this server (needed for --http3): $($SUDO ss -lunpH "sport = :$PORT" | head -1)"
 fi
 
 if [ -d "$DIR/.git" ]; then
