@@ -43,7 +43,7 @@ def _u32(*parts):
 def shape(seed=None, edge=None):
     """One per-deploy cache/ETag shape."""
     seed = seed if seed is not None else secrets.token_hex(16)
-    fam = (edge or {}).get("family")
+    fam = edge.get("family") if isinstance(edge, dict) else None
     ttl = ASSET_TTL[_u32(seed, "ttl") % len(ASSET_TTL)]
     immutable = ASSET_IMMUTABLE[_u32(seed, "imm") % len(ASSET_IMMUTABLE)]
     # a CDN-like product ships long-lived immutable assets; a chat-like one keeps
@@ -90,6 +90,6 @@ def asset_cache_header(s):
     if not isinstance(ttl, int) or isinstance(ttl, bool) or not 3600 <= ttl <= 31536000:
         ttl = 2592000
     cc = "public, max-age=%d" % ttl
-    if s.get("asset_immutable"):
+    if s.get("asset_immutable") is True:   # the string "false" is truthy
         cc += ", immutable"
     return cc
