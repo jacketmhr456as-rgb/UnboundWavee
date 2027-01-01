@@ -336,13 +336,16 @@ status = f"""<section class="sec"><div class="w"><h1>System status</h1><p><span 
 <p class="mut">Last checked <span id="st"></span></p></div></section>"""
 nf = f'<section class="sec"><div class="w"><h1>404</h1><p class="mut">{NF_LEAD}</p><p><a class="btn g" href="/">{NF_BACK}</a></p></div></section>'
 
+# method="post" on both forms: the JS intercepts the submit, but with JS
+# off/blocked a form defaults to GET and the named password field would land
+# in the URL (browser history, access logs)
 login = f"""<section class="sec"><div class="w form"><h1>{H1_SIGNIN}</h1><p class="mut">{SIGNIN_LEAD.format(n=N)}</p>
-<form id="lf" data-k="in" autocomplete="on"><label>Email<input type="email" name="email" required autocomplete="username"></label>
+<form id="lf" data-k="in" method="post" autocomplete="on"><label>Email<input type="email" name="email" required autocomplete="username"></label>
 <label>Password<input type="password" name="password" required autocomplete="current-password"></label><div class="err" id="er"></div>
 <button class="btn f" type="submit">{SUBMIT_SIGNIN}</button></form>
 <p class="mut mt">New here? <a href="/signup/">Create an account</a> &middot; <a href="/login/">Forgot password?</a></p></div></section>"""
 signup = f"""<section class="sec"><div class="w form"><h1>{SIGNUP_H1.format(n=N)}</h1><p class="mut">{SIGNUP_LEAD.format(n=N)}</p>
-<form id="lf" data-k="up"><label>Work email<input type="email" name="email" required></label><label>Password<input type="password" name="password" minlength="8" required></label>
+<form id="lf" data-k="up" method="post"><label>Work email<input type="email" name="email" required></label><label>Password<input type="password" name="password" minlength="8" required></label>
 <div class="err" id="er"></div><button class="btn f" type="submit">{SIGNUP_CTA}</button></form></div></section>"""
 CH = [("Faster reconnects on mobile networks", "Sessions now resume in under a second after a network change."), ("HTTP/2 chunked uploads", "Large transfers are split and sent in parallel."),
       ("New regions", "Two more edge locations in Europe."), ("Dark mode", "The dashboard follows your system theme."), ("Audit log export", "Download a CSV of every workspace event.")]
