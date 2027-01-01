@@ -423,8 +423,9 @@ PERSONAS = [
 def pick(index, domain=""):
     """Deterministic persona for an install: same index -> same persona, forever."""
     try:
-        i = int(index)
-    except (TypeError, ValueError):
+        # bool is not persona 1, and int(float("inf")) raises OverflowError
+        i = 0 if isinstance(index, bool) else int(index)
+    except (TypeError, ValueError, OverflowError):
         i = 0
     return PERSONAS[i % len(PERSONAS)]
 
@@ -440,10 +441,17 @@ def traffic_of(persona):
     t = copy.deepcopy(raw) if isinstance(raw, dict) else {}
     if not isinstance(t.get("xmux"), dict) or not t["xmux"] or not all(
             isinstance(k, str) and isinstance(v, (str, int, float))
-            and not isinstance(v, bool) for k, v in t["xmux"].items()):
+            and not isinstance(v, bool)
+            # a numeric xmux value lands in the share-link JSON: inf/nan
+            # serialised as bare Infinity/NaN, which the client rejects
+            and (isinstance(v, str) or 0 <= v < float("inf"))
+            for k, v in t["xmux"].items()):
         t.pop("xmux", None)         # present-but-wrong-type/empty gets the fallback too
     if not isinstance(t.get("headers"), dict) or not t["headers"] or not all(
             isinstance(k, str) and isinstance(v, str)
+            # header text is written into response headers: a CR/LF in a
+            # name or value is response splitting, an empty name is invalid
+            and k and all(c not in k + v for c in "\r\n")
             for k, v in t["headers"].items()):
         t.pop("headers", None)
     _ka = t.get("tcp_keepalive")
@@ -469,15 +477,21 @@ def traffic_of(persona):
     import re as _re
     _pad = _re.fullmatch(r"(\d{1,5})-(\d{1,5})", t["padding"]) \
         if isinstance(t.get("padding"), str) else None
-    if "padding" in t and not (_pad and 0 < int(_pad.group(1)) < int(_pad.group(2))):
+    # hi capped at 10000 like every other padding validator (identity,
+    # transport): "1-99999" passed here and reached the config builders
+    if "padding" in t and not (_pad and 0 < int(_pad.group(1)) < int(_pad.group(2)) <= 10000):
         t.pop("padding", None)
     for _k in ("heartbeat", "keepalive", "max_conn"):
         _v = t.get(_k)
         if _k in t and not (isinstance(_v, (int, float))
                             and not isinstance(_v, bool) and 0 < _v < float("inf")):
             t.pop(_k, None)
-    for _k in ("cache", "etag", "transport"):
-        if _k in t and not isinstance(t[_k], str):
+    # allowlists, not just str: a bogus cache/etag/transport string passed
+    # through to the site/config builders, which each had to guess a fallback
+    for _k, _allowed in (("cache", ("public", "mixed", "no-store")),
+                         ("etag", ("strong", "weak")),
+                         ("transport", ("ws", "xhttp"))):
+        if _k in t and t[_k] not in _allowed:
             t.pop(_k, None)
     t.setdefault("xmux", {"maxConcurrency": "4-8", "cMaxReuseTimes": "16-32", "hMaxRequestTimes": "120-300",
                           "hMaxReusableSecs": "600-1200", "hKeepAlivePeriod": 60})
