@@ -31,7 +31,7 @@
   function tfetch(url, opts, ms) {
     opts = opts || {}; var c = null, tm = null;
     try { if (window.AbortController) { c = new AbortController(); opts.signal = c.signal; } } catch (e) {}
-    var p = fetch(url, opts);
+    var p; try { p = fetch(url, opts); } catch (e) { return Promise.reject(e); }   /* callers always get a promise, never a synchronous throw */
     var lim = new Promise(function (_, rej) { tm = setTimeout(function () { try { c && c.abort(); } catch (e) {} rej(new Error("timeout")); }, ms || 20000); });
     return Promise.race([p, lim]).then(function (r) { clearTimeout(tm); return r; }, function (e) { clearTimeout(tm); throw e; });
   }
@@ -83,7 +83,11 @@
     return tfetch(path, { method: method, headers: h, body: b }).then(function (r) {
       return r.text().then(function (x) {
         var j = null; try { j = JSON.parse(x); } catch (e) {}
-        if (!r.ok) throw new Error((j && (j.detail && (j.detail.msg || j.detail))) || ("HTTP " + r.status));
+        if (!r.ok) { var d = j && j.detail, dm = "";
+          if (typeof d === "string") dm = d;
+          else if (Array.isArray(d)) dm = d.map(function (x) { return (x && x.msg) || ""; }).filter(Boolean).join("; ");
+          else if (d && typeof d === "object") dm = d.msg || d.message || d.code || d.error || "";
+          throw new Error(dm || ("HTTP " + r.status)); }   /* FastAPI detail is often an object/list, not a string */
         return j;
       });
     });
@@ -857,7 +861,12 @@
       var dleft = edit ? (r.expire ? Math.max(0, daysLeft(r.expire)) : 0) : 30;
       var fd = fieldEl("jr-d", rt("days"), dleft, "number", "", " jr-full");
       var help = fd.querySelector(".jr-help"), din = fd.querySelector("input");
-      var showDate = function () { var n = parseInt(din.value, 10) || 0; help.textContent = rt("zero") + " · " + (n > 0 ? rt("expire") + ": " + dTxt(Math.floor(Date.now() / 1000) + n * 86400) : rt("never")); };
+      var showDate = function () { var n = parseInt(din.value, 10) || 0;
+        /* untouched days keep the exact stored expiry on save (see below), so
+           an expired panel must not read "never" while it stays expired */
+        var kept = edit && r.expire && din.value.trim() === String(dleft);
+        help.textContent = rt("zero") + " · " + (kept ? rt("expire") + ": " + dTxt(r.expire)
+          : n > 0 ? rt("expire") + ": " + dTxt(Math.floor(Date.now() / 1000) + n * 86400) : rt("never")); };
       din.oninput = showDate; showDate();
       var chips = document.createElement("div"); chips.className = "jr-chips";
       [30, 60, 90, 180, 365, 0].forEach(function (n) { var c = f.btn(n ? String(n) : "∞", "secondary"); c.classList.add("jr-chip"); c.onclick = function () { din.value = n; showDate(); }; chips.appendChild(c); });
@@ -1094,12 +1103,16 @@
   var ME = { tok: null, info: null, wait: null };
   function me() {
     var tk = token();
-    if (!tk) { ME.tok = null; ME.info = null; return Promise.resolve(null); }
+    if (!tk) { ME.tok = null; ME.info = null; ME.wait = null; return Promise.resolve(null); }
     if (ME.tok === tk && ME.info) return Promise.resolve(ME.info);
     if (ME.tok === tk && ME.wait) return ME.wait;
     ME.tok = tk;
-    ME.wait = aizReq("GET", "/wave-api/me").then(function (m) { ME.info = m; ME.wait = null; subDomSave(m); return m; },
-      function () { ME.wait = null; ME.info = null; return api("GET", "/api/admin").then(function (a) { ME.info = { sudo: !!(a && a.is_sudo), reseller: false }; return ME.info; }, function () { return null; }); });
+    /* a slow answer for the previous login must not overwrite the new
+       login's role (or its stored subscription domain) */
+    var mine = function () { return ME.tok === tk; };
+    ME.wait = aizReq("GET", "/wave-api/me").then(function (m) { if (mine()) { ME.info = m; ME.wait = null; subDomSave(m); } return m; },
+      function () { if (mine()) { ME.wait = null; ME.info = null; }
+        return api("GET", "/api/admin").then(function (a) { var info = { sudo: !!(a && a.is_sudo), reseller: false }; if (mine()) ME.info = info; return info; }, function () { return null; }); });
     return ME.wait;
   }
   // small native-looking toast (same look as the panel's Chakra toasts)
