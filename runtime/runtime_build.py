@@ -195,9 +195,12 @@ def _range_shift(rng, factor, add=1):
     real client could use. Everything stays inside 1..100000.
     """
     try:
-        lo, hi = (int(x) for x in str(rng or "").split("-")[:2])
+        _parts = str(rng or "").split("-")
+        if len(_parts) != 2:
+            raise ValueError(rng)
+        lo, hi = (int(x) for x in _parts)
     except (TypeError, ValueError):
-        return rng
+        return rng   # junk in, junk out; _xmux_clean keeps junk from reaching here
     if lo > hi:
         lo, hi = hi, lo
     lo = max(1, min(100000, int(lo * factor)))
@@ -214,15 +217,41 @@ def _scale_window(win, lo_f, hi_f):
     the same ceiling the XPAD clamp below applies: a scaled window past it made
     Xray refuse the config and the fallback dropped BOTH XHTTP inbounds)."""
     try:
-        lo, hi = (int(x) for x in str(win or "").split("-")[:2])
+        _parts = str(win or "").split("-")
+        if len(_parts) != 2:
+            raise ValueError(win)
+        lo, hi = (int(x) for x in _parts)
     except (TypeError, ValueError):
-        return win
+        return win   # junk in, junk out; XPAD is validated before it reaches here
     lo = max(20, min(10000, int(lo * lo_f)))
     hi = max(20, min(10000, int(hi * hi_f)))
     if lo >= hi:
         hi = min(10000, lo + 40)
         lo = max(20, hi - 40)
     return f"{lo}-{hi}"
+
+
+def _xmux_clean(xmux, preset):
+    """Persona xmux, field by field: only validated values reach Xray.
+
+    The dict used to be copied verbatim, so one malformed field (a string
+    where a range belongs, a negative/huge number, a nested dict) made Xray
+    refuse the whole config and the xray-test fallback dropped BOTH XHTTP
+    inbounds instead of just repairing that field. Unknown keys are dropped
+    for the same reason."""
+    out = dict(preset)
+    if isinstance(xmux, dict):
+        for k in ("maxConcurrency", "cMaxReuseTimes", "hMaxRequestTimes", "hMaxReusableSecs"):
+            v = xmux.get(k)
+            if isinstance(v, str) and re.fullmatch(r"\d{1,6}-\d{1,6}", v):
+                lo, hi = (int(x) for x in v.split("-"))
+                if lo <= hi <= 100000:
+                    out[k] = v
+        v = xmux.get("hKeepAlivePeriod")
+        if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 3600:
+            out["hKeepAlivePeriod"] = v
+    out["maxConnections"] = 0
+    return out
 
 
 extra = []
@@ -281,7 +310,7 @@ if os.environ.get("WAVE_FAST", "1") != "0":
         # browser-like multiplexing: a few requests at a time over ONE warm HTTP/2 connection,
         # shape picked per install so two servers never look identical
         _xmux = (_persona or {}).get("xmux")
-        XMUX = dict(_xmux) if isinstance(_xmux, dict) and _xmux else dict(XMUX_PRESETS[_seed % len(XMUX_PRESETS)]); XMUX["maxConnections"] = 0
+        XMUX = _xmux_clean(_xmux, XMUX_PRESETS[_seed % len(XMUX_PRESETS)])
         # Burst shape: a real product page opens a handful of streams at once and
         # then goes quiet. Deriving the concurrency range from the persona's
         # request mix keeps that "page load, pause, page load" rhythm instead of a
