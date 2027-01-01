@@ -25,6 +25,13 @@ def render(tpl_path=None, **over):
     unknown = sorted(set(over) - known)
     if unknown:  # a typo'd override would silently render the default instead
         raise TypeError("unknown render override(s): " + ", ".join(unknown))
+    bad_type = sorted(k for k, v in over.items() if not isinstance(v, str))
+    if bad_type:  # values are spliced into the config text verbatim
+        raise TypeError("render override(s) must be str: " + ", ".join(bad_type))
+    # the cookie name is spliced into a $cookie_<name> variable as well as a
+    # Set-Cookie header, so anything but a plain token renders invalid nginx
+    if not re.fullmatch(r"[A-Za-z0-9_]+", over.get("cookie", "wave_k")):
+        raise ValueError("cookie override must be [A-Za-z0-9_]+")
     tpl_path = tpl_path or os.path.join(ROOT, "runtime", "nginx.tpl")
     with open(tpl_path, encoding="utf-8") as fh:
         t = fh.read()
