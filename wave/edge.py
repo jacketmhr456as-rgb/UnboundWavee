@@ -127,9 +127,17 @@ def family_for(size_bias, seed=None):
     return base
 
 
+def _range(family, field):
+    # an unhashable family/field (a list from a damaged stored profile)
+    # raised TypeError on dict.get instead of falling back to medium
+    fam = FAMILY_RANGES.get(family, FAMILY_RANGES["medium"]) \
+        if isinstance(family, str) else FAMILY_RANGES["medium"]
+    return fam.get(field) if isinstance(field, str) else None
+
+
 def clamp(family, field, value):
     """Clamp one numeric value into the family's allowed range."""
-    rng = FAMILY_RANGES.get(family, FAMILY_RANGES["medium"]).get(field)
+    rng = _range(family, field)
     if rng is None:
         return value
     lo, hi = rng
@@ -137,17 +145,23 @@ def clamp(family, field, value):
         return lo          # True is not the number 1 in a stored profile
     try:
         value = float(value)
+    except OverflowError:
+        # a huge int (10**400 from a damaged profile) is past the ceiling,
+        # not a parse failure: clamp it to the end it actually overshoots
+        return hi if value > 0 else lo
     except (TypeError, ValueError):
         return lo
-    if value != value or value in (float("inf"), float("-inf")):
+    if value != value:
         return lo
+    # +/-inf clamp to hi/lo through max/min; returning lo for +inf put a
+    # ceiling value at the floor (and reset the quiet window in profile())
     return max(lo, min(hi, value))
 
 
 def clamp_window(family, field, window):
     """Clamp a "lo-hi" string into the family's range, keeping a valid window."""
     # same fallback as clamp(): an unknown family/field raised KeyError here
-    rng = FAMILY_RANGES.get(family, FAMILY_RANGES["medium"]).get(field)
+    rng = _range(family, field)
     if rng is None:
         return str(window)
     lo, hi = rng
