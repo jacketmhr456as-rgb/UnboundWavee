@@ -67,7 +67,7 @@ def shape(seed=None, edge=None):
     }
     # the edge family narrows the cache hint: a bulk or heavy product caches more,
     # a chat-like one revalidates every time
-    fam = (edge or {}).get("family")
+    fam = edge.get("family") if isinstance(edge, dict) else None
     if fam in ("bulk", "heavy"):
         out["page_cache"] = "public, max-age=60"
         out["crawler_cache"] = "public, max-age=86400"
