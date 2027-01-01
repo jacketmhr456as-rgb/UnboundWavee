@@ -114,8 +114,8 @@ def timing(seed=None, edge=None):
         for key, lo, hi in (("latency_ms", 20, 150), ("burst_every", 3, 12)):
             try:
                 v = int(edge[key])
-            except (KeyError, TypeError, ValueError):
-                continue
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue        # int(float("inf")) raises OverflowError
             if lo <= v <= hi:
                 tm["median_ms" if key == "latency_ms" else "burst_every"] = v
         q = edge.get("quiet")
