@@ -3556,5 +3556,40 @@ class TestPass4Jan1(unittest.TestCase):
         self.assertIn("node --check web/donate-config.js", wf)
 
 
+class TestPass5Jan1(unittest.TestCase):
+    """Fifth pass (web/, tests/): modal focus traps, the numbered-config
+    badge, a stale identity answer after re-login, and render validation."""
+
+    def read(self, *parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_donate_sheet_traps_tab_and_drag_starts_at_the_header(self):
+        don = self.read("web", "donate.html")
+        self.assertIn('t.closest(".grab,.shh")', don)      # not while selecting manual-copy text
+        self.assertIn("aria-modal: Tab stays inside the sheet", don)
+        self.assertIn("a text-only button must not throw", don)
+
+    def test_sub_sheet_traps_tab_and_badge_matches_config_number(self):
+        sub = self.read("web", "sub.tpl.html")
+        self.assertIn("aria-modal: Tab stays inside the sheet", sub)
+        # operator order must not renumber: badge = the config's own number
+        self.assertIn('(i < 9 ? "0" : "") + (i + 1)', sub)
+
+    def test_wave_identity_answer_cannot_clobber_a_new_login(self):
+        wv = self.read("web", "wave.js")
+        self.assertIn("var mine = function () { return ME.tok === tk; };", wv)
+        self.assertIn("FastAPI detail is often an object/list", wv)
+        self.assertIn("an expired panel must not read", wv)
+
+    def test_render_nginx_validates_override_values(self):
+        import render_nginx
+        with self.assertRaises(TypeError):
+            render_nginx.render(loginrate=16)              # must be str, not int
+        with self.assertRaises(ValueError):
+            render_nginx.render(cookie="wave-k; evil")     # spliced into $cookie_<name>
+        self.assertIn("$cookie_wave_k", render_nginx.render())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
