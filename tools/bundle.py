@@ -14,6 +14,7 @@ import gzip
 import json
 import os
 import sys
+import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
@@ -54,8 +55,12 @@ for _f in FILES:
 # default and ship a bundle anyone can open, while the operator believes
 # their key is in force. hydrate.py refuses the same shape at load time;
 # refuse it here too, at build time. (No key file at all is the documented
-# public-key build and stays allowed.)
-if not os.environ.get("BUNDLE_KEY"):
+# public-key build and stays allowed.) The env check is on the STRIPPED
+# value, matching key_from(): a whitespace-only BUNDLE_KEY ("  " from a
+# deploy panel) is "not set" there and falls through to bundle.key/default,
+# so testing the raw value let it bypass this guard entirely — an empty
+# bundle.key next to it shipped a public-key bundle without a word.
+if not (os.environ.get("BUNDLE_KEY") or "").strip():
     for _p in ("bundle.key", os.path.join(_ROOT, "bundle.key")):
         if os.path.lexists(_p):
             try:
@@ -73,6 +78,21 @@ wrapped = "\n".join(enc[i:i + 76] for i in range(0, len(enc), 76)) + "\n"
 
 out = os.path.join(OUT, "bundle.dat")
 os.makedirs(OUT, exist_ok=True)   # the Dockerfile builder passes /src/out, which does not exist yet
-with open(out, "w", encoding="ascii") as fh:
-    fh.write(wrapped)
+# atomic write (temp file in the same directory + os.replace): writing
+# bundle.dat in place truncated the previous good bundle first, so a
+# failure or kill mid-write left a corrupt bundle where a working one was
+fd, _tmp = tempfile.mkstemp(dir=OUT, prefix=".bundle-", suffix=".tmp")
+try:
+    os.fchmod(fd, 0o644)   # mkstemp is 0600; bundle.dat was world-readable before
+    with os.fdopen(fd, "w", encoding="ascii") as fh:
+        fh.write(wrapped)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(_tmp, out)
+except BaseException:
+    try:
+        os.unlink(_tmp)
+    except OSError:
+        pass
+    raise
 print(f"bundled {len(FILES)} files -> {out} ({len(wrapped)} bytes, ENC2)")
