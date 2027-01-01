@@ -250,7 +250,10 @@ def daily_backup():
     import sqlite3, shutil, json as _json
     db = "/var/lib/marzban/db.sqlite3"
     if not os.path.exists(db):
-        return
+        # False, not a silent success: --backup-now exited 0 and install.sh
+        # pulled a stale set believing a fresh one had just been written
+        print("[doctor] backup: panel database missing -> no set written", flush=True)
+        return False
     os.makedirs(BK_DIR, mode=0o700, exist_ok=True)
     try:
         os.chmod(BK_DIR, 0o700)          # the set holds the admin file and the Reality key
@@ -350,6 +353,7 @@ def daily_backup():
         shutil.rmtree(setdir, ignore_errors=True)
         raise
     print(f"[doctor] backup set {stamp}: {len(manifest['files'])} files, verified", flush=True)
+    return True
 
 
 def token():
@@ -490,7 +494,8 @@ def watch():
         # daily backup (first one 10 minutes after start)
         if time.time() - last_backup > BK_EVERY and loop >= 40:
             try:
-                daily_backup()
+                if not daily_backup():
+                    raise RuntimeError("no backup set written (database missing)")
                 last_backup = time.time()
             except Exception as e:
                 log(f"backup failed: {e}")
@@ -514,8 +519,12 @@ def watch():
             sub_heal()
         if os.path.exists(DON_G):
             don_heal()
-        # panel
-        if http_ok(API + DASH):
+        # panel. panel_ok is this loop's truth; panel_fail is only the
+        # counter, and resetting it after a kill attempt used to read as
+        # "panel healthy" below (status showed panel up, and the xray fix
+        # ran against a panel that had just been killed)
+        panel_ok = http_ok(API + DASH)
+        if panel_ok:
             panel_fail = 0
         else:
             panel_fail += 1
@@ -550,7 +559,7 @@ def watch():
         if deep:
             deep_fail = deep_fail + 1 if hs_down else 0
         xray_fail = xray_fail + 1 if port_down else 0
-        if panel_fail == 0 and (xray_fail >= 2 or deep_fail >= 2):
+        if panel_ok and (xray_fail >= 2 or deep_fail >= 2):
             if fix_xray(f"xray inbounds down {down}"):
                 xray_fail = deep_fail = 0
         # RAM: restart Xray gently before memory runs out (at most once every 15 min)
@@ -562,7 +571,7 @@ def watch():
         except Exception as e:
             log(f"ram check failed: {e}")
         # live status for /wave-status
-        parts = {"nginx": up(PORTS["nginx"]), "panel": panel_fail == 0, "subscription page": sub_ok() if os.path.exists(SUB_G) else True}
+        parts = {"nginx": up(PORTS["nginx"]), "panel": panel_ok, "subscription page": sub_ok() if os.path.exists(SUB_G) else True}
         for n in WS_PATHS:
             # an inbound tag colliding with a service name gets its own key,
             # it must not overwrite the nginx/panel status above
@@ -575,8 +584,7 @@ if __name__ == "__main__":
     _args = sys.argv[1:]
     if _args == ["--backup-now"]:
         # one-shot: `install.sh backup` asks for a fresh set before pulling it
-        daily_backup()
-        raise SystemExit(0)
+        raise SystemExit(0 if daily_backup() else 1)
     if _args:
         # an unknown argument used to fall through into the watch loop, so a
         # typo'd one-shot silently started a SECOND watchdog
