@@ -15,6 +15,7 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,18 @@ GB = 1073741824
 PANEL = "http://127.0.0.1:8000"
 SYSTEM = "wave-system"
 MIN_CAPACITY = 10
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+# loopback panel: never through an env proxy (the bearer token would transit
+# it) and never follow a redirect away from the panel (urllib would re-send
+# the Authorization header to whatever host Location names). who() used the
+# default opener, unlike every other panel caller in this service.
+_PANEL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
 class StoreBroken(Exception):
@@ -125,8 +138,44 @@ def rs_state(m, now=None):
     return "active"
 
 
+def login_block_state(name):
+    """The state blocking this name's login ("disabled"/"expired"), else None.
+
+    An orphan record for an admin since promoted to sudo (the watcher prunes
+    it within 30s) must not lock the owner out. Raises StoreBroken when the
+    register cannot be read: a login check must fail closed, never wave a
+    disabled reseller through because the file hiccuped."""
+    d = rs_load()
+    if name not in d:
+        return None
+    st = rs_state(rs_meta(d, name))
+    if st == "active":
+        return None
+    try:
+        GetDB, Admin, User = _db()
+        with GetDB() as db:
+            a = db.query(Admin).filter(Admin.username == name).first()
+        if a is not None and a.is_sudo:
+            return None
+    except Exception:
+        pass        # cannot tell: the register block stands
+    return st
+
+
 def now_naive():
     return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+
+
+def _created_ts(a):
+    """Admin.created_at as a unix time. The panel stores naive UTC, so
+    .timestamp() on it read the value as server-local time and shifted the
+    displayed creation time by the container's UTC offset."""
+    dt = getattr(a, "created_at", None)
+    if not isinstance(dt, datetime):
+        return 0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp())
 
 
 _who_cache = {}
@@ -163,7 +212,7 @@ def who(auth):
             raise Unknown("admin lookup unavailable (cached)")
         return hit[1]
     try:
-        with urllib.request.urlopen(urllib.request.Request(PANEL + "/api/admin", headers={"Authorization": auth}), timeout=8) as r:
+        with _PANEL_OPENER.open(urllib.request.Request(PANEL + "/api/admin", headers={"Authorization": auth}), timeout=8) as r:
             a = json.loads(r.read(65536))
         res = {"username": a.get("username"), "is_sudo": bool(a.get("is_sudo"))} \
             if isinstance(a, dict) and a.get("username") else None
@@ -235,7 +284,7 @@ def rs_list(caller):
                 # gate covered it, or a restored older file): give it the default limits
                 # now, so no listing ever shows — or leaves — an unbounded account
                 d[a.username] = {"enabled": True, "burned": 0,
-                                 "created": int(a.created_at.timestamp()) if getattr(a, "created_at", None) else int(time.time()),
+                                 "created": _created_ts(a) or int(time.time()),
                                  "by": caller.get("username"), "killed": False, "adopted": True,
                                  "max_users": DEFAULT_MAX_USERS, "quota": DEFAULT_QUOTA_GB * GB}
                 rs_log(d, a.username, caller.get("username") or "system", "adopt-unmetered")
@@ -247,7 +296,7 @@ def rs_list(caller):
                         "state": rs_state(m), "max_users": m["max_users"], "quota": m["quota"],
                         "expire": m["expire"], "note": m["note"], "domain": m["domain"], "users": u["users"],
                         "used": u["used"], "charge": u["charge"] + m["burned"],
-                        "created": m["created"] or int(a.created_at.timestamp()) if getattr(a, "created_at", None) else m["created"]})
+                        "created": m["created"] or _created_ts(a)})
         if dirty:
             rs_save(d)
     out.sort(key=lambda x: x["username"].lower())
@@ -286,7 +335,15 @@ def rs_clean(body, creating):
         f["title"] = str(body.get("title") or "").strip()[:40]
     if has("expire"):
         exp = body.get("expire")
-        f["expire"] = int(num("expire", 0, 4102444800)) if exp not in (None, "") else 0
+        if exp in (None, ""):
+            f["expire"] = 0
+        else:
+            ev = num("expire", 0, 4102444800)
+            if ev % 1:
+                # int() truncating 0.5 to 0 read as "never expires": a
+                # fractional expiry must be refused, like max_users/add_days
+                raise ValueError("bad_number")
+            f["expire"] = int(ev)
     if has("domain"):
         from wave.api.account import clean_domain
         f["domain"] = clean_domain(body.get("domain"))
@@ -338,9 +395,13 @@ def rs_create(caller, body):
         rs_log(d, nu, caller["username"], "create")
         rs_save(d)
         try:
-            # password_reset_at=now: a token issued to a deleted admin of the
-            # same name must not come back to life on the recreated row
-            extra = {"password_reset_at": now_naive()} if hasattr(Admin, "password_reset_at") else {}
+            # password_reset_at one second ahead: a token issued to a deleted
+            # admin of the same name must not come back to life on the
+            # recreated row. Plain "now" left the same-second case alive —
+            # JWT iat has one-second granularity, so a token minted in the
+            # creation second compared equal, not older. The new reseller's
+            # own first login simply has to land after that second.
+            extra = {"password_reset_at": now_naive() + timedelta(seconds=1)} if hasattr(Admin, "password_reset_at") else {}
             db.add(Admin(username=nu, hashed_password=hashed, is_sudo=False, **extra))
             db.commit()
         except Exception:
@@ -554,7 +615,9 @@ def rs_me(caller):
         if not a.is_sudo and a.username != SYSTEM and a.username not in d:
             adopt(a.username, by=caller["username"])   # same defaults the gate would apply
             d = rs_load()
-        m = rs_meta(d, a.username)
+        # an orphan record for a now-sudo admin must not report the owner as
+        # a disabled/limited reseller (login and account change ignore it too)
+        m = rs_meta({}, a.username) if a.is_sudo else rs_meta(d, a.username)
         u = usage_of(db, a)
     return 200, {"ok": True, "username": a.username, "sudo": bool(a.is_sudo),
                  "reseller": (not a.is_sudo) and a.username in d,
@@ -668,6 +731,13 @@ def rs_watch():
                         print(f"[reseller] pruned orphan register record for sudo '{name}'", flush=True)
                     else:
                         m = rs_meta(d, name)
+                        if rs_state(m) == "active" and m["killed"]:
+                            # a stale killed flag on an active panel (record
+                            # edited/renewed outside update/charge) would
+                            # pre-empt the session kill at the NEXT expiry:
+                            # the loop below only kills when killed is unset
+                            d[name]["killed"] = False
+                            dirty = True
                         if rs_state(m) != "active":
                             # check the users even when killed is already set: an
                             # update/charge that disabled the panel used to set
@@ -1014,21 +1084,9 @@ def gate_check(method, path, auth, body, want_ws=False, content_type=None):
             name = _names[0]
         except Exception:
             name = ""
-        d = rs_load()
-        if name in d:
-            st = rs_state(rs_meta(d, name))
-            if st != "active":
-                # an orphan record for an admin since promoted to sudo (the
-                # watcher prunes it within 30s) must not lock the owner out
-                try:
-                    GetDB, Admin, User = _db()
-                    with GetDB() as db:
-                        a = db.query(Admin).filter(Admin.username == name).first()
-                    if a is not None and a.is_sudo:
-                        return None
-                except Exception:
-                    pass        # cannot tell: the register block stands
-                return 403, MSG[st]
+        st = login_block_state(name)
+        if st:
+            return 403, MSG[st]
         return None
     try:
         r = reseller_of(auth)
@@ -1047,9 +1105,11 @@ def gate_check(method, path, auth, body, want_ws=False, content_type=None):
         except Exception as e:
             print(f"[gate] adopt failed for '{name}': {e}", flush=True)
             return 503, MSG["unknown"]
-    # a disabled or expired reseller cannot write anything, on any current or future route
+    # a disabled or expired reseller cannot write anything, on any current or
+    # future route. HEAD is not a dashboard read either: it was waved through
+    # like GET, so a still-live token could probe panel routes after disable.
     st = rs_state(m)
-    if st != "active" and method not in ("GET", "HEAD"):
+    if st != "active" and method != "GET":
         return 403, MSG[st]
     # Bulk and "next plan" shortcuts would hand out capacity without charging it;
     # any user creation or edit that reaches here (not one of the explicitly gated
@@ -1212,10 +1272,6 @@ def gate_check(method, path, auth, body, want_ws=False, content_type=None):
             if charge + new > m["quota"]:
                 return 403, MSG["quota"].format(left=size_txt(max(0, m["quota"] - charge)))
             return None
-        try:
-            new = int(float(data.get("data_limit") or 0))
-        except (TypeError, ValueError, OverflowError):
-            return None                               # not a number: the panel shows its own validation error
         if is_active_next:
             # A "next plan" is charged by the allowance that plan will grant — a
             # number this gate cannot see and cannot verify. Taking a data_limit
@@ -1224,7 +1280,15 @@ def gate_check(method, path, auth, body, want_ws=False, content_type=None):
             # check with a tiny number and get a large plan. With no trustworthy
             # number to charge against, the route stays closed for a capped
             # reseller; the main admin can grant the next plan from the panel.
+            # This must come BEFORE parsing data_limit below: an unparseable
+            # value ("abc", NaN) returned "allowed" there, and the panel —
+            # which ignores the body on this route — applied the stored plan
+            # with no quota check at all.
             return 403, MSG["next_needs_quota"]
+        try:
+            new = int(float(data.get("data_limit") or 0))
+        except (TypeError, ValueError, OverflowError):
+            return None                               # not a number: the panel shows its own validation error
         if new <= 0 and cur is not None and "data_limit" not in data:
             # the edit does not touch the limit (reset / status flip / hold):
             # charge the row's existing limit, which is the fresh allowance
