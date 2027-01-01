@@ -154,6 +154,10 @@ MIRRORS = [d for d in dict.fromkeys(x.lower() for x in _list("WAVE_EXTRA_DOMAINS
 HAS_RAILWAY_DOMAIN = bool(DOMAIN)
 
 _NOS = {}
+# allocation order = subscription order (same rank runtime_build.py sorts the
+# inbounds by), so the numbers read 1..N top to bottom in the subscription
+_TAG_RANK = {LOCKED_TAG: 0, REALITY_TAG: 1, "VLESS HTTPUPGRADE": 2, "VMESS XHTTP": 3,
+             "VMESS XHTTP SU": 4, "VLESS WS": 5, "TROJAN WS": 6, "VMESS WS": 7}
 def name(route, tag):
     # numbered names: UnboundWavee 1, UnboundWavee 2, ... one number per route.
     # Only relay/mirror labels repeat across inbounds, so only they are keyed by
@@ -425,7 +429,9 @@ def ours(tag, lst):
         return False
     p = {(PATHS.get(tag) or "").split("?")[0], OLD_PATHS.get(tag, "")} - {""}
     pre = tuple(r + " ✦ " for r in (LOCKED_REMARK,) + OLD_REMARKS)
-    num = _re.compile(r"^(?:{0}) ?\d{{1,3}}$".format("|".join(_re.escape(x) for x in (LOCKED_REMARK,) + OLD_REMARKS)))
+    # \d+, not \d{1,3}: with enough relay/mirror routes name() passes 999, and
+    # a capped pattern stopped recognising our own hosts, leaving them stale
+    num = _re.compile(r"^(?:{0}) ?\d+$".format("|".join(_re.escape(x) for x in (LOCKED_REMARK,) + OLD_REMARKS)))
     def named(h):
         r = str(h.get("remark") or "")
         return h.get("remark") in OLD_AUTO | OLD_NAMES | {LOCKED_REMARK} | set(OLD_REMARKS) or r.startswith(pre) or bool(num.match(r))
@@ -491,7 +497,13 @@ while True:
         AVAILABLE = {t for t in hosts if t in PATHS}
         changed = False
         changed_tags = set()
-        for tag, lst in hosts.items():
+        # renumber from scratch every round, in subscription order: a number
+        # kept from an earlier round (an inbound that appeared late, a relay
+        # route that moved transport, a list the operator took over) left a
+        # permanent gap in the published UnboundWavee 1..N sequence
+        _NOS.clear()
+        for tag in sorted(hosts, key=lambda t: (_TAG_RANK.get(t, 50), t)):
+            lst = hosts[tag]
             # Reality routes need no web domain (TCP proxy / VPS port): sync
             # them even before a domain exists, or their stale/default hosts
             # stay in the subscription. TLS routes still wait for the domain.
