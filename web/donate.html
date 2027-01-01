@@ -287,7 +287,7 @@ box-shadow:0 30px 80px -30px rgba(0,0,0,.8);opacity:0;transform:translateY(10px)
 /* English (LTR) mode: mirror the few physical sides */
 html[dir=ltr] .facts dd{text-align:right}html[dir=ltr] .row{text-align:left}html[dir=ltr] .row::before{right:auto;left:0}
 html[dir=ltr] .kv div+div,html[dir=ltr] .proc div+div{border-right:0;border-left:1px solid var(--line)}
-html[dir=ltr] .qrw{border-left:0;border-right:1px solid var(--line)}html[dir=ltr] .D .qrw{border-right:0}
+html[dir=ltr] .qrw{border-left:0;border-right:1px solid var(--line)}@media (max-width:1160px){html[dir=ltr] .D .qrw{border-right:0}}
 html[dir=ltr] .M .kv div+div,html[dir=ltr] .M .proc div+div{border-left:0}
 html[dir=ltr] .msg.b{border-top-right-radius:12px;border-top-left-radius:4px}html[dir=ltr] .msg.u{border-top-left-radius:12px;border-top-right-radius:4px}
 html[dir=ltr] .msg ul{padding-right:0;padding-left:16px}html[dir=ltr] .back .ico{transform:none}html[dir=ltr] .chev{transform:scaleX(-1)}html[dir=ltr] .row[aria-checked=true] .chev{transform:scaleX(-1) translateX(-3px)}
@@ -603,9 +603,11 @@ var WaveCoinIcon = {
     setTimeout(function () { fin(false); }, 1200);                       /* some in-app browsers never answer */
     try { navigator.clipboard.writeText(t).then(function () { fin(true); }, function () { fin(false); }); } catch (e) { fin(false); } }); };
   J.selectAddr = function () { var el = $(".addr .ltr"); if (!el) return; var r = document.createRange(); r.selectNodeContents(el); var s = getSelection(); s.removeAllRanges(); s.addRange(r); };
-  function btnState(b, cls, icon, label) { if (!b) return; var l = b.querySelector(".lbl"), k = b.__k || (b.__k = { l: l ? l.textContent : "", s: b.querySelector("svg").outerHTML });
-    b.classList.remove("done", "fail"); void b.offsetWidth; if (cls) b.classList.add(cls); b.querySelector("svg").outerHTML = ic(icon); if (l) l.textContent = label;
-    clearTimeout(b.__t); b.__t = setTimeout(function () { b.classList.remove("done", "fail"); b.querySelector("svg").outerHTML = k.s; if (l) l.textContent = k.l; }, 2200); }
+  function btnState(b, cls, icon, label) { if (!b) return; var l = b.querySelector(".lbl"), sv = b.querySelector("svg");
+    if (!sv) { if (l) l.textContent = label; return; }   /* a text-only button must not throw after the copy already happened */
+    var k = b.__k || (b.__k = { l: l ? l.textContent : "", s: sv.outerHTML });
+    b.classList.remove("done", "fail"); void b.offsetWidth; if (cls) b.classList.add(cls); sv.outerHTML = ic(icon); if (l) l.textContent = label;
+    clearTimeout(b.__t); b.__t = setTimeout(function () { b.classList.remove("done", "fail"); var s2 = b.querySelector("svg"); if (s2) s2.outerHTML = k.s; if (l) l.textContent = k.l; }, 2200); }
   J.copyAddr = function (b, c) { c = c || S.cur; if (!c) return Promise.resolve(false);
     if (!WaveAddr.check(c.kind, c.address)) { J.toast(__T("خطای امنیتی: آدرس معتبر نیست، کپی انجام نشد"), true); return Promise.resolve(false); }
     return J.copyText(c.address).then(function (ok) { S.lastCopy = { ok: ok, id: c.id, t: Date.now() };
@@ -688,10 +690,16 @@ var WaveCoinIcon = {
     s.setAttribute("role", "dialog"); s.setAttribute("aria-modal", "true"); s.setAttribute("aria-label", title);
     s.innerHTML = '<div class="sh"><div class="grab"></div><div class="shh"><b>' + esc(title) + __T('</b><button type="button" class="ib x" aria-label="بستن">') + ic("x") + "</button></div>" + html + "</div>";
     document.body.appendChild(s); document.body.style.overflow = "hidden"; requestAnimationFrame(function () { s.classList.add("on"); });
-    s.onclick = function (e) { if (e.target === s) J.closeSheet(); }; s.onkeydown = function (e) { if (e.key === "Escape") J.closeSheet(); }; s.querySelector(".x").onclick = function () { J.closeSheet(); };
+    s.onclick = function (e) { if (e.target === s) J.closeSheet(); };
+    s.onkeydown = function (e) { if (e.key === "Escape") { J.closeSheet(); return; } if (e.key !== "Tab") return;
+      var f = $$("button,input,textarea,select,a[href]", s).filter(function (x) { return x.offsetParent !== null || x === document.activeElement; }); if (!f.length) return;
+      var i = f.indexOf(document.activeElement);   /* aria-modal: Tab stays inside the sheet */
+      if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); } else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); } };
+    s.querySelector(".x").onclick = function () { J.closeSheet(); };
     setTimeout(function () { var x = s.querySelector(".x"); x && x.focus({ preventScroll: true }); }, 50);
     var sh = s.querySelector(".sh"), y0 = null;
-    sh.addEventListener("touchstart", function (e) { y0 = sh.scrollTop <= 0 ? e.touches[0].clientY : null; }, { passive: true });
+    sh.addEventListener("touchstart", function (e) { var t = e.target;   /* drag-to-close only from the grab/header, never while selecting the manual-copy text */
+      y0 = sh.scrollTop <= 0 && t.closest && t.closest(".grab,.shh") && !t.closest("button") ? e.touches[0].clientY : null; }, { passive: true });
     sh.addEventListener("touchmove", function (e) { if (y0 == null) return; var d = e.touches[0].clientY - y0; if (d > 0) { sh.style.transition = "none"; sh.style.transform = "translateY(" + d + "px)"; } }, { passive: true });
     sh.addEventListener("touchend", function (e) { if (y0 == null) return; var d = e.changedTouches[0].clientY - y0; sh.style.transition = ""; sh.style.transform = ""; y0 = null; if (d > 90) J.closeSheet(); }); };
   J.closeSheet = function (instant) { var s = $("#sheet"); if (!s) return; s.id = ""; if (!J.bot || !J.bot.isOpen()) document.body.style.overflow = "";
