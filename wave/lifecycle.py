@@ -69,7 +69,9 @@ def _pick(pool, seed, name, band=None):
 def shape(seed=None, edge=None):
     """One per-deploy connection lifecycle."""
     seed = seed if seed is not None else secrets.token_hex(16)
-    fam = (edge or {}).get("family")
+    # a non-dict edge raised AttributeError here; transport/webprofile
+    # already ignore one and draw un-narrowed
+    fam = edge.get("family") if isinstance(edge, dict) else None
     band = _FAMILY_BAND.get(fam) if fam else None
     idle, interval = _pick(TCPKA, seed, "tcpka", band)
     return {
