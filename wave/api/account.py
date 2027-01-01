@@ -70,7 +70,13 @@ except Exception:
 def clean_domain(v):
     """'https://Panel.Example.com/agent/' -> 'panel.example.com' ('' = this panel's own address)"""
     v = str(v or "").strip().lower()
+    if not v:
+        return ""
     v = re.sub(r"^[a-z]+://", "", v).split("/")[0].split("?")[0].split("#")[0].strip().rstrip(".")
+    if not v:
+        # "//evil.com", "https://", "/" carried no host at all: reading them
+        # as "" silently meant "this panel's own address" instead of an error
+        raise ValueError("bad_domain")
     if v.count(":") == 1:                       # host:443 -> host (a port is never needed on a web edge)
         h, _, pt = v.partition(":")
         if pt.isdigit():
@@ -294,6 +300,17 @@ def change_account(body, ip="?"):
             print(f"[account] register unreadable, refusing the change: {e}", flush=True)
             return 503, "network"
         if nu != cu:
+            # Check the target name BEFORE moving the register record. Moving
+            # first (and restoring on the 409) briefly replaced an existing
+            # reseller's record with the caller's: a gate/login read in that
+            # window judged that reseller by the caller's limits and enabled
+            # state, because register reads do not take rs_lock. The check
+            # inside the transaction below stays as the race guard.
+            with GetDB() as db:
+                if db.query(Admin).filter(Admin.username == cu).first() is None:
+                    return 404, "not_found"
+                if db.query(Admin).filter(Admin.username == nu).first() is not None:
+                    return 409, "username_taken"
             try:
                 d = rs_load()
                 if cu in d or nu in d:
