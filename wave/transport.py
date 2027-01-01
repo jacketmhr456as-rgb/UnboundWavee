@@ -53,8 +53,8 @@ def transport(seed=None, edge=None):
         # malformed field silently discarded the other, valid one as well
         try:
             hb = int(edge["heartbeat"])
-        except (KeyError, TypeError, ValueError):
-            hb = 0
+        except (KeyError, TypeError, ValueError, OverflowError):
+            hb = 0        # int(float("inf")) raises OverflowError, not ValueError
         if 10 <= hb <= 120:
             hbeat = hb
             # the keep-alive pair is derived from the same heartbeat so the two agree
@@ -62,7 +62,7 @@ def transport(seed=None, edge=None):
             interval = max(5, min(60, int(hbeat / 2)))
         try:
             plo, phi = (int(x) for x in str(edge["padding"]).split("-")[:2])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             plo, phi = 0, 0
         if 0 < plo < phi <= 10000:
             pad = f"{plo}-{phi}"
