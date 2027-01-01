@@ -86,19 +86,32 @@ def robots_txt(s, domain, disallow_paths):
     if not isinstance(s, dict):
         s = {}
     # domain/paths land in a public text file verbatim: a newline in either
-    # would forge extra robots directives, so only hostname/path shapes pass
-    if not isinstance(domain, str) or not re.fullmatch(
-            r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", domain or ""):
+    # would forge extra robots directives, so only hostname/path shapes pass.
+    # Hostnames are case-insensitive and may carry a trailing root dot:
+    # "Example.COM." used to fail the lowercase pattern and silently lose
+    # the Sitemap line; an over-long label/total is not a hostname either
+    domain = domain.strip().lower().removesuffix(".") \
+        if isinstance(domain, str) else ""
+    if len(domain) > 253 or any(len(lbl) > 63 for lbl in domain.split(".")) \
+            or not re.fullmatch(
+                r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+",
+                domain):
         domain = ""
-    disallow_paths = [p for p in (disallow_paths or [])
+    # a bare string is one path, not an iterable of characters: iterating
+    # "/api/" yielded "/" twice and disallowed the whole site
+    if isinstance(disallow_paths, str):
+        disallow_paths = [disallow_paths]
+    elif not isinstance(disallow_paths, (list, tuple)):
+        disallow_paths = []
+    disallow_paths = [p for p in disallow_paths
                       if isinstance(p, str) and re.fullmatch(r"/[A-Za-z0-9/_.-]*", p)]
     lines = ["User-agent: *"]
-    if s.get("robots_allow_all"):
+    if s.get("robots_allow_all") is True:      # the string "false" is truthy
         lines.append("Allow: /")
-    if s.get("robots_disallow_common"):
+    if s.get("robots_disallow_common") is True:
         for p in disallow_paths:
             lines.append("Disallow: %s" % p)
-    if s.get("robots_named_bots"):
+    if s.get("robots_named_bots") is True:
         lines.append("")
         lines.append("User-agent: GPTBot")
         lines.append("Disallow: /")
