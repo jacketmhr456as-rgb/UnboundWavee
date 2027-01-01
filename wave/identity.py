@@ -303,16 +303,26 @@ def _valid_tlsfp(c):
 def _valid_web(c):
     h, t, tm = _nested(c, "web", "headers"), _nested(c, "web", "tls"), _nested(c, "web", "timing")
     m = re.fullmatch(r"max-age=(\d+); includeSubDomains(; preload)?", str(h.get("hsts", "")))
+    # the CSP / Permissions-Policy strings land inside nginx add_header
+    # directives: a character-class regex still let a corrupt identity export
+    # an arbitrary policy ("default-src 'none'", 'unsafe-eval'), so only the
+    # blocks/features webprofile actually draws may pass (cf. _valid_uashape)
+    _perms = h.get("permissions")
+    _perm_feats = [p[:-3] for p in _perms.split("; ")] if isinstance(_perms, str) else []
     return bool(m and 86400 <= int(m.group(1)) <= 63072000
-                and isinstance(h.get("csp"), str)
-                and re.fullmatch(r"[A-Za-z0-9 '\-;:.]+", h["csp"])
+                and h.get("csp") in webprofile.CSP_BLOCKS
                 and h.get("xfo") in ("SAMEORIGIN", "DENY")
-                and isinstance(h.get("permissions"), str)
-                and re.fullmatch(r"[a-z0-9\-]+\=\(\)(; [a-z0-9\-]+\=\(\))*", h["permissions"])
+                and _perm_feats and len(set(_perm_feats)) == len(_perm_feats)
+                and all(p.endswith("=()") and p[:-3] in webprofile.PERMISSIONS
+                        for p in _perms.split("; "))
                 and t.get("protocols") in ("h1 h2", "h1 h2 h3")
                 and t.get("key_type") in ("p256", "p384")
                 and t.get("min_version", "tls1.2") in ("tls1.2", "tls1.3")
-                and _int_in(tm.get("median_ms"), 20, 120)
+                # 150, not 120: _valid_edge and webprofile.timing both accept
+                # an edge latency up to 150, so a repaired web section drew a
+                # median this check then rejected — the whole header set was
+                # redrawn on every restart instead of being kept
+                and _int_in(tm.get("median_ms"), 20, 150)
                 and isinstance(tm.get("sigma"), (int, float)) and not isinstance(tm.get("sigma"), bool)
                 and 0.2 <= tm["sigma"] <= 0.8
                 and _int_in(tm.get("burst_every"), 3, 12))
@@ -442,10 +452,12 @@ if not _valid_edge(cfg):
     # the values are coherent with the site it already shows
     cfg["edge"] = _edge.fresh(traffic_of(PERSONAS[cfg.get("site", 0) % SITES]))
     changed = True
-# only an exact-match location duplicates the beacon's `location = <path>`:
-# the subscription and the x/s endpoints are ^~ prefix locations, so a beacon
-# path equal to one of those coexists with it (exact match wins for the
-# beacon URI, the prefix still serves everything under it)
+# only an exact-match location duplicates the beacon's `location = <path>`.
+# The x/s endpoints are ^~ prefix locations, but their clients POST to the
+# exact path, so a beacon path equal to one of those steals every such
+# request (exact match wins) and the endpoint is dead; the subscription is
+# the one true coexist case (^~ /<sub>/ serves /<sub>/<token>, never the
+# bare /<sub> the beacon would take)
 if not _valid_iconshape(cfg):
     cfg["iconshape"] = _iconshape.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
     changed = True
@@ -467,7 +479,7 @@ if not _valid_h2shape(cfg):
 if not _valid_uashape(cfg):
     cfg["uashape"] = _uashape.fresh(edge=cfg.get("edge") if isinstance(cfg.get("edge"), dict) else None)
     changed = True
-_taken = {cfg.get(k) for k in ("panel", "core", "v", "m", "t", "u")}
+_taken = {cfg.get(k) for k in ("panel", "core", "v", "m", "t", "u", "x", "s")}
 if not _valid_beacon(cfg) or cfg["beacon"].get("path") in _taken:
     _free = [x for x in _beacon.PREFIXES if x not in _taken]
     cfg["beacon"] = {"path": secrets.choice(_free or list(_beacon.PREFIXES)),
