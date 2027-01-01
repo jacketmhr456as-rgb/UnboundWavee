@@ -31,11 +31,11 @@ if _PARENT not in sys.path:
 
 from wave.api.account import (DON_FILES, DONCFG_FILES, DON_FALLBACK, PANEL, DASH,  # noqa: E402
                               change_account, client_ip, qr_svg)
-from wave.api.resellers import (StoreBroken, Unknown, agency_lock, burn_before, burn_commit,  # noqa: E402
-                                gate_check, login_failed, normalize_path, login_keys, login_left,
-                                login_ok, login_wait, rs_charge, rs_create, rs_delete,
-                                rs_history, rs_list, rs_me, rs_update, rs_watch, who,
-                                LOGIN_MAX, LOGIN_WINDOW)
+from wave.api.resellers import (MSG, StoreBroken, Unknown, agency_lock, burn_before, burn_commit,  # noqa: E402
+                                gate_check, login_block_state, login_failed, normalize_path,
+                                login_keys, login_left, login_ok, login_wait, rs_charge,
+                                rs_create, rs_delete, rs_history, rs_list, rs_me, rs_update,
+                                rs_watch, who, LOGIN_MAX, LOGIN_WINDOW)
 from wave import timing as _timing  # noqa: E402
 
 HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding",
@@ -281,6 +281,23 @@ class H(BaseHTTPRequestHandler):
             return self.send(502, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
         if len(rb) > 33_554_432:      # unbounded read = a panel bug OOMs the gate
             return self.send(502, {"detail": "پنل موقتاً در دسترس نیست. چند لحظه دیگر دوباره امتحان کنید."})
+        if is_login and 200 <= code < 300:
+            # The register was checked before forwarding, but the panel takes
+            # a bcrypt verify to answer: a disable/expire landing in between
+            # set killed=True and a strict session kill one second ahead of
+            # THEN — a token minted after that second compared newer and
+            # stayed live, and the watcher never re-kills a killed panel.
+            # Re-check before handing the token over (account change does the
+            # same). A disable landing after this check still kills the
+            # token: its strict kill is ahead of the token's issue second.
+            try:
+                _names = urllib.parse.parse_qs(raw.decode("utf-8", "ignore")).get("username", [""])
+                _st = login_block_state(_names[0]) if len(_names) == 1 else "disabled"
+            except Exception as e:
+                print(f"[gate] login re-check failed, withholding token: {e}", flush=True)
+                return self.send(503, {"detail": MSG["unknown"]})
+            if _st:
+                return self.send(403, {"detail": MSG[_st]})
         extra = {}
         if is_login and code == 401:
             login_failed(lk, self.client_ip())
@@ -435,7 +452,7 @@ class H(BaseHTTPRequestHandler):
         if method in ("POST", "PUT"):
             try:
                 body = json.loads(self.body(65536).decode("utf-8") or "{}")
-            except ValueError:
+            except (ValueError, RecursionError):   # deeply nested JSON is a 400, not a 500
                 return self.send(400, "bad_request")
             if not isinstance(body, dict):
                 return self.send(400, "bad_request")
@@ -595,7 +612,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, "bad_request")   # never act on half a request
         try:
             body = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return self.send(400, "bad_request")
         if not isinstance(body, dict):
             return self.send(400, "bad_request")
