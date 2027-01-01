@@ -53,7 +53,12 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 def candidates():
     """(key, is_explicit) pairs, in the order they are tried."""
     out = []
-    v = os.environ.get("BUNDLE_KEY") or ""
+    # stripped, exactly as the builder's key_from() strips it: a key pasted
+    # with surrounding whitespace built a bundle this loader then could not
+    # open (it hashed the unstripped value), and a whitespace-only value
+    # counted as an explicit key here while the builder treated it as
+    # unset — suppressing the public-default fallback for a public bundle
+    v = (os.environ.get("BUNDLE_KEY") or "").strip()
     if v:
         out.append((v, True))
     for p in ("/opt/bundle.key", os.path.join(_HERE, "bundle.key"), os.path.join(_ROOT, "bundle.key")):
@@ -105,8 +110,11 @@ def gunzip_limited(data, limit):
     return bytes(out)
 
 
-def write_private(path, text):
-    """Write one restored file: final mode from the first byte, atomic rename.
+def stage_private(path, text):
+    """Write one restored file to a temp file next to its target; return the
+    temp path. The caller renames it into place (os.replace) once EVERY file
+    is staged, so a failure while writing (disk full, read-only mount)
+    leaves the previous runtime untouched instead of half new, half old.
 
     The parent directory is created first. Only docker-compose mounts a tmpfs at
     /opt/wave/_gen; a plain `docker run` (and Railway, which does not use this
@@ -126,6 +134,19 @@ def write_private(path, text):
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return tmp
+
+
+def write_private(path, text):
+    """Write one restored file: final mode from the first byte, atomic rename."""
+    tmp = stage_private(path, text)
+    try:
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -193,8 +214,24 @@ def main():
     for p, _text in todo:   # preflight: no half-restored runtime
         if os.path.isdir(p):
             raise SystemExit(f"[core] bundle target is a directory: {p}")
-    for p, text in todo:
-        write_private(p, text)
+    # stage EVERY file before renaming ANY: writing file by file meant a
+    # failure partway (disk full on file 5 of 7) left a mixed old/new
+    # runtime that the next boot would try to run. Now the renames — the
+    # only step that touches live files — happen after every write has
+    # already succeeded, and a staging failure cleans up its temp files.
+    staged = []
+    try:
+        for p, text in todo:
+            staged.append((stage_private(p, text), p))
+        for tmp, p in staged:
+            os.replace(tmp, p)
+    except BaseException:
+        for tmp, _p in staged:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
     print(f"[core] restored {len(todo)} runtime files to {OUT}")
 
 
