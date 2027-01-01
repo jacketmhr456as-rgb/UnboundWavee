@@ -75,10 +75,20 @@ def fresh(seed=None, edge=None):
 def valid(s):
     if not isinstance(s, dict):
         return False
-    return bool(s.get("mark") in MARKS
-                and s.get("radius") in RADII
+    # isinstance first: an unhashable stored mark (a list/dict from a damaged
+    # identity file) raised TypeError on `in MARKS` and crashed the repair
+    # path instead of being repaired; and 4.0 == 4 let a float radius/sizes
+    # through to be exported verbatim ("4.0"), which the site then rejected
+    return bool(isinstance(s.get("mark"), str) and s["mark"] in MARKS
+                and isinstance(s.get("radius"), int)
+                and not isinstance(s.get("radius"), bool)
+                and s["radius"] in RADII
                 and isinstance(s.get("gradient"), bool)
-                and s.get("sizes") == list(SIZES))
+                and isinstance(s.get("sizes"), list)
+                and len(s["sizes"]) == len(SIZES)
+                and all(isinstance(x, int) and not isinstance(x, bool)
+                        for x in s["sizes"])
+                and s["sizes"] == list(SIZES))
 
 
 def _color(v, fallback="#2f6fed"):
@@ -96,8 +106,12 @@ def svg(s, color, accent):
          f'<stop offset="0" stop-color="{color}"/><stop offset="1" stop-color="{accent}"/>'
          '</linearGradient>') if s.get("gradient") else ''
     fill = 'url(#g)' if s.get("gradient") else color
-    r = s.get("radius") if s.get("radius") in RADII else 0
-    body = MARKS.get(s.get("mark"), MARKS["summit"])
+    r = s.get("radius") if (isinstance(s.get("radius"), int)
+                            and not isinstance(s.get("radius"), bool)
+                            and s["radius"] in RADII) else 0
+    # an unhashable mark raised TypeError in dict.get; fall back instead
+    body = MARKS.get(s["mark"], MARKS["summit"]) if isinstance(s.get("mark"), str) \
+        else MARKS["summit"]
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
             f'<defs>{g}</defs>'
             f'<rect width="32" height="32" rx="{r}" fill="{fill}"/>'
@@ -149,7 +163,9 @@ def ico(s, color, accent):
         s = {}
     # only the drawn sizes: a stored 100000 would allocate a giant DIB
     sizes = list(SIZES)
-    radius = (s.get("radius") if s.get("radius") in RADII else 0) * 2
+    radius = (s["radius"] if (isinstance(s.get("radius"), int)
+                              and not isinstance(s.get("radius"), bool)
+                              and s["radius"] in RADII) else 0) * 2
     bodies = [(sz, _bmp(sz, color, accent, min(radius * sz // 32, sz // 2))) for sz in sizes]
     out = bytearray(struct.pack("<HHH", 0, 1, len(bodies)))
     offset = 6 + 16 * len(bodies)
