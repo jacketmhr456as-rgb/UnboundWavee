@@ -14,8 +14,12 @@ COPY tools/bundle.py /src/tools/bundle.py
 # at container start (the final stage only fixes the files it copies loose).
 # Regular files only: a runtime/__pycache__ directory from a local test run
 # is not excluded by the root-level __pycache__/ dockerignore pattern, and
-# `sed -i` on a directory fails the whole build.
-RUN find /src/runtime /src/wave -type f \( -name '*.py' -o -name '*.sh' -o -name '*.json' -o -name '*.tpl' \) -exec sed -i 's/\r$//' {} + \
+# `sed -i` on a directory fails the whole build. The same nested
+# __pycache__ under wave/ (wave/__pycache__, wave/api/__pycache__) is
+# deleted after the COPYs in both stages, so stale local bytecode from a
+# test run never ships in the image or shadows the sources it was built from.
+RUN find /src/runtime /src/wave -type d -name __pycache__ -prune -exec rm -rf {} + \
+ && find /src/runtime /src/wave -type f \( -name '*.py' -o -name '*.sh' -o -name '*.json' -o -name '*.tpl' \) -exec sed -i 's/\r$//' {} + \
  && python3 /src/tools/bundle.py /src/runtime /src/out
 
 # ---- final stage ----
@@ -150,8 +154,10 @@ RUN mkdir -p /opt/unboundwave/fonts /opt/unboundwave/site || exit 1; \
 COPY start.sh /start.sh
 COPY healthcheck.sh /healthcheck.sh
 
-# fix Windows line endings, just in case
-RUN sed -i 's/\r$//' /start.sh /healthcheck.sh /opt/*.py /opt/wave/*.py /opt/wave/*/*.py /opt/unboundwave/wave.css /opt/unboundwave/wave.js /opt/unboundwave/donate.html /opt/unboundwave/donate-config.js /opt/unboundwave/sub.tpl.html /opt/unboundwave/templates/subscription/index.html /opt/unboundwave/donate.golden.html /opt/unboundwave/donate-config.golden.js /etc/nginx/upgrade.inc /etc/nginx/transport.inc /etc/nginx/api-forward.inc \
+# fix Windows line endings, just in case; drop any nested __pycache__ the
+# COPY wave/ above carried in (see the builder stage note)
+RUN find /opt/wave -type d -name __pycache__ -prune -exec rm -rf {} + \
+ && sed -i 's/\r$//' /start.sh /healthcheck.sh /opt/*.py /opt/wave/*.py /opt/wave/*/*.py /opt/unboundwave/wave.css /opt/unboundwave/wave.js /opt/unboundwave/donate.html /opt/unboundwave/donate-config.js /opt/unboundwave/sub.tpl.html /opt/unboundwave/templates/subscription/index.html /opt/unboundwave/donate.golden.html /opt/unboundwave/donate-config.golden.js /etc/nginx/upgrade.inc /etc/nginx/transport.inc /etc/nginx/api-forward.inc \
  && rm -f /etc/nginx/conf.d/default.conf \
  && chmod +x /start.sh /healthcheck.sh && chmod -R a+rX /opt/unboundwave
 
