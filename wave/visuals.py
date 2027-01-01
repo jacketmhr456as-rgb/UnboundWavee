@@ -121,8 +121,9 @@ def customer_logos(rng, count=6):
     # sample() raises for count > len(names) or count < 0; clamp instead of
     # taking the whole site build down over a display count
     try:
-        count = max(0, min(len(names), int(count)))
-    except (TypeError, ValueError):
+        # bool is not a count of 1; int(float("inf")) raises OverflowError
+        count = 6 if isinstance(count, bool) else max(0, min(len(names), int(count)))
+    except (TypeError, ValueError, OverflowError):
         count = 6
     picked = rng.sample(names, count)
     cells = []
