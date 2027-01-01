@@ -107,6 +107,7 @@ server {
   server_tokens off;
   # strip backend identity once, for every location, instead of repeating it in
   # each block: a route added later cannot forget it
+  proxy_hide_header Server;
   proxy_hide_header X-Powered-By;
   proxy_hide_header X-Backend-Server;
   proxy_hide_header X-Runtime;
@@ -153,7 +154,7 @@ server {
   location = /__wave_429.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-store" always;  }
   # an invalid request on an XHTTP path: Xray answers 400, the visitor sees the website's own 404
   error_page 400 =404 /__wave_404.html;
-  location = /__wave_404.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-cache";  }
+  location = /__wave_404.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-cache" always;  }
   # a backend that is restarting shows the website's own "be right back" page, never nginx's default error page
   error_page 500 502 503 504 /__wave_50x.html;
   location = /__wave_50x.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-store" always;  }
@@ -171,7 +172,7 @@ server {
     # starve the platform probe (which arrives from its own peer address)
     limit_req zone=wave_helper burst=20 nodelay;
     limit_req_status 429;
-    client_max_body_size 0;
+    client_max_body_size 1k;   # not 0: in nginx 0 means "no limit", and this line takes no body
     proxy_buffering on;
     proxy_read_timeout 5s;
     proxy_connect_timeout 2s;
@@ -222,11 +223,12 @@ server {
     add_header X-Robots-Tag "noindex, nofollow" always;
   }
   # the subscription page's own helpers (ping + QR), on neutral asset names
-  location = /assets/ping { access_log off; limit_req zone=wave_helper burst=20 nodelay; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
+  location = /assets/ping { access_log off; limit_req zone=wave_helper burst=20 nodelay; client_max_body_size 1k; proxy_pass http://127.0.0.1:8090/wave-api/health; add_header Cache-Control "no-store" always;  }
   location = /assets/qr {
     access_log off;   # ?d= carries the secret subscription link
     limit_req zone=wave_helper burst=12 nodelay;
     limit_req_status 429;
+    client_max_body_size 1k;   # a GET helper: without this it inherited the 50m site ceiling
     proxy_pass http://127.0.0.1:8090/wave-api/qr$is_args$args;
     add_header Cache-Control "private, max-age=3600";
   }
