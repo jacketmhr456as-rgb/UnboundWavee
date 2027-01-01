@@ -53,14 +53,16 @@ export SQLALCHEMY_DATABASE_URL=sqlite:////var/lib/marzban/db.sqlite3
 # One container owns one SQLite file. Two replicas would open the same file and
 # silently corrupt it, so the image says so out loud instead of failing later:
 # scale this service to exactly one instance.
-_REPLICAS="$(printf '%s' "${RAILWAY_REPLICA_COUNT:-}" | tr -cd '0-9')"
+_REPLICAS="$(printf '%s' "${RAILWAY_REPLICA_COUNT:-}" | tr -cd '0-9' | sed 's/^0*//')"
 if [ -n "$_REPLICAS" ] && { [ "${#_REPLICAS}" -gt 6 ] || [ "$_REPLICAS" -gt 1 ]; }; then
   echo "[start] FATAL: ${RAILWAY_REPLICA_COUNT} replicas share one SQLite volume; run a single replica"
   exit 1
 fi
-if [ -n "${RAILWAY_REPLICA_COUNT:-}" ] && [ -z "$_REPLICAS" ]; then
-  echo "[start] WARNING: RAILWAY_REPLICA_COUNT='${RAILWAY_REPLICA_COUNT}' is not a number; single-replica check skipped"
-fi
+case "${RAILWAY_REPLICA_COUNT:-}" in
+  ''|*[!0-9]*)
+    [ -n "${RAILWAY_REPLICA_COUNT:-}" ] && \
+      echo "[start] WARNING: RAILWAY_REPLICA_COUNT='${RAILWAY_REPLICA_COUNT}' is not a number; single-replica check skipped" ;;
+esac
 # The console keeps its token in localStorage (the panel's own admin UI does), so a
 # stolen token is a stolen session. Seven days was too generous: one day is enough
 # for a working session and cheap to replace. Override only if you really need more.
@@ -295,10 +297,25 @@ if [ -n "$SITE_SRC" ]; then
   fi
   if [ -n "$UP" ]; then
   UP_HOST="${UP%%:*}"
+  # resolve the mirror at request time, like the relay below: a literal
+  # proxy_pass host is resolved while nginx loads its config, so one DNS
+  # hiccup (or a typo'd mirror host) made nginx refuse the WHOLE config and
+  # dropped the install into the emergency panel-only mode, configs down.
+  _MRES="$(awk '/^nameserver/ { print $2; exit }' /etc/resolv.conf 2>/dev/null)"
+  case "$_MRES" in *[!0-9a-fA-F.:]*) _MRES="";; *:*) _MRES="[$_MRES]";; esac
+  if [ -z "$_MRES" ] && ! printf '%s' "$UP_HOST" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "[site] WARNING: no nameserver in /etc/resolv.conf to resolve $UP_HOST -> static site kept"
+    UP=""
+  else
+  _MRES_LINE="# mirror host is an IP literal: no resolver needed"
+  [ -n "$_MRES" ] && _MRES_LINE="resolver ${_MRES} valid=60s ipv6=off; resolver_timeout 5s;"
   cat > /etc/nginx/conf.d/site.inc <<NGX
 location / {
-  proxy_pass https://${UP};
+  ${_MRES_LINE}
+  set \$wave_mirror https://${UP};
+  proxy_pass \$wave_mirror;
   proxy_ssl_server_name on;
+  proxy_ssl_name ${UP_HOST};
   proxy_set_header Host ${UP};
   proxy_set_header Accept-Encoding "";
   proxy_set_header X-Forwarded-For "";
@@ -320,6 +337,7 @@ location / {
 }
 NGX
   echo "[site] public site = mirror of ${UP}"
+  fi
   fi
   [ -n "$UP" ] || SITE_SRC=""
 fi
@@ -521,9 +539,11 @@ except Exception:
     rep["__UA_MAP__"] = '    "~*(Googlebot|bingbot)" crawler;\n    "~*(Android|iPhone|Mobile)" mobile;\n    "~*(Windows NT|Macintosh)" desktop;\n    default other;'
 def _hdr(name, fb):
     v = (os.environ.get(name) or "").strip()
-    # a header value may not contain a quote or a newline: it lands inside an
-    # nginx directive, so a bad value falls back rather than breaking the config
-    return v if v and not re.search(r'["\r\n]', v) else fb
+    # a header value may not contain a quote or a newline: it lands inside a
+    # quoted nginx directive, so a bad value falls back rather than breaking
+    # the config. A backslash escapes the closing quote and a $ starts an
+    # nginx variable inside the map value, so those fall back too.
+    return v if v and not re.search(r'["\\${}\r\n]', v) else fb
 rep["__UA_PAGE_CACHE__"] = _hdr("WAVE_UA_PAGE_CACHE", "public, max-age=0, must-revalidate")
 rep["__UA_MOBILE_CACHE__"] = _hdr("WAVE_UA_MOBILE_CACHE", "public, max-age=0, must-revalidate")
 rep["__UA_CRAWLER_CACHE__"] = _hdr("WAVE_UA_CRAWLER_CACHE", "public, max-age=3600")
@@ -562,6 +582,12 @@ _cfg_prefixes = "|".join(os.environ.get("WAVE_P_" + k, "")
 _keep = ["/healthz", "/assets/", "/" + _sub_path + "/"]
 if _cfg_prefixes:
     _keep.append(_cfg_prefixes)
+# the old v12 config paths are config paths too: when they are open (the same
+# default the legacy-routes block below uses), an old client arriving with
+# its configured Host must not be 301'd away from them either
+_old_paths = os.environ.get("WAVE_OLD_PATHS")
+if _old_paths == "1" or (_old_paths is None and os.environ.get("WAVE_LEGACY") == "1"):
+    _keep.append("/panel-ws|/vless|/vmess|/trojan|/vhu")
 _keep_re = "|".join(x for x in _keep if x and x != "//")
 # The redirect must never get in the way of the things that legitimately arrive
 # with another Host:
@@ -656,8 +682,15 @@ if [ -n "${WAVE_RELAY_TARGET:-}" ]; then
   # a relay path that overlaps the panel / API / subscription / a config path
   # would shadow it (location ^~ wins) or duplicate it (nginx refuses to start)
   _RELAY_BAD=""
+  # the exact locations of nginx.tpl/site.inc too: a relay path equal to one
+  # of them duplicates its `location = ...` (the relay writes one for the
+  # bare path), nginx refuses the whole config, and a typo'd relay path
+  # dropped the install into emergency mode instead of just turning relay off
   for _r in "$WAVE_PANEL" "/$WAVE_SUB" "$WAVE_P_CORE" "$WAVE_P_V" "$WAVE_P_M" "$WAVE_P_T" \
-            "$WAVE_P_U" "$WAVE_P_X" "$WAVE_P_S" /api /wave-api /statics /assets /healthz; do
+            "$WAVE_P_U" "$WAVE_P_X" "$WAVE_P_S" /api /wave-api /statics /assets /healthz \
+            /index.html /__wave_404.html /__wave_429.html /__wave_50x.html \
+            /wave.css /wave.js /wave-status /wave-metrics /openapi.json /docs /redoc \
+            "${WAVE_BEACON_PATH:-/api/v1/events}"; do
     case "$RP" in "$_r"|"$_r"/*) _RELAY_BAD=1;; esac
     case "$_r" in "$RP"/*) _RELAY_BAD=1;; esac
   done
@@ -765,8 +798,8 @@ server {
   error_page 429 /__wave_429.html;
   location = /__wave_429.html { internal; root /opt/unboundwave/site; add_header Cache-Control "no-store" always; }
   location ^~ /${WAVE_SUB}/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Forwarded-For \$wave_client_ip; proxy_set_header X-Real-IP ""; proxy_hide_header Server; proxy_hide_header Via; proxy_hide_header X-Powered-By; proxy_hide_header X-Backend-Server; proxy_hide_header X-Runtime; proxy_intercept_errors on; add_header Cache-Control "no-store" always; add_header Referrer-Policy same-origin always;  }
-  location = /assets/ping { access_log off; limit_req zone=wave_helper burst=20 nodelay; proxy_pass http://127.0.0.1:8090/wave-api/health; }
-  location = /assets/qr   { access_log off; limit_req zone=wave_helper burst=12 nodelay; proxy_pass http://127.0.0.1:8090/wave-api/qr\$is_args\$args; }
+  location = /assets/ping { access_log off; limit_req zone=wave_helper burst=20 nodelay; client_max_body_size 1k; proxy_pass http://127.0.0.1:8090/wave-api/health; }
+  location = /assets/qr   { access_log off; limit_req zone=wave_helper burst=12 nodelay; client_max_body_size 1k; proxy_pass http://127.0.0.1:8090/wave-api/qr\$is_args\$args; }
   location ^~ /assets/fonts/ { alias /opt/unboundwave/fonts/; }
   location / { root /opt/unboundwave/site; try_files \$uri \$uri/index.html =404; }
 }
@@ -1056,12 +1089,29 @@ server {
   # keep the console and the subscription reachable, not to hand out an ungated
   # panel. If the account service is down too, /api/ answers 503 rather than falling
   # through.
+  # the login brake must survive into the emergency config too, or every failed
+  # attempt arrives from 127.0.0.1 (the account service is the only hop) and the
+  # per-IP lock becomes a service-wide lock an attacker can trip at will. It
+  # brakes the login call only, exactly as in the normal config: on all of
+  # /api/ its 12/min ceiling 429'd the dashboard's own polling, so the
+  # emergency console could barely load.
+  location = /api/admin/token {
+    if (\$wave_auth = 0) { return 404; }
+    limit_req zone=wave_login burst=10 nodelay;
+    proxy_set_header X-Wave-Remote \$wave_client_ip;
+    proxy_set_header X-Wave-Real "";
+    proxy_set_header X-Wave-XFF "";
+    proxy_set_header X-Forwarded-For \$wave_client_ip;
+    proxy_set_header X-Real-IP "";
+    proxy_pass http://127.0.0.1:8090;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_read_timeout 70s;
+    error_page 502 504 = @emergency_down; error_page 429 /__wave_429.html;
+  }
   location /api/ {
     if (\$wave_auth = 0) { return 404; }
-    # the login brake must survive into the emergency config too, or every failed
-    # attempt arrives from 127.0.0.1 (the account service is the only hop) and the
-    # per-IP lock becomes a service-wide lock an attacker can trip at will
-    limit_req zone=wave_login burst=10 nodelay;
     proxy_set_header X-Wave-Remote \$wave_client_ip;   # real visitor, not the shared Caddy/edge peer
     proxy_set_header X-Wave-Real "";
     proxy_set_header X-Wave-XFF "";
@@ -1085,7 +1135,8 @@ NGX
 fi
 nginx
 sleep 1
-pub "web server: $(pgrep -c nginx 2>/dev/null || echo 0) processes, config $(nginx -t 2>&1 | tail -1)"
+_NGINX_N="$(pgrep -c nginx 2>/dev/null || true)"   # pgrep -c already prints 0 on no match; `|| echo 0` printed it twice
+pub "web server: ${_NGINX_N:-0} processes, config $(nginx -t 2>&1 | tail -1)"
 
 if [ "$WAVE_MODE" = "vps" ]; then
   if command -v caddy >/dev/null 2>&1; then
