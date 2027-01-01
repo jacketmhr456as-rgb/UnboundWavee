@@ -1,7 +1,7 @@
 """Connection lifecycle — how long the backend connection lives, and how it ends.
 
-A tunnel keeps a connection open with no traffic and reconnects in a tight loop
-when it drops; a real web origin lets an idle browser tab go after a set period,
+A client that holds a connection open with no traffic and reconnects in a tight
+loop looks nothing like a browser; a real web origin lets an idle tab go after a set period,
 answers a half-open request on a deadline, and does not reconnect on its own.
 The *timing* of that lifecycle is what a passive observer reads from a session,
 and two installs that pin the same numbers answer with the same timing.
@@ -43,7 +43,7 @@ PROXY_READ = (3600, 7200, 14400)
 # product drops an idle socket sooner, a CDN keeps it warm
 TCPKA = ((30, 15), (45, 20), (60, 30), (75, 35))
 
-# the tightest and the most relaxed profile. A tunnel-like loop would sit at the
+# the tightest and the most relaxed profile. A reconnect loop would sit at the
 # bottom of this range, so the drawn value stays inside a real origin's band.
 _FAMILY_BAND = {
     "light": (0, 2),     # a chat-like product answers promptly and drops sooner

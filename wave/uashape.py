@@ -1,4 +1,4 @@
-"""Response shape by client class — what a real site does, and a tunnel does not.
+"""Response shape by client class — what a real site does, and a flat generator does not.
 
 A real product site answers a desktop browser, a phone and a crawler slightly
 differently: the caching hint differs, the client-hint set (`Accept-CH`)
