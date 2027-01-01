@@ -342,7 +342,7 @@ html.aiz-sw *,html.aiz-sw *::before,html.aiz-sw *::after{transition:none!importa
 <script>try{localStorage.removeItem("aiz-view")}catch(e){}</script>
 <script>/* 🎨 per-install accent: shift the accent hues per device (seeded once in localStorage)
    so two subscribers' pages never look identical. Runs before the main render script. */
-(function(){try{var h=localStorage.getItem("waveSubHue");if(!h){h=String(Math.floor(Math.random()*360));localStorage.setItem("waveSubHue",h)}h=parseInt(h,10)%360;if(isNaN(h))h=40;var s=document.documentElement.style;
+(function(){try{var h=localStorage.getItem("waveSubHue");if(!h){h=String(Math.floor(Math.random()*360));localStorage.setItem("waveSubHue",h)}h=((parseInt(h,10)%360)+360)%360;if(isNaN(h))h=40;var s=document.documentElement.style;
 s.setProperty("--gold","hsl("+h+",65%,72%)");s.setProperty("--a","hsl("+((h+180)%360)+",80%,72%)");s.setProperty("--a2","hsl("+((h+180)%360)+",85%,82%)");s.setProperty("--c","hsl("+((h+120)%360)+",70%,65%)")}catch(e){}})();</script>
 <script id="wave-data" type="application/json">{"username": {{ user.username|tojson }}, "status": {{ user.status|string|tojson }}, "used": {{ (user.used_traffic or 0)|tojson }}, "limit": {{ (user.data_limit or 0)|tojson }}, "expire": {{ (user.expire or 0)|tojson }}, "reset": {{ (user.data_limit_reset_strategy|string)|tojson }}, "online": {{ ((user.online_at|string) if user.online_at else "")|tojson }}, "hold": {{ (user.on_hold_expire_duration or 0)|tojson }}, "links": {{ (user.links or [])|tojson }}, "sub": {{ (user.subscription_url or "")|tojson }}}</script>
 <div class="device"><main class="stack" id="app"></main></div>
@@ -564,7 +564,7 @@ function WaveCfgList(m, op) {
   if (!m.links.length) h += '<div class="empty">' + E(T.empty) + '</div>';
   idx.forEach(function (i, n) {
     var fit = !!o.c && aizRank(op, m.remarks[i]) >= 0;
-    h += '<div class="row cfg' + (fit ? " fit" : "") + '"><span class="idx ltr">' + (n < 9 ? "0" : "") + (n + 1) + '</span><span class="grow"><b title="' + E(m.remarks[i]) + '">' + E(cfgName(m.remarks[i])) + '</b><small><span class="pr pr-' + E(m.protos[i].slice(0, 6) || "cfg") + ' ltr">' + E(m.protos[i].slice(0, 6) || "cfg") + (m.nets[i] ? " · " + E(m.nets[i]) : "") + '</span><span class="rtb rt-' + E(m.routes[i]) + '">' + E(T.rt[m.routes[i]] || T.rt.other) + '</span>' +
+    h += '<div class="row cfg' + (fit ? " fit" : "") + '"><span class="idx ltr">' + (i < 9 ? "0" : "") + (i + 1) + '</span><span class="grow"><b title="' + E(m.remarks[i]) + '">' + E(cfgName(m.remarks[i])) + '</b><small><span class="pr pr-' + E(m.protos[i].slice(0, 6) || "cfg") + ' ltr">' + E(m.protos[i].slice(0, 6) || "cfg") + (m.nets[i] ? " · " + E(m.nets[i]) : "") + '</span><span class="rtb rt-' + E(m.routes[i]) + '">' + E(T.rt[m.routes[i]] || T.rt.other) + '</span>' +
          (m.routes[i] === "direct" || m.routes[i] === "frag" ? '<span class="pgc ltr" data-pg="1">…</span>' : '') +
          (i === pick ? '<span class="pick">' + E(o.c && top >= 0 ? (m.fa ? "⭐ اول این رو بزن" : "⭐ Try first") : (m.fa ? "⭐ پیشنهاد UnboundWavee" : "⭐ WAVE pick")) + '</span>' :
           fit ? '<span class="fitb">' + E(m.fa ? "مناسب " + o.fa : "Good on " + o.en) + '</span>' : '') + '</small></span><span class="acts">' +
@@ -1056,6 +1056,12 @@ function isDesk() { try { return window.matchMedia("(min-width:900px)").matches;
     var box = $("sh-q"); box.innerHTML = ""; fill(box);
     root.classList.add("lock");
     $("sheet").classList.add("on");
+    $("sheet").onkeydown = function (e) { if (e.key !== "Tab") return;
+      var f = Array.prototype.filter.call($("sheet").querySelectorAll("button,input,textarea,select,a[href]"),
+        function (x) { return x.offsetParent !== null || x === document.activeElement; }); if (!f.length) return;
+      var i = f.indexOf(document.activeElement);   /* aria-modal: Tab stays inside the sheet */
+      if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); } };
     setTimeout(function () { var x = $("sh-x"); if (x && !box.querySelector("textarea")) x.focus(); }, 30);
   }
   function closeSheet() {
